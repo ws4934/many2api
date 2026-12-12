@@ -321,6 +321,54 @@ func TestNormalizeBuildRequestDoesNotInventStreamToolCalls(t *testing.T) {
 	}
 }
 
+func TestNormalizeResponsesRejectsNullBody(t *testing.T) {
+	if _, _, err := normalizeResponsesRequest([]byte("null"), "grok-4.7"); err == nil {
+		t.Fatal("null is not a Responses object")
+	}
+}
+
+func TestNormalizeBuildRequestDefaultsToolChoiceForNonemptyTools(t *testing.T) {
+	const tools = `"tools":[{"type":"function","name":"lookup"}]`
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "missing choice", body: `{"input":"hello",` + tools + `}`, want: `"auto"`},
+		{name: "null choice", body: `{"input":"hello",` + tools + `,"tool_choice":null}`, want: `"auto"`},
+		{name: "required choice", body: `{"input":"hello",` + tools + `,"tool_choice":"required"}`, want: `"required"`},
+		{name: "explicitly disabled", body: `{"input":"hello",` + tools + `,"tool_choice":"none"}`, want: `"none"`},
+		{name: "no tools", body: `{"input":"hello"}`},
+		{name: "empty tools", body: `{"input":"hello","tools":[]}`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			normalized, err := normalizeBuildRequest([]byte(test.body), "grok-4.7", conversation.OperationResponses)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal(normalized, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(payload["tool_choice"]); got != test.want {
+				t.Fatalf("tool_choice = %s, want %s", got, test.want)
+			}
+			response, _, err := normalizeResponsesRequest([]byte(test.body), "grok-4.7")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var native map[string]json.RawMessage
+			if err := json.Unmarshal(response, &native); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(native["tool_choice"]); got != test.want {
+				t.Fatalf("native tool_choice = %s, want %s", got, test.want)
+			}
+		})
+	}
+}
+
 func TestNormalizeResponsesRequestPreservesExplicitPromptCacheKey(t *testing.T) {
 	normalized, _, err := normalizeResponsesRequest([]byte(`{"model":"public","input":"hello","prompt_cache_key":"official-key"}`), "grok-4.5")
 	if err != nil {

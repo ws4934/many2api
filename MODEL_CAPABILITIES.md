@@ -65,7 +65,7 @@ Build 从上游 `/v1/models` 同步模型。以下条目是代码的已知模型
 
 来源：[Web 目录](backend/internal/infra/provider/grok/web/catalog.go)、[对话输入](backend/internal/infra/provider/grok/web/chat_input.go)、[附件校验](backend/internal/infra/provider/grok/web/attachments.go)。
 
-### 2.3 Grok Console：6 个固定对话模型
+### 2.3 Grok Console：7 个固定对话模型
 
 | 模型 | 推理 | 可配置 effort | 最大输出 token 上限 | 特别限制 |
 |---|---|---|---:|---|
@@ -74,6 +74,7 @@ Build 从上游 `/v1/models` 同步模型。以下条目是代码的已知模型
 | `grok-4.20-0309-non-reasoning` | 无 | none | 1,000,000 | 非推理入口 |
 | `grok-4.20-multi-agent-0309` | 支持 | low／medium／high／xhigh | 1,000,000 | 多代理模型 |
 | `grok-4.5` | 支持 | low／medium／high；默认 medium | 1,000,000 | 适配器禁用内置 web／x 搜索工具；函数工具另算 |
+| `grok-4.7` | 支持 | low／medium／high／xhigh | 500,000 | 未指定 effort 时使用上游默认值，兼容别名 `grok-4.7-console` |
 | `grok-build-0.1` | 无可配置推理 | none | 256,000 | 与 Build 渠道同名入口不是同一账号通路 |
 
 表中 token 数是适配器目录的**输出参数上限**，不是上下文窗口，也不是每次保证输出的长度。Console 对话无状态，历史需随请求携带。

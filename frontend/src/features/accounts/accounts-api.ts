@@ -65,7 +65,16 @@ export type QuotaDTO = {
   lastConfirmedAt?: string;
 };
 
+export type DashboardQuotaDTO = {
+  planName: string;
+  usedCents: number;
+  budgetCents: number;
+  resetAt: string;
+  syncedAt: string;
+};
+
 export type AccountDTO = {
+  dashboardQuota?: DashboardQuotaDTO;
   id: string;
   provider: AccountProvider;
   authType: string;
@@ -196,7 +205,9 @@ const quotaWindowValidator = hasShape({
   windowSeconds: isNumber, resetAt: isOptional(isString), syncedAt: isOptional(isString), source: isOneOf("default", "estimated", "upstream"),
 });
 const linkedAccountValidator = hasShape({ id: isString, provider: isString, name: isString, email: isOptional(isString), userId: isOptional(isString) });
+const dashboardQuotaValidator = hasShape({ planName: isString, usedCents: isNumber, budgetCents: isNumber, resetAt: isString, syncedAt: isString });
 const accountValidator = hasShape({
+  dashboardQuota: isOptional(dashboardQuotaValidator),
   id: isString, provider: isString, authType: isString, webTier: isOptional(isOneOf("auto", "basic", "super", "heavy")),
   webTierSyncedAt: isOptional(isString), nsfwEnabledAt: isOptional(isString), termsAcceptedAt: isOptional(isString), name: isString, email: isOptional(isString), userId: isOptional(isString), teamId: isOptional(isString), plan: isOptional(isString),
   enabled: isBoolean, authStatus: isOneOf("active", "reauthRequired"), expiresAt: isOptional(isString), refreshable: isBoolean, credentialKind: isOptional(isString), cloudflareCookieConfigured: isBoolean,
@@ -518,6 +529,15 @@ export function importProviderAccounts(provider: AccountProvider, files: readonl
   const body = new FormData();
   files.forEach((file) => body.append("files", file, file.name));
   return runAccountTask(providerAccountsPath(provider, "import"), body, ["created", "updated", "skipped", "failed", "synced", "syncFailed"], { onProgress, signal, phases: importSyncPhases });
+}
+
+export function refreshAccountDashboardQuota(id: string): Promise<AccountDTO> {
+  return apiRequest(`/api/admin/v1/accounts/${id}/refresh-dashboard-quota`, { method: "POST" }, decodeAccount);
+}
+
+export function refreshDashboardQuotas(provider: AccountProvider, targets: string[] | "all", onProgress: (value: AccountTaskProgressDTO) => void, signal: AbortSignal): Promise<AccountMaintenanceResultDTO> {
+  const input = targets === "all" ? { provider, all: true } : { provider, ids: targets };
+  return runAccountTask("/api/admin/v1/accounts/dashboard/refresh-quotas", input, ["succeeded", "failed", "skipped"], { onProgress, signal });
 }
 
 export function refreshAccountQuota(id: string): Promise<AccountDTO> {

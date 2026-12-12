@@ -264,6 +264,8 @@ Client-key permissions, billing limits, and account concurrency limits still app
 
 Imports accept UTF-8 BOM. Bulk quota sync, Build credential renewal, Web→Build/Console conversion, account tools, and cleanup report live progress.
 
+**Sync shared quota** reads the personal Dashboard plan and weekly usage for Grok accounts. Linked channels share the Web account’s snapshot; a standalone Console account uses its own SSO. Invalid accounts and unlinked Build accounts are skipped. This display does not replace channel-specific limits or affect routing.
+
 Build refresh tokens may rotate when renewed. Do not actively share one Build credential between grok2api, the official CLI, another gateway, or another independent client: one client can consume a token that another client still holds. Authorize each active client separately, or transfer the credential only after the previous client has stopped using it.
 
 Web account tools can accept the terms, set a random birthday corresponding to an age of 20–40, and enable NSFW. Completed steps are recorded and skipped on later runs.
@@ -321,7 +323,7 @@ Web video accepts `image` and `reference_images` through the existing Videos API
 
 ### Grok Console
 
-Console uses the catalog built into the current release. Conversation forwarding is stateless, while image, video, and voice use the standard xAI resource APIs.
+Console uses its bound egress for both inference on `console.x.ai` and identity and quota sync on `grok.com`. Dashboard failures do not change the inference node’s health. Console uses the catalog built into the current release. Conversation forwarding is stateless, while image, video, and voice use the standard xAI resource APIs.
 
 
 | Model                                                                         | Type              | Gateway surfaces                                                                                                 |
@@ -330,6 +332,7 @@ Console uses the catalog built into the current release. Conversation forwarding
 | `grok-4.20-0309-reasoning`                                                    | Conversation      | Chat Completions, Responses, Messages; the model reasons but the upstream rejects configurable `reasoningEffort` |
 | `grok-4.20-multi-agent-0309`                                                  | Conversation      | Chat Completions, Responses, Messages                                                                            |
 | `grok-4.5`                                                                    | Conversation      | Chat Completions, Responses, Messages                                                                            |
+| `grok-4.7`                                                                    | Conversation      | Chat Completions, Responses, Messages                                                                            |
 | `grok-4.3`                                                                    | Conversation      | Chat Completions, Responses, Messages                                                                            |
 | `grok-build-0.1`                                                              | Conversation      | Chat Completions, Responses, Messages                                                                            |
 | `grok-imagine-image`                                                          | Image, Image Edit | Images Generations, Images Edits                                                                                 |
@@ -585,7 +588,7 @@ Important optional settings:
 - `routing.segmentedSelectorEnabled`: enabled by default for pools with at least 3,000 eligible accounts; bounds dynamic concurrency reads while retaining quota/tier priorities, sticky sessions, full-planner fallback, and atomic guards.
 - `routing.autoAssignMaxNodeShare` / `routing.autoAssignMaxMigrationShare`: optional large-pool guards. `0` (default) keeps the historical unbounded first-pass evacuation and the existing 200-move ceiling for capacity/rebalance repair. Set `0.05`–`1` only when a quarantined node would otherwise dump thousands of auto accounts onto the last healthy exits. `GROK2API_AUTO_ASSIGN_MAX_NODE_SHARE` and `GROK2API_AUTO_ASSIGN_MAX_MIGRATION_SHARE` override the YAML when set.
 - Build response-header timeout and exact-match 403 invalidation rules are hot-reloadable.
-- **Sync latest version** applies the validated Grok Build client version and User-Agent.
+- **Sync latest version** fills in the Unified Grok Build CLI version (2.0.15) and User-Agent. Save to apply them. Upgrades preserve existing settings.
 
 ### Online update
 

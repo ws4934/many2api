@@ -19,6 +19,7 @@ type View struct {
 	Billing            *accountdomain.Billing
 	Quota              QuotaView
 	QuotaWindows       []accountdomain.QuotaWindow
+	DashboardQuota     *accountdomain.DashboardQuota
 	BuildBotFlagged    bool
 	BuildBotFlagSource int
 	CredentialKind     string
@@ -218,6 +219,11 @@ func (s *Service) List(ctx context.Context, page, pageSize int, search string, f
 	if err != nil {
 		return nil, 0, err
 	}
+	dashboardQuotas, err := s.loadDashboardQuotas(ctx, values)
+	if err != nil {
+		return nil, 0, err
+	}
+	now := s.now()
 	views := make([]View, 0, len(values))
 	for _, value := range values {
 		metadata := s.buildBotFlagMetadata(value)
@@ -231,6 +237,7 @@ func (s *Service) List(ctx context.Context, page, pageSize int, search string, f
 		}
 		view.Quota = newQuotaView(view.Billing, observedTokens[value.ID], recovery, value.ObservedModel, value.BuildSuperEntitled && value.Provider == accountdomain.ProviderBuild)
 		view.QuotaWindows = quotaWindows[value.ID]
+		view.DashboardQuota = currentDashboardQuota(value, dashboardQuotas, now)
 		views = append(views, view)
 	}
 	return views, total, nil
@@ -344,6 +351,11 @@ func (s *Service) Get(ctx context.Context, id uint64) (View, error) {
 	} else {
 		return View{}, err
 	}
+	dashboardQuotas, err := s.loadDashboardQuotas(ctx, []accountdomain.Credential{value})
+	if err != nil {
+		return View{}, err
+	}
+	view.DashboardQuota = currentDashboardQuota(value, dashboardQuotas, s.now())
 	return view, nil
 }
 

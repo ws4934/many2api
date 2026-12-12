@@ -325,6 +325,7 @@ function ConfirmationDialogs({ ctx }: { ctx: AccountUIContext }) {
 }
 
 export const grokWebAccountUI: Partial<ProviderAccountUI> = {
+  dashboardQuota: "sso",
   TypeCell: WebAccountType,
   QuotaCell: WebQuota,
   importTexts: {

@@ -52,6 +52,8 @@ export type ProviderAccountUI = {
   refreshQuota?: (id: string) => Promise<unknown>;
   // Quota dialogs offer a local quota reset next to the sync.
   quotaReset?: boolean;
+  // Dashboard snapshots supplement, but never replace, provider quota windows.
+  dashboardQuota?: "sso" | "linkedWeb";
   // Offers "renew all" for every refreshable account of the provider.
   renewAll?: boolean;
   EditFields?: ComponentType<{ account: AccountDTO; form: UseFormReturn<AccountEditForm> }>;
@@ -62,6 +64,10 @@ export type ProviderAccountUI = {
   // Extra guidance shown in the redirect (callback URL) login step.
   AuthHelp?: ComponentType;
 };
+
+export function hasDashboardSource(kind: ProviderAccountUI["dashboardQuota"], account: Pick<AccountDTO, "linkedAccounts">): boolean {
+  return kind === "sso" || (kind === "linkedWeb" && !!account.linkedAccounts?.some((item) => item.provider === "grok_web"));
+}
 
 export function resolveAccountUI<T extends object>(provider: string, modules: Readonly<Record<string, Partial<T>>>, fallback: T): T {
   return { ...fallback, ...modules[provider] };

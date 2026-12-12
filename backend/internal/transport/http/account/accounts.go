@@ -287,3 +287,15 @@ func (h *Handler) refreshBilling(c *gin.Context) {
 	}
 	response.Success(c, http.StatusOK, newBillingResponse(value))
 }
+
+func (h *Handler) refreshDashboardQuota(c *gin.Context) {
+	id, ok := params.PathID(c)
+	if !ok {
+		return
+	}
+	if err := h.service.RefreshDashboardQuota(c.Request.Context(), id); err != nil {
+		h.writeServiceError(c, "dashboardQuotaSyncFailed", err, http.StatusBadGateway, "未能同步个人 Dashboard 额度")
+		return
+	}
+	h.get(c)
+}

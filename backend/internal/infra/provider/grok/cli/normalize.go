@@ -22,6 +22,9 @@ func normalizeResponsesRequestWithMetadata(body []byte, model string, metadata *
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, nil, fmt.Errorf("解析 Responses 请求: %w", err)
 	}
+	if payload == nil {
+		return nil, nil, fmt.Errorf("Responses 请求体必须是 JSON 对象")
+	}
 	payload["model"] = mustJSON(model)
 	if _, err := normalizeBuildRequestPayloadWithMetadata(payload, model, conversation.OperationResponses, metadata); err != nil {
 		return nil, nil, err
@@ -54,6 +57,7 @@ func normalizeResponsesRequestWithMetadata(body []byte, model string, metadata *
 	if err != nil {
 		return nil, nil, err
 	}
+	defaultBuildToolChoice(payload)
 	normalized, err := json.Marshal(payload)
 	if err != nil {
 		return nil, nil, err
@@ -76,10 +80,21 @@ func normalizeBuildRequestWithMetadata(body []byte, model, operation string, met
 	if err != nil {
 		return nil, err
 	}
-	if !changed {
+	if !defaultBuildToolChoice(payload) && !changed {
 		return body, nil
 	}
 	return json.Marshal(payload)
+}
+
+// Apply the Unified CLI default after tool filtering on both request paths.
+// Raw messages are already valid JSON; avoid decoding large schemas again.
+func defaultBuildToolChoice(payload map[string]json.RawMessage) bool {
+	raw := bytes.TrimSpace(payload["tools"])
+	if !isEmptyJSON(payload["tool_choice"]) || len(raw) < 3 || raw[0] != '[' || len(bytes.TrimSpace(raw[1:len(raw)-1])) == 0 {
+		return false
+	}
+	payload["tool_choice"] = json.RawMessage(`"auto"`)
+	return true
 }
 
 func normalizeBuildRequestPayloadWithMetadata(payload map[string]json.RawMessage, model, operation string, metadata *provider.NormalizedRequestMetadata) (bool, error) {
@@ -96,7 +111,7 @@ func normalizeBuildRequestPayloadWithMetadata(payload map[string]json.RawMessage
 	if normalizeBuildReasoningEffortPayload(payload, model) {
 		changed = true
 	}
-	// grok-build 1.0.4 always requests a concise reasoning summary from its
+	// The Unified CLI requests a concise reasoning summary from its
 	// Responses backend, even when it uses the model's default effort. Chat
 	// Completions has no separate summary parameter, so make that Build-specific
 	// compatibility contract explicit without changing native Responses,

@@ -292,6 +292,7 @@ function DetectDialog({ targets, ctx }: { targets: string[] | "all"; ctx: Accoun
 }
 
 export const grokBuildAccountUI: Partial<ProviderAccountUI> = {
+  dashboardQuota: "linkedWeb",
   TypeCell: AccountType,
   QuotaCell: AccountQuota,
   importTexts: {

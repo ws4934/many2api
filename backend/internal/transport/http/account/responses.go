@@ -7,6 +7,14 @@ import (
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 )
 
+type dashboardQuotaResponse struct {
+	PlanName    string    `json:"planName"`
+	UsedCents   int       `json:"usedCents"`
+	BudgetCents int       `json:"budgetCents"`
+	ResetAt     time.Time `json:"resetAt"`
+	SyncedAt    time.Time `json:"syncedAt"`
+}
+
 type accountResponse struct {
 	ID                       uint64     `json:"id,string"`
 	Provider                 string     `json:"provider"`
@@ -61,6 +69,7 @@ type accountResponse struct {
 	Billing                     *billingResponse        `json:"billing,omitempty"`
 	Quota                       quotaResponse           `json:"quota"`
 	QuotaWindows                []quotaWindowResponse   `json:"quotaWindows,omitempty"`
+	DashboardQuota              *dashboardQuotaResponse `json:"dashboardQuota,omitempty"`
 }
 
 type linkedAccountResponse struct {
@@ -169,6 +178,12 @@ func newAccountResponse(value accountapp.View) accountResponse {
 	}
 	for _, linked := range c.LinkedAccounts {
 		result.LinkedAccounts = append(result.LinkedAccounts, linkedAccountResponse{ID: linked.ID, Provider: string(linked.Provider), Name: linked.Name, Email: linked.Email, UserID: linked.UserID})
+	}
+	if quota := value.DashboardQuota; quota != nil {
+		result.DashboardQuota = &dashboardQuotaResponse{
+			PlanName: quota.PlanName, UsedCents: quota.UsedCents, BudgetCents: quota.BudgetCents,
+			ResetAt: quota.ResetAt, SyncedAt: quota.SyncedAt,
+		}
 	}
 	for _, window := range value.QuotaWindows {
 		breakdown := make([]quotaBreakdownResponse, 0, len(window.Breakdown))

@@ -49,6 +49,7 @@ import {
   listAccounts,
   refreshAccountsQuota,
   refreshAccountQuota,
+  refreshAccountDashboardQuota,
   refreshAccountToken,
   refreshAccountsTokens,
   refreshAllAccountTokens,
@@ -65,10 +66,11 @@ import {
   type AccountUpdateInput,
   type AccountTaskProgressDTO,
 } from "@/features/accounts/accounts-api";
+import { DashboardQuota, DashboardSyncDialog } from "@/features/accounts/providers/grok-dashboard";
 import { AccountAuthDialog } from "@/features/accounts/account-auth-dialog";
 import { AccountNameCell } from "@/features/accounts/account-name-cell";
 import { accountDisplayName, accountIdentityEmail } from "@/features/accounts/account-identity";
-import { accountEditSchema, accountEgressScopes, accountTaskKey, connectMethods, type AccountEditForm, type AccountFilterId, type AccountTask, type AccountUIContext } from "@/features/accounts/account-ui";
+import { accountEditSchema, accountEgressScopes, accountTaskKey, connectMethods, hasDashboardSource, type AccountEditForm, type AccountFilterId, type AccountTask, type AccountUIContext } from "@/features/accounts/account-ui";
 import { accountUI } from "@/features/accounts/providers";
 import { assignEgressAccounts, listAllEgressNodes, listEgressNodes, listEgressSources, unassignEgressAccounts } from "@/features/settings/settings-api";
 import { ApiError, isAbortError } from "@/shared/api/client";
@@ -391,6 +393,14 @@ export function AccountsPage() {
       toast.success(t("accounts.cooldownCleared"));
     },
     onError: showError,
+  });
+
+  const dashboardMutation = useMutation({
+    mutationKey: accountTaskKey,
+    mutationFn: refreshAccountDashboardQuota,
+    onSuccess: () => toast.success(t("dashboardQuota.synced")),
+    onError: showError,
+    onSettled: invalidateAccountData,
   });
 
   const quotaMutation = useMutation({
@@ -827,6 +837,12 @@ export function AccountsPage() {
     showError,
   };
 
+  const dashboardButton = ui.dashboardQuota ? (
+    <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => ctx.openTask({ kind: "dashboard", targets: selected.size ? [...selected] : "all" })}>
+      {t("dashboardQuota.sync")}
+    </Button>
+  ) : null;
+  const rowHeight = ui.dashboardQuota ? 76 : 56;
   const summary = summaryQuery.data;
   const recoveringAccounts = summary?.recovering ?? 0;
   const cooldownAccounts = summary?.recovery.cooldown ?? 0;
@@ -1063,14 +1079,16 @@ export function AccountsPage() {
                     return;
                   }
                   batchBillingMutation.mutate();
-                }}>{t("accountCredential.quotaSyncAction")}</Button>
+                }}>{t(ui.dashboardQuota ? "dashboardQuota.syncChannel" : "accountCredential.quotaSyncAction")}</Button>
+                {dashboardButton}
                 {refreshable ? <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => batchTokenMutation.mutate()}>{t("accountCredential.refreshAction")}</Button> : null}
                 <Button variant="secondary" size="sm" className="bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive" disabled={bulkTaskPending} onClick={() => { resetLinkedDeleteState(); setBatchDeleteOpen(true); }}>{t("common.delete")}</Button>
               </div>
             ) : hasProviderAccounts ? (
               <div className="flex flex-wrap items-center justify-end gap-1.5">
                 {BulkActions ? <BulkActions targets="all" ctx={ctx} /> : null}
-                <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => { setAllQuotaTask("sync"); setSyncAllOpen(true); }}>{t("accountCredential.quotaSyncAction")}</Button>
+                <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => { setAllQuotaTask("sync"); setSyncAllOpen(true); }}>{t(ui.dashboardQuota ? "dashboardQuota.syncChannel" : "accountCredential.quotaSyncAction")}</Button>
+                {dashboardButton}
                 {ui.renewAll ? <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => setRenewAllOpen(true)}>{t("accountCredential.refreshAction")}</Button> : null}
                 <Button variant="secondary" size="sm" className="bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive" disabled={bulkTaskPending} onClick={() => { resetCleanupState(); setCleanupOpen(true); }}><Trash2 />{t("accounts.cleanupAction")}</Button>
               </div>
@@ -1082,7 +1100,7 @@ export function AccountsPage() {
         {accountsQuery.isError ? <ErrorState message={accountsQuery.error.message} onRetry={() => void accountsQuery.refetch()} /> : null}
         {result && result.items.length === 0 ? <EmptyState /> : null}
         {accountsQuery.isPending || (result && result.items.length > 0) ? (
-          <Table viewportRows={20} rowHeight={56} className="table-fixed border-collapse min-w-[780px] xl:min-w-[960px] 2xl:min-w-[1080px]">
+          <Table viewportRows={20} rowHeight={rowHeight} className="table-fixed border-collapse min-w-[780px] xl:min-w-[960px] 2xl:min-w-[1080px]">
             <colgroup>
               <col style={{ width: "3%" }} />
               <col style={{ width: "18%" }} />
@@ -1111,14 +1129,17 @@ export function AccountsPage() {
               <VirtualTableBody
                 items={result?.items ?? []}
                 colSpan={columnCount}
-                rowHeight={56}
+                rowHeight={rowHeight}
                 renderRow={(account) => (
-                  <TableRow className="group h-14 [&>td]:py-1.5" key={account.id} data-state={selected.has(account.id) ? "selected" : undefined}>
+                  <TableRow className="group [&>td]:py-1.5" style={{ height: rowHeight }} key={account.id} data-state={selected.has(account.id) ? "selected" : undefined}>
                     <TableCell className="px-2"><Checkbox checked={selected.has(account.id)} onCheckedChange={(checked) => toggleAccount(account.id, checked === true)} aria-label={t("common.selectItem", { name: accountDisplayName(account) })} /></TableCell>
                     <TableCell className="min-w-0"><AccountNameCell account={account} /></TableCell>
                     <TableCell className="text-center whitespace-nowrap"><TypeCell account={account} /></TableCell>
                     <TableCell className="text-center whitespace-nowrap"><AccountStatus account={account} blockingQuotaMode={ui.blockingQuotaMode} /></TableCell>
-                    <TableCell className={refreshable ? undefined : "px-6"}><QuotaCell account={account} locale={i18n.language} quotaModes={catalogEntry?.quotaModes ?? []} /></TableCell>
+                    <TableCell className={refreshable ? undefined : "px-6"}>
+                      <QuotaCell account={account} locale={i18n.language} quotaModes={catalogEntry?.quotaModes ?? []} />
+                      {account.authStatus === "active" && hasDashboardSource(ui.dashboardQuota, account) && <DashboardQuota quota={account.dashboardQuota} locale={i18n.language} />}
+                    </TableCell>
                     {refreshable ? <TableCell className="whitespace-nowrap pl-4 text-xs">
                       {account.credentialKind ? (
                         <Tooltip>
@@ -1146,7 +1167,8 @@ export function AccountsPage() {
                               <TimerOff />{t("accounts.clearCooldown")}
                             </DropdownMenuItem>
                           ) : null}
-                          <DropdownMenuItem disabled={account.authStatus === "reauthRequired"} onClick={() => quotaMutation.mutate(account.id)}><RefreshCw />{t("accounts.refreshModeQuota")}</DropdownMenuItem>
+                          <DropdownMenuItem disabled={account.authStatus === "reauthRequired"} onClick={() => quotaMutation.mutate(account.id)}><RefreshCw />{t(ui.dashboardQuota ? "dashboardQuota.syncChannel" : "accounts.refreshModeQuota")}</DropdownMenuItem>
+                          {hasDashboardSource(ui.dashboardQuota, account) && <DropdownMenuItem disabled={bulkTaskPending || account.authStatus === "reauthRequired"} onClick={() => dashboardMutation.mutate(account.id)}><RefreshCw />{t("dashboardQuota.sync")}</DropdownMenuItem>}
                           <DropdownMenuSeparator />
                           <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => { resetLinkedDeleteState(); setDeleting(account); }}><Trash2 />{t("common.delete")}</DropdownMenuItem>
                         </DropdownMenuContent>
@@ -1162,6 +1184,7 @@ export function AccountsPage() {
       </div>
 
       {Dialogs ? <Dialogs ctx={ctx} /> : null}
+      {ui.dashboardQuota && task?.kind === "dashboard" && <DashboardSyncDialog targets={task.targets} ctx={ctx} />}
 
       {authOpen ? <AccountAuthDialog provider={provider} providerName={providerName} help={AuthHelp ? <AuthHelp /> : undefined} onClose={() => setAuthOpen(false)} /> : null}
 

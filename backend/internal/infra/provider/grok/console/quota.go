@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/http"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
@@ -61,9 +60,8 @@ func (a *Adapter) syncConsoleQuotas(ctx context.Context, credential account.Cred
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, consoleQuotaTimeout)
 	defer cancel()
-	// The dashboard is served by grok.com: like the Session identity sync it
-	// goes through the Console scope, which has the browser fingerprint and
-	// Clearance of Web and falls back to Web nodes.
+	// The dashboard is on grok.com, but Console sync must honor the same
+	// account binding as Console inference. The Console scope can also use Web nodes.
 	lease, err := a.egress.AcquireCredential(requestCtx, egressdomain.ScopeConsole, credential)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -81,13 +79,11 @@ func (a *Adapter) syncConsoleQuotas(ctx context.Context, credential account.Cred
 			}
 			return nil, time.Time{}, &egressBlockedError{retryAfter: delay}
 		}
-		if !errors.Is(err, provider.ErrUnauthorized) {
-			a.egress.FeedbackForScope(ctx, egressdomain.ScopeConsole, lease.NodeID, 0, err)
-		}
+		// Dashboard errors are not evidence that console.x.ai inference
+		// is unavailable through the same proxy.
 		return nil, time.Time{}, err
 	}
 	a.breaker.reset(lease.NodeID)
-	a.egress.FeedbackForScope(ctx, egressdomain.ScopeConsole, lease.NodeID, http.StatusOK, nil)
 	now := time.Now().UTC()
 	return consoleQuotaWindows(credential.ID, usage, now), now, nil
 }

@@ -47,6 +47,7 @@ function ConsoleQuota({ account, locale }: { account: AccountDTO; locale: string
 }
 
 export const grokConsoleAccountUI: Partial<ProviderAccountUI> = {
+  dashboardQuota: "sso",
   TypeCell: ConsoleType,
   QuotaCell: ConsoleQuota,
   importTexts: {

@@ -207,6 +207,7 @@ func (a *Adapter) listModelsAt(ctx context.Context, credential account.Credentia
 	if err := a.applyHeaders(req, credential, accessToken, "", "", false); err != nil {
 		return nil, 0, err
 	}
+	req.Header.Set("x-authenticateresponse", "authenticate-response")
 	resp, err := a.http.Do(req)
 	if err != nil {
 		return nil, 0, err

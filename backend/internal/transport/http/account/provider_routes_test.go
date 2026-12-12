@@ -121,7 +121,7 @@ func newProviderRouteServer(t *testing.T, adminID uint64) (*httptest.Server, *re
 	}
 	repository := relational.NewAccountRepository(database)
 	device := &routeDeviceAdapter{}
-	service := accountapp.NewService(repository, relational.NewAuditRepository(database), memory.NewDeviceSessionStore(), nil, provider.NewRegistry(routeRedirectAdapter{}, device), cipher, nil)
+	service := accountapp.NewService(repository, relational.NewAuditRepository(database), memory.NewDeviceSessionStore(), nil, provider.NewRegistry(routeRedirectAdapter{}, device, routeDashboardAdapter{}), cipher, nil)
 	router := gin.New()
 	router.Use(func(c *gin.Context) { c.Set(middleware.AdminKey, admindomain.Admin{ID: adminID}) })
 	NewHandler(service, nil).Register(router.Group("/api/admin/v1"))
@@ -289,4 +289,59 @@ func TestBatchRefreshTokensUsesProviderCapability(t *testing.T) {
 func uintString(value uint64) string {
 	data, _ := json.Marshal(value)
 	return string(data)
+}
+
+type routeDashboardAdapter struct{}
+
+func (routeDashboardAdapter) Provider() accountdomain.Provider { return accountdomain.ProviderConsole }
+func (routeDashboardAdapter) Definition() provider.Definition {
+	return provider.Definition{Provider: accountdomain.ProviderConsole, Quota: provider.QuotaRemoteWindow, Credential: provider.CredentialSurface{AuthType: accountdomain.AuthTypeSSO}}
+}
+func (routeDashboardAdapter) ReadDashboardQuota(_ context.Context, c accountdomain.Credential) (accountdomain.DashboardQuota, error) {
+	if c.AuthStatus != accountdomain.AuthStatusActive {
+		return accountdomain.DashboardQuota{}, errors.New("invalid account contacted")
+	}
+	now := time.Now().UTC()
+	return accountdomain.DashboardQuota{PlanName: "Super", BudgetCents: 500, UsedCents: 42, SyncedAt: now, ResetAt: now.Add(time.Hour)}, nil
+}
+
+func TestDashboardQuotaRoutesKeepProviderQuotaAndSkipInvalid(t *testing.T) {
+	server, repo, _ := newProviderRouteServer(t, 1)
+	ctx := t.Context()
+	create := func(name string) uint64 {
+		c, _, err := repo.UpsertByIdentity(ctx, accountdomain.Credential{
+			Provider: accountdomain.ProviderConsole, AuthType: accountdomain.AuthTypeSSO, Name: name, SourceKey: name, EncryptedAccessToken: "synthetic-" + name,
+			Enabled: true, AuthStatus: accountdomain.AuthStatusActive, MaxConcurrent: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.ID
+	}
+	active, invalid := create("active"), create("invalid")
+	if err := repo.MarkReauthRequired(ctx, invalid, "expired"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ReplaceQuotaWindows(ctx, active, "", time.Now().UTC(), []accountdomain.QuotaWindow{{Mode: "console", Total: 500, Remaining: 200}}); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/accounts/dashboard/refresh-quotas"
+	for _, body := range []string{`{"provider":"grok_console","all":true}`, `{"provider":"grok_console","ids":["` + uintString(active) + `","` + uintString(invalid) + `"]}`} {
+		status, result := postRoute(t, server, path, "application/json", strings.NewReader(body))
+		if status != 200 || !strings.Contains(result, `"succeeded":1`) || !strings.Contains(result, `"skipped":1`) || !strings.Contains(result, `"failed":0`) {
+			t.Fatalf("dashboard batch %d: %s", status, result)
+		}
+	}
+	status, body := postRoute(t, server, "/accounts/"+uintString(active)+"/refresh-dashboard-quota", "application/json", nil)
+	if status != 200 || !strings.Contains(body, `"planName":"Super"`) || !strings.Contains(body, `"remaining":200`) || !strings.Contains(body, `"usedCents":42`) {
+		t.Fatalf("both quotas expected: %d %s", status, body)
+	}
+	status, body = postRoute(t, server, "/accounts/"+uintString(invalid)+"/refresh-dashboard-quota", "application/json", nil)
+	if status != 409 {
+		t.Fatalf("invalid sync %d: %s", status, body)
+	}
+	status, _ = postRoute(t, server, path, "application/json", strings.NewReader(`{"provider":"acme_chat","all":true}`))
+	if status != 400 {
+		t.Fatalf("unrelated provider accepted: %d", status)
+	}
 }

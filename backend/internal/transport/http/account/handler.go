@@ -66,6 +66,7 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 	router.POST("/accounts/web/:id/accept-terms", h.acceptWebTerms)
 	router.POST("/accounts/web/:id/birth-date", h.setWebBirthDate)
 	router.POST("/accounts/web/:id/nsfw", h.enableWebNSFW)
+	router.POST("/accounts/dashboard/refresh-quotas", h.refreshDashboardQuotas)
 	router.POST("/accounts/refresh-billing", h.refreshAllBilling)
 	router.POST("/accounts/reset-quota", h.resetAllBuildQuota)
 	router.POST("/accounts/refresh-tokens", h.refreshAllTokens)
@@ -85,6 +86,7 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 	router.POST("/accounts/:id/refresh-token", h.refreshToken)
 	router.POST("/accounts/:id/refresh-billing", h.refreshBilling)
 	router.POST("/accounts/:id/refresh-quota", h.refreshQuota)
+	router.POST("/accounts/:id/refresh-dashboard-quota", h.refreshDashboardQuota)
 }
 
 // writeServiceError 仅暴露明确的账号业务错误，未知内部错误使用稳定文案。

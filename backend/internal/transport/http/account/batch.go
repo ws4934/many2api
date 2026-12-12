@@ -411,3 +411,45 @@ func (h *Handler) refreshProviderQuotas(c *gin.Context) {
 	}
 	_ = stream.Write("complete", accountMaintenanceResponse{Succeeded: succeeded, Failed: failed, Skipped: skipped})
 }
+
+func (h *Handler) refreshDashboardQuotas(c *gin.Context) {
+	var request struct {
+		Provider accountdomain.Provider `json:"provider"`
+		IDs      []string               `json:"ids"`
+		All      bool                   `json:"all"`
+	}
+	if c.ShouldBindJSON(&request) != nil || request.All == (len(request.IDs) != 0) {
+		response.Error(c, http.StatusBadRequest, "invalidRequest", "必须指定账号来源，并且选择全部或指定账号")
+		return
+	}
+	switch request.Provider {
+	case accountdomain.ProviderBuild, accountdomain.ProviderWeb, accountdomain.ProviderConsole:
+	default:
+		response.Error(c, http.StatusBadRequest, "invalidRequest", "当前渠道不支持 Dashboard 额度")
+		return
+	}
+	var ids []uint64
+	if request.All {
+		if !h.registeredProvider(c, request.Provider) {
+			return
+		}
+	} else {
+		var err error
+		ids, err = params.IDs(request.IDs)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, "invalidId", err.Error())
+			return
+		}
+		if !h.validateProviderIDs(c, ids, string(request.Provider)) {
+			return
+		}
+	}
+	stream := newAccountEventStream(c)
+	defer stream.Close()
+	succeeded, failed, skipped, err := h.service.RefreshDashboardQuotas(c.Request.Context(), request.Provider, ids, request.All, stream.ProgressObserver())
+	if err != nil {
+		stream.WriteError("dashboardQuotaSyncFailed", "同步个人 Dashboard 额度失败")
+		return
+	}
+	_ = stream.Write("complete", accountMaintenanceResponse{Succeeded: succeeded, Failed: failed, Skipped: skipped})
+}

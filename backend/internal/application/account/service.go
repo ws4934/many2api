@@ -265,7 +265,7 @@ func (s *Service) runMaintenanceBatch(ctx context.Context, operation string, ids
 	})
 	skipped := 0
 	for index, result := range results {
-		if errors.Is(result.Err, accountdomain.ErrReauthRequired) {
+		if errors.Is(result.Err, accountdomain.ErrReauthRequired) || errors.Is(result.Err, errNoDashboardSource) {
 			skipped++
 			continue
 		}

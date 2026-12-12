@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { accountEgressScopes, authPollDelayMs, authSessionRemainingMs, connectMethods, orderQuotaWindows, resolveAccountUI } from "./account-ui.ts";
+import { accountEgressScopes, authPollDelayMs, authSessionRemainingMs, connectMethods, hasDashboardSource, orderQuotaWindows, resolveAccountUI } from "./account-ui.ts";
 
 describe("account provider UI", () => {
   it("falls back to the default UI and lets a module override it", () => {
@@ -21,6 +21,14 @@ describe("account provider UI", () => {
   it("binds egress to the provider scope unless the module widens it", () => {
     assert.deepEqual(accountEgressScopes("chatgpt", {}), ["chatgpt"]);
     assert.deepEqual(accountEgressScopes("grok_console", { egressScopes: ["grok_console", "grok_web"] }), ["grok_console", "grok_web"]);
+  });
+
+  it("only offers shared quota to supported accounts with a source", () => {
+    const linked = { linkedAccounts: [{ id: "7", provider: "grok_web", name: "web" }] };
+    assert.equal(hasDashboardSource(undefined, linked), false);
+    assert.equal(hasDashboardSource("sso", {}), true);
+    assert.equal(hasDashboardSource("linkedWeb", {}), false);
+    assert.equal(hasDashboardSource("linkedWeb", linked), true);
   });
 
   it("orders quota windows by catalog modes", () => {
