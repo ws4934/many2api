@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/media"
@@ -243,6 +244,26 @@ type VideoRequest struct {
 	// job on recovery instead of creating another one.
 	Checkpoint     string
 	SaveCheckpoint func(string) error
+}
+
+// HasVideoCheckpoint distinguishes a fresh job (the database stores an
+// empty object) from a previous submission, even if its state is damaged.
+func HasVideoCheckpoint(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	return raw != "" && raw != "{}"
+}
+
+// LoadCheckpoint decodes a previous submission into dst. resumeKey points
+// at the field in dst that allows this provider to poll or download it.
+// Missing or malformed state must never fall through to a second create.
+func (r VideoRequest) LoadCheckpoint(dst any, resumeKey *string) error {
+	if !HasVideoCheckpoint(r.Checkpoint) {
+		return nil
+	}
+	if json.Unmarshal([]byte(r.Checkpoint), dst) != nil || strings.TrimSpace(*resumeKey) == "" {
+		return WrapVideoStage(VideoStageSubmitted, 0, errors.New("视频可能已提交，但缺少有效的恢复信息，已停止自动重发"))
+	}
+	return nil
 }
 
 // SaveVideoCheckpoint stores provider state as JSON when the caller persists

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
+	"github.com/chenyme/grok2api/backend/internal/pkg/batch"
 	"github.com/chenyme/grok2api/backend/internal/pkg/diagnostic"
 	"github.com/chenyme/grok2api/backend/internal/pkg/requestmeta"
 	"github.com/chenyme/grok2api/backend/internal/repository"
@@ -144,6 +146,41 @@ func (s *Service) RefreshQuota(ctx context.Context, id uint64) ([]accountdomain.
 	return refreshed.Windows, nil
 }
 
+// The Muse login page requires session verification. ChatGPT's quota API
+// reports access-token rejection as a typed HTTP 401 rather than ErrUnauthorized.
+// Only replay the read once, and only after obtaining a different credential.
+func (s *Service) syncQuotaSnapshot(ctx context.Context, adapter provider.QuotaAdapter, value accountdomain.Credential) (provider.QuotaSnapshot, error) {
+	snapshot, err := adapter.SyncQuota(ctx, value)
+	if err == nil {
+		return snapshot, nil
+	}
+	switch value.Provider {
+	case accountdomain.ProviderMuse:
+		if !errors.Is(err, provider.ErrUnauthorized) {
+			return snapshot, err
+		}
+	case accountdomain.ProviderChatGPT:
+		if provider.ErrorHTTPStatusOrZero(err) != http.StatusUnauthorized || value.EncryptedRefreshToken == "" {
+			return snapshot, err
+		}
+		if value.RefreshPermanent && provider.IsPermanentCredentialRefreshErrorCode(value.LastRefreshErrorCode) {
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialStateWriteTimeout)
+			defer cancel()
+			return provider.QuotaSnapshot{}, s.renewer.rejectChatGPTCredential(writeCtx, value, nil)
+		}
+	default:
+		return snapshot, err
+	}
+	current, refreshErr := s.RenewRejectedCredential(ctx, value)
+	if refreshErr != nil {
+		return provider.QuotaSnapshot{}, refreshErr
+	}
+	if current.EncryptedAccessToken == value.EncryptedAccessToken {
+		return provider.QuotaSnapshot{}, err
+	}
+	return adapter.SyncQuota(ctx, current)
+}
+
 func (s *Service) refreshQuota(ctx context.Context, id uint64) (result quotaRefreshResult, err error) {
 	startedAt := time.Now()
 	stage := "load_account"
@@ -168,7 +205,7 @@ func (s *Service) refreshQuota(ctx context.Context, id uint64) (result quotaRefr
 		return quotaRefreshResult{}, fmt.Errorf("%s Quota Provider 未注册", value.Provider)
 	}
 	stage = "upstream"
-	snapshot, err := adapter.SyncQuota(ctx, value)
+	snapshot, err := s.syncQuotaSnapshot(ctx, adapter, value)
 	if err != nil {
 		if errors.Is(err, provider.ErrUnauthorized) {
 			err = errors.Join(err, s.markSSOCredentialRejected(ctx, value, ssoRejectedReason(value, err)))
@@ -408,7 +445,7 @@ func (s *Service) refreshQuotaMode(ctx context.Context, id uint64, mode string) 
 		// authoritative snapshot so each route observes the same upstream usage
 		// generation and traffic on one mode keeps the others current.
 		var snapshot provider.QuotaSnapshot
-		snapshot, err = adapter.SyncQuota(ctx, value)
+		snapshot, err = s.syncQuotaSnapshot(ctx, adapter, value)
 		if err == nil {
 			windows = snapshot.Windows
 			syncedAt = snapshot.SyncedAt
@@ -666,7 +703,10 @@ func (s *Service) SyncAllQuotasWithProgress(ctx context.Context, providerValue a
 
 // SyncQuotaAccounts 同步指定账号集合的额度窗口，供追赶任务复用共享并发池。
 func (s *Service) SyncQuotaAccounts(ctx context.Context, ids []uint64) (int, int, error) {
-	return s.runAccountBatch(ctx, "quota_stale_catchup", ids, s.syncPool, nil, func(workCtx context.Context, id uint64) error {
+	// A Web snapshot makes several calls through one egress. Leave capacity
+	// for queued refreshes and manual work when many accounts go stale at once.
+	background := batch.NewChildPool(min(8, s.syncPool.Limit()), s.syncPool)
+	return s.runAccountBatch(ctx, "quota_stale_catchup", ids, background, nil, func(workCtx context.Context, id uint64) error {
 		_, err := s.RefreshQuota(workCtx, id)
 		return err
 	})

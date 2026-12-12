@@ -137,7 +137,7 @@ func (a *Adapter) editImageAttempt(ctx context.Context, request provider.ImageEd
 		streamCtx, cancel := context.WithCancel(ctx)
 		leaseOwned = false
 		go a.streamImageEdit(streamCtx, writer, response.Body, lease, request.Credential, request.PartialImages, request.Size, ratio)
-		return &provider.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: streamHeaders(), Body: &cancelBody{ReadCloser: reader, cancel: cancel}, QuotaUnits: 1}, nil
+		return &provider.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: streamHeaders(), Body: provider.NewReleaseReadCloser(reader, cancel), QuotaUnits: 1}, nil
 	}
 	defer response.Body.Close()
 	capture := &boundedCapture{limit: 8 << 20}

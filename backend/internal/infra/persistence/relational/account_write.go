@@ -261,23 +261,27 @@ func (r *AccountRepository) Update(ctx context.Context, value account.Credential
 func (r *AccountRepository) MarkReauthRequired(ctx context.Context, id uint64, reason string) error {
 	var row accountModel
 	if err := r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var existing accountModel
-		if err := tx.Select("id", "provider", "enabled", "auth_status", "reauth_marked_at", "egress_node_id").First(&existing, id).Error; err != nil {
-			return err
-		}
-		row = existing
-		row.AuthStatus, row.ReauthMarkedAt, row.LastError = string(account.AuthStatusReauthRequired), nil, truncate(reason, 512)
-		applyReauthMarkedAtTransition(&row, existing)
-		if err := tx.Model(&row).Select("auth_status", "reauth_marked_at", "last_error", "updated_at").Updates(&row).Error; err != nil {
-			return err
-		}
-		_, err := deleteInvalidEgressLeaseBlocksForAccount(tx, row)
-		return err
+		return markReauthRequiredTx(tx, id, reason, &row)
 	}); err != nil {
 		return mapError(err)
 	}
 	r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: repository.InvalidationAccountStateChanged, Provider: account.Provider(row.Provider), AccountID: id})
 	return nil
+}
+
+func markReauthRequiredTx(tx *gorm.DB, id uint64, reason string, row *accountModel) error {
+	var existing accountModel
+	if err := tx.Select("id", "provider", "enabled", "auth_status", "reauth_marked_at", "egress_node_id").First(&existing, id).Error; err != nil {
+		return err
+	}
+	*row = existing
+	row.AuthStatus, row.ReauthMarkedAt, row.LastError = string(account.AuthStatusReauthRequired), nil, truncate(reason, 512)
+	applyReauthMarkedAtTransition(row, existing)
+	if err := tx.Model(row).Select("auth_status", "reauth_marked_at", "last_error", "updated_at").Updates(row).Error; err != nil {
+		return err
+	}
+	_, err := deleteInvalidEgressLeaseBlocksForAccount(tx, *row)
+	return err
 }
 
 // applyReauthMarkedAtTransition 仅在状态切入 reauthRequired 时打锚点；保持 reauth 时保留原锚点；离开 reauth 时清空。

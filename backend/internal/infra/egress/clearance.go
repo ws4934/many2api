@@ -573,17 +573,19 @@ func (m *Manager) RefreshDueClearances(ctx context.Context, force bool) error {
 	return errors.Join(refreshErrors...)
 }
 
+var ssoTokenCleaner = strings.NewReplacer("\r", "", "\n", "", "\x00", "")
+
 // NormalizeSSOToken extracts the bare token from a raw value or a pasted
 // "sso=...;" cookie and strips line breaks and NUL bytes.
 func NormalizeSSOToken(value string) string {
 	value = strings.TrimSpace(value)
-	if strings.HasPrefix(strings.ToLower(value), "sso=") {
+	if len(value) >= 4 && strings.EqualFold(value[:4], "sso=") {
 		value = strings.TrimSpace(value[len("sso="):])
 	}
 	if token, _, found := strings.Cut(value, ";"); found {
 		value = token
 	}
-	return strings.TrimSpace(strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(value))
+	return strings.TrimSpace(ssoTokenCleaner.Replace(value))
 }
 
 func BuildSSOCookie(token, cloudflareCookies string) string {

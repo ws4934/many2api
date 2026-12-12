@@ -75,7 +75,7 @@ type streamConverter struct {
 	pendingSearchText      strings.Builder
 	usage                  responseUsage
 	options                ResponseOptions
-	stopFilter             *anthropicStreamStopFilter
+	stopFilter             *StopFilter
 	stopSequence           string
 	refused                bool
 	reasoningEvidenceBytes int
@@ -123,7 +123,7 @@ func newStreamConverter(writer io.Writer, operation string, options ResponseOpti
 		outputItemIDs:    make(map[string]struct{}),
 		reasoningItems:   make(map[string]*reasoningStreamState),
 		deferSearchText:  operation == OperationMessages && options.AnthropicWebSearch,
-		options:          options, stopFilter: newAnthropicStreamStopFilter(options.StopSequences),
+		options:          options, stopFilter: NewStopFilter(options.StopSequences),
 	}
 }
 

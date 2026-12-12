@@ -11,14 +11,11 @@ func TestConfigureHTTP2HealthEnablesActivePing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h2.ReadIdleTimeout != HTTP2ReadIdleTimeout || h2.PingTimeout != HTTP2PingTimeout {
-		t.Fatalf("HTTP/2 health = (%s, %s)", h2.ReadIdleTimeout, h2.PingTimeout)
+	if h2.SendPingTimeout != HTTP2ReadIdleTimeout || h2.PingTimeout != HTTP2PingTimeout {
+		t.Fatalf("HTTP/2 health = (%s, %s)", h2.SendPingTimeout, h2.PingTimeout)
 	}
-	// Go 1.27 moved the HTTP/2 switch from TLSNextProto["h2"] to the public
-	// Transport.Protocols field; accept whichever one is enabled.
-	http2Enabled := transport.Protocols != nil && transport.Protocols.HTTP2()
-	if !http2Enabled && transport.TLSNextProto["h2"] == nil {
-		t.Fatal("HTTP/2 transport was not installed")
+	if transport.HTTP2 != h2 || !transport.Protocols.HTTP2() || !transport.Protocols.HTTP1() {
+		t.Fatal("transport must negotiate HTTP/2 and retain HTTP/1 fallback")
 	}
 }
 

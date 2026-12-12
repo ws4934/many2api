@@ -167,16 +167,15 @@ func (a *Adapter) GenerateVideo(ctx context.Context, request provider.VideoReque
 	}
 	credential := request.Credential
 	var checkpoint buildVideoCheckpoint
-	_ = json.Unmarshal([]byte(request.Checkpoint), &checkpoint)
+	if err := request.LoadCheckpoint(&checkpoint, &checkpoint.RequestID); err != nil {
+		return provider.VideoResult{}, err
+	}
 	if checkpoint.RequestID != "" {
 		// Recovery polls the job an earlier run created, on the route it used.
 		if checkpoint.XAI {
 			return a.pollVideoJob(ctx, credential, accessToken, a.fallbackBaseURL(), checkpoint.RequestID, checkpoint.AssetID, xaiVideoRequestProfile, request.Progress)
 		}
 		return a.pollVideoJob(ctx, credential, accessToken, a.primaryBaseURL(), checkpoint.RequestID, "", buildVideoRequestProfile, request.Progress)
-	}
-	if checkpoint.Submitting {
-		return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStageSubmitted, 0, errors.New("Build 视频任务已提交但未记录 request_id，无法恢复"))
 	}
 	routeMode := normalizedBuildRouteMode(credential)
 	xaiEligible := account.IsBuildSuper(credential, request.Billing)

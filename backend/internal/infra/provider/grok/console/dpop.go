@@ -204,7 +204,10 @@ func (a *Adapter) fetchDPoPSession(ctx context.Context, ssoToken string, lease *
 	if err != nil {
 		return dpopSession{}, fmt.Errorf("生成 Console DPoP 密钥: %w", err)
 	}
-	publicJWK := publicDPoPJWK(&privateKey.PublicKey)
+	publicJWK, err := publicDPoPJWK(&privateKey.PublicKey)
+	if err != nil {
+		return dpopSession{}, err
+	}
 	payload, err := json.Marshal(map[string]any{"jwk": publicJWK})
 	if err != nil {
 		return dpopSession{}, err
@@ -469,12 +472,20 @@ func restoreResponseBody(response *http.Response, data []byte, truncated bool) {
 	}
 }
 
-func publicDPoPJWK(key *ecdsa.PublicKey) dpopJWK {
+func publicDPoPJWK(key *ecdsa.PublicKey) (dpopJWK, error) {
+	point, err := key.Bytes()
+	if err != nil {
+		return dpopJWK{}, err
+	}
+	// Uncompressed P-256 points are 0x04 followed by two 32-byte coordinates.
+	if len(point) != 65 || point[0] != 4 {
+		return dpopJWK{}, errors.New("invalid P-256 public key")
+	}
 	return dpopJWK{
 		Kty: "EC", Crv: "P-256",
-		X: base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, 32))),
-		Y: base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, 32))),
-	}
+		X: base64.RawURLEncoding.EncodeToString(point[1:33]),
+		Y: base64.RawURLEncoding.EncodeToString(point[33:]),
+	}, nil
 }
 
 func dpopJWKThumbprint(jwk dpopJWK) (string, error) {

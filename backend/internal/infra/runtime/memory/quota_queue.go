@@ -3,13 +3,12 @@ package memory
 import (
 	"container/heap"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"sync"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/infra/security"
 	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
@@ -38,6 +37,7 @@ func (h *quotaHeap) Push(value any) {
 func (h *quotaHeap) Pop() any {
 	old := *h
 	item := old[len(old)-1]
+	old[len(old)-1] = nil
 	item.index = -1
 	*h = old[:len(old)-1]
 	return item
@@ -75,6 +75,8 @@ func (q *QuotaRecoveryQueue) ScheduleQuotaRecovery(_ context.Context, value acco
 	if len(q.items) >= maxQuotaRecoveryEvents {
 		return fmt.Errorf("额度恢复队列已满")
 	}
+	value.ClaimToken = ""
+	value.Attempts = max(0, value.Attempts)
 	item := &quotaItem{value: value}
 	heap.Push(&q.heap, item)
 	q.items[key] = item
@@ -94,6 +96,8 @@ func (q *QuotaRecoveryQueue) EnsureQuotaRecovery(_ context.Context, value accoun
 	if len(q.items) >= maxQuotaRecoveryEvents {
 		return fmt.Errorf("额度恢复队列已满")
 	}
+	value.ClaimToken = ""
+	value.Attempts = max(0, value.Attempts)
 	item := &quotaItem{value: value}
 	heap.Push(&q.heap, item)
 	q.items[key] = item
@@ -116,15 +120,19 @@ func (q *QuotaRecoveryQueue) CancelQuotaRecovery(_ context.Context, accountID ui
 }
 
 func (q *QuotaRecoveryQueue) ClaimDueQuotaRecoveries(_ context.Context, now time.Time, limit int, lease time.Duration) ([]account.QuotaRecoveryEvent, error) {
+	if lease < time.Millisecond {
+		return nil, fmt.Errorf("额度恢复租期不能小于 1 毫秒")
+	}
+	limit = min(limit, maxQuotaRecoveryEvents)
 	if limit <= 0 {
 		limit = 100
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	values := make([]account.QuotaRecoveryEvent, 0, limit)
+	values := make([]account.QuotaRecoveryEvent, 0, min(limit, q.heap.Len()))
 	for len(values) < limit && q.heap.Len() > 0 && !q.heap[0].value.DueAt.After(now) {
 		item := heap.Pop(&q.heap).(*quotaItem)
-		token, err := quotaClaimToken()
+		token, err := security.NewHexToken(16)
 		if err != nil {
 			heap.Push(&q.heap, item)
 			return nil, err
@@ -141,13 +149,12 @@ func (q *QuotaRecoveryQueue) AckQuotaRecovery(_ context.Context, value account.Q
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	key := quotaEventKey(value)
-	if item := q.items[key]; item != nil {
-		if value.ClaimToken == "" || item.value.ClaimToken != value.ClaimToken {
-			return repository.ErrConflict
-		}
-		heap.Remove(&q.heap, item.index)
-		delete(q.items, key)
+	item := q.items[key]
+	if item == nil || value.ClaimToken == "" || item.value.ClaimToken != value.ClaimToken {
+		return repository.ErrConflict
 	}
+	heap.Remove(&q.heap, item.index)
+	delete(q.items, key)
 	return nil
 }
 
@@ -166,12 +173,4 @@ func (q *QuotaRecoveryQueue) RescheduleQuotaRecovery(_ context.Context, value ac
 
 func quotaEventKey(value account.QuotaRecoveryEvent) string {
 	return fmt.Sprintf("%d:%s", value.AccountID, value.Mode)
-}
-
-func quotaClaimToken() (string, error) {
-	value := make([]byte, 16)
-	if _, err := rand.Read(value); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(value), nil
 }

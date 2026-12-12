@@ -83,6 +83,8 @@ func buildDirectFileUploadBody(file provider.ImageInput, fileSource string) ([]b
 	return body.Bytes(), writer.FormDataContentType(), nil
 }
 
+var multipartFilenameEscaper = strings.NewReplacer("\\", "\\\\", `"`, `\"`)
+
 func browserMultipartFilename(value string) string {
 	value = strings.Map(func(character rune) rune {
 		switch {
@@ -97,7 +99,7 @@ func browserMultipartFilename(value string) string {
 	if strings.TrimSpace(value) == "" {
 		value = "upload.bin"
 	}
-	return strings.NewReplacer("\\", "\\\\", `"`, `\"`).Replace(value)
+	return multipartFilenameEscaper.Replace(value)
 }
 
 func decodeDirectFileUploadResponse(source io.Reader) (uploadedFile, error) {
@@ -202,6 +204,6 @@ func (a *Adapter) postJSONWithReferer(ctx context.Context, cfg Config, lease *eg
 		}
 		return response, nil
 	}
-	response.Body = &cancelBody{ReadCloser: response.Body, cancel: cancel}
+	response.Body = provider.NewReleaseReadCloser(response.Body, cancel)
 	return response, nil
 }

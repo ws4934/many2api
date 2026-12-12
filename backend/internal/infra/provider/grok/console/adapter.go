@@ -252,7 +252,7 @@ func (a *Adapter) ForwardResponse(ctx context.Context, request provider.Response
 			response.Body = conversation.ConvertResponseStreamWithOptions(response.Body, request.Operation, conversationOptions)
 			response.Header.Del("Content-Length")
 			response.Header.Set("Content-Type", "text/event-stream")
-			result := responseResult(response, &releaseBody{ReadCloser: response.Body, release: release})
+			result := responseResult(response, provider.NewReleaseReadCloser(response.Body, release))
 			result.RateLimit = rateLimit
 			return result, nil
 		}
@@ -296,7 +296,7 @@ func (a *Adapter) ForwardResponse(ctx context.Context, request provider.Response
 		result.RateLimit = rateLimit
 		return result, nil
 	}
-	result := responseResult(response, &releaseBody{ReadCloser: response.Body, release: release})
+	result := responseResult(response, provider.NewReleaseReadCloser(response.Body, release))
 	result.RateLimit = rateLimit
 	return result, nil
 }
@@ -419,16 +419,4 @@ func invalidConversationResponse(operation string, err error) *provider.Response
 		return jsonProviderResponse(http.StatusBadRequest, map[string]any{"type": "error", "error": map[string]any{"type": "invalid_request_error", "message": err.Error()}})
 	}
 	return jsonProviderResponse(http.StatusBadRequest, map[string]any{"error": map[string]any{"type": "invalid_request_error", "message": err.Error()}})
-}
-
-type releaseBody struct {
-	io.ReadCloser
-	once    sync.Once
-	release func()
-}
-
-func (b *releaseBody) Close() error {
-	err := b.ReadCloser.Close()
-	b.once.Do(b.release)
-	return err
 }

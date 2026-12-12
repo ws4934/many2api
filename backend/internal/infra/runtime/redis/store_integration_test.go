@@ -40,6 +40,23 @@ func TestRedisRuntimeStoreIntegration(t *testing.T) {
 	defer store.Close()
 	defer cleanupRedisTestPrefix(t, ctx, store.client, keyPrefix)
 
+	t.Run("reasoning replay slides expiry on hit", func(t *testing.T) {
+		replay := NewReasoningReplayStore(store)
+		if _, ok, err := replay.Get(ctx, "model", "session", time.Now(), time.Hour); err != nil || ok {
+			t.Fatalf("missing replay: %v %v", ok, err)
+		}
+		if err := replay.Set(ctx, "model", "session", [][]byte{[]byte("item")}, time.Now().Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		items, ok, err := replay.Get(ctx, "model", "session", time.Now(), time.Hour)
+		if err != nil || !ok || len(items) != 1 || string(items[0]) != "item" {
+			t.Fatal(items, ok, err)
+		}
+		if ttl, err := store.client.PTTL(ctx, replay.redisKey("model", "session")).Result(); err != nil || ttl <= time.Minute || ttl > time.Hour {
+			t.Fatalf("replay TTL: %s %v", ttl, err)
+		}
+	})
+
 	if allowed, err := store.Allow(ctx, "key", 1, time.Now()); err != nil || !allowed {
 		t.Fatalf("first rate allowance = %v, err = %v", allowed, err)
 	}
@@ -520,5 +537,47 @@ func TestRedisInvalidationBusIntegration(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRedisDirtyPaginationAndExpiredLease(t *testing.T) {
+	address := os.Getenv("TEST_REDIS_ADDRESS")
+	if address == "" {
+		t.Skip("TEST_REDIS_ADDRESS is not configured")
+	}
+	database, _ := strconv.Atoi(os.Getenv("TEST_REDIS_DATABASE"))
+	cfg := Config{Address: address, Username: os.Getenv("TEST_REDIS_USERNAME"), Password: os.Getenv("TEST_REDIS_PASSWORD"), Database: database, KeyPrefix: "grok2api:rotation-test:" + time.Now().UTC().Format("150405.000000") + ":"}
+	ctx := t.Context()
+	s, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	defer cleanupRedisTestPrefix(t, ctx, s.client, cfg.KeyPrefix)
+	for id := uint64(1); id <= 7; id++ {
+		if _, err := s.MarkQuotaRefreshDirty(ctx, id, "weekly", time.Hour); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := map[uint64]bool{}
+	for range 4 {
+		page, err := s.ListQuotaRefreshDirty(ctx, time.Now(), 2)
+		if err != nil || len(page) != 2 || page[0].AccountID == page[1].AccountID {
+			t.Fatal(page, err)
+		}
+		for _, item := range page {
+			seen[item.AccountID] = true
+		}
+	}
+	if len(seen) != 7 {
+		t.Fatalf("only %d accounts visited", len(seen))
+	}
+	key := s.key("concurrency", "quota")
+	now := time.Now().UnixMilli()
+	if err := s.client.ZAdd(ctx, key, redisclient.Z{Member: "old", Score: float64(now - 1)}).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if renewed, err := renewLeaseScript.Run(ctx, s.client, []string{key}, now+60000, "old", 90000, now).Int(); err != nil || renewed != 0 {
+		t.Fatalf("expired lease revived: %v %v", renewed, err)
 	}
 }

@@ -266,7 +266,19 @@ func (r *ClientKeyRepository) ReserveBillingUsage(ctx context.Context, id uint64
 			}
 			return repository.ErrConflict
 		case err == nil:
-			if err := cleanupExpiredBillingReservations(tx, existing.ClientKeyID, now); err != nil {
+			if err := cleanupExpiredBillingReservations(tx, id, now); err != nil {
+				return err
+			}
+			// A pending media job keeps its expired reservation. A retry
+			// must reuse it even when there is no room for a second one.
+			var kept billingReservationModel
+			if err := tx.Where("event_id = ?", eventID).Take(&kept).Error; err == nil {
+				if kept.ClientKeyID != id || kept.Amount != amount {
+					return repository.ErrConflict
+				}
+				reserved = true
+				return nil
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
 		case errors.Is(err, gorm.ErrRecordNotFound):
@@ -296,6 +308,16 @@ func (r *ClientKeyRepository) ReserveBillingUsage(ctx context.Context, id uint64
 				}
 				return repository.ErrLimitExceeded
 			}
+		}
+		// The capacity update holds the same client-key lock as settlement.
+		// A settled event is idempotent in the audit table and can no longer
+		// consume a second reservation.
+		var settled int64
+		if err := tx.Model(&requestAuditModel{}).Where("event_id = ? AND event_id <> ''", eventID).Count(&settled).Error; err != nil {
+			return err
+		}
+		if settled != 0 {
+			return repository.ErrConflict
 		}
 		reservation := billingReservationModel{EventID: eventID, ClientKeyID: id, Amount: amount, ExpiresAt: expiresAt, CreatedAt: now}
 		if err := tx.Create(&reservation).Error; err != nil {
@@ -459,15 +481,28 @@ func cleanupExpiredBillingReservations(tx *gorm.DB, keyID uint64, now time.Time)
 	if err := lockClientKey(tx, keyID); err != nil {
 		return err
 	}
-	var amount int64
-	if err := tx.Model(&billingReservationModel{}).Where("client_key_id = ? AND expires_at <= ?", keyID, now).Select("COALESCE(SUM(amount), 0)").Scan(&amount).Error; err != nil || amount <= 0 {
+	// Capacity pressure must obey the same pending-job fence as the
+	// periodic sweeper. Count and delete exactly the protected query's complement.
+	expired := func() *gorm.DB {
+		return tx.Model(&billingReservationModel{}).
+			Where("client_key_id = ? AND expires_at <= ?", keyID, now).
+			Where(noPendingMediaUsage)
+	}
+	var totals struct {
+		Rows   int64
+		Amount int64
+	}
+	if err := expired().Select("COUNT(*) AS rows, COALESCE(SUM(amount), 0) AS amount").Scan(&totals).Error; err != nil || totals.Rows == 0 {
 		return err
 	}
-	result := tx.Where("client_key_id = ? AND expires_at <= ?", keyID, now).Delete(&billingReservationModel{})
-	if result.Error != nil || result.RowsAffected == 0 {
+	result := expired().Delete(&billingReservationModel{})
+	if result.Error != nil {
 		return result.Error
 	}
-	return decrementReservedUsage(tx, keyID, amount)
+	if result.RowsAffected != totals.Rows {
+		return repository.ErrConflict
+	}
+	return decrementReservedUsage(tx, keyID, totals.Amount)
 }
 
 func lockClientKey(tx *gorm.DB, keyID uint64) error {

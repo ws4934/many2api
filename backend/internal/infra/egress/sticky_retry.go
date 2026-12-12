@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
+
+	ftrace "github.com/bogdanfinn/fhttp/httptrace"
 )
 
 // do retries only the connection phase of a proxy-pool request.
@@ -20,18 +23,22 @@ func (l *Lease) do(request *http.Request) (*http.Response, error) {
 	}
 	current := request
 	for attempt := 0; ; attempt++ {
-		written := false
-		trace := &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) {
-			// The callback also fires when writing fails after a partial write;
-			// treat that as submitted because the upstream may have received it.
-			written = true
-		}}
-		traced := current.WithContext(httptrace.WithClientTrace(current.Context(), trace))
+		// Browser and standard transports use distinct trace context keys.
+		// Either can report a partial write from a transport goroutine.
+		var written atomic.Bool
+		markWritten := func() { written.Store(true) }
+		ctx := httptrace.WithClientTrace(current.Context(), &httptrace.ClientTrace{
+			WroteHeaders: markWritten, WroteRequest: func(httptrace.WroteRequestInfo) { markWritten() },
+		})
+		ctx = ftrace.WithClientTrace(ctx, &ftrace.ClientTrace{
+			WroteHeaders: markWritten, WroteRequest: func(ftrace.WroteRequestInfo) { markWritten() },
+		})
+		traced := current.WithContext(ctx)
 		response, err := l.client.Do(traced)
 		if err == nil && !retryableResinResponse(response) {
 			return response, nil
 		}
-		if attempt >= proxyPoolRetryLimit || written || !safeProxyConnectionFailure(err, response) {
+		if attempt >= proxyPoolRetryLimit || written.Load() || ctx.Err() != nil || !safeProxyConnectionFailure(err, response) {
 			if safeProxyConnectionFailure(err, response) {
 				l.client.CloseIdleConnections()
 			}
@@ -77,8 +84,7 @@ func cloneRequestBody(request *http.Request) (*http.Request, error) {
 
 func safeProxyConnectionFailure(err error, response *http.Response) bool {
 	if response != nil {
-		resinError := strings.ToUpper(strings.TrimSpace(response.Header.Get("X-Resin-Error")))
-		return response.StatusCode >= http.StatusBadGateway && (resinError == "UPSTREAM_CONNECT_FAILED" || resinError == "NO_AVAILABLE_NODES")
+		return retryableResinResponse(response)
 	}
 	if err == nil {
 		return false

@@ -21,7 +21,11 @@ type engine interface {
 
 // session is the account a browser context logs in as.
 type session struct {
-	Cookies []cookie
+	AccountID uint64
+	Cookies   []cookie
+	// Each new page (including a retry) starts from the current active jar.
+	Load func(context.Context, *session) error
+	Save func(context.Context, []cookie) error
 	// OpenProxy is called after obtaining a page slot. The returned release
 	// closes the session's relay when that page finishes.
 	OpenProxy func(context.Context) (server string, release func(), err error)
@@ -56,6 +60,7 @@ type attachment struct {
 type chatTurn struct {
 	Prompt string
 	Inputs []attachment
+	OnSent func()
 }
 
 type mediaKind string
@@ -77,12 +82,16 @@ type mediaJob struct {
 	// Thread resumes a job whose prompt was already sent: the engine opens
 	// this thread path (/thread/<id>) and only waits for its result.
 	Thread string
-	// OnSent is called once the prompt left the composer: from then on the
-	// job has spent usage, even if no thread path is known yet.
+	// OnSent marks the first possibly accepted click, before the page
+	// confirms delivery. Losing confirmation is not safe to replay.
 	OnSent func()
 	// OnThread receives the thread path once the prompt is sent, so a restart
 	// can resume the job instead of sending it again.
 	OnThread func(path string) error
+	// BeforeRetry durably detaches a confirmed empty video turn before a new send.
+	BeforeRetry func() error
+	// retrying is true only for the second (last) turn in the same browser budget.
+	retrying bool
 	// OnProgress reports observed milestones, not an upstream render percentage:
 	// 20 sent/resumed, 40 reply observed, 60 attachment appeared, 90 downloaded.
 	OnProgress func(int)
@@ -112,7 +121,7 @@ type usage struct {
 var (
 	errBrowserUnavailable = errors.New("muse browser unavailable")  // CDP endpoint unreachable: request-scoped 503
 	errBrowserBusy        = errors.New("muse browser pages busy")   // every page slot taken for too long: request-scoped 503
-	errLoggedOut          = errors.New("muse session logged out")   // cookies rejected: 401, account needs re-import
+	errLoggedOut          = errors.New("muse session logged out")   // login page; verify via /api/session
 	errQuotaExhausted     = errors.New("muse usage limit reached")  // 429 until the weekly reset
 	errNotDelivered       = errors.New("muse prompt not delivered") // composer never accepted or sent the prompt: 502
 	errTimeout            = errors.New("muse reply timed out")      // no reply or result in time: 504

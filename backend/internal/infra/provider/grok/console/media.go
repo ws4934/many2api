@@ -230,7 +230,7 @@ func (a *Adapter) forwardConsoleMedia(ctx context.Context, credential account.Cr
 		lease.Release()
 		cancel()
 	}
-	result := responseResult(response, &releaseBody{ReadCloser: response.Body, release: release})
+	result := responseResult(response, provider.NewReleaseReadCloser(response.Body, release))
 	// Base64 output is counted by the shared result reader without buffering it.
 	result.QuotaUnits = 0
 	result.RateLimit = rateLimit
@@ -569,12 +569,11 @@ func (a *Adapter) GenerateVideo(ctx context.Context, request provider.VideoReque
 		createPath = "/videos/extensions"
 	}
 	var checkpoint consoleVideoCheckpoint
-	_ = json.Unmarshal([]byte(request.Checkpoint), &checkpoint)
+	if err := request.LoadCheckpoint(&checkpoint, &checkpoint.RequestID); err != nil {
+		return provider.VideoResult{}, err
+	}
 	requestID := checkpoint.RequestID
 	if requestID == "" {
-		if checkpoint.Submitting {
-			return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStageSubmitted, 0, errors.New("Console 视频任务已提交但未记录 request_id，无法恢复"))
-		}
 		// Staged inputs become data URLs only for the create request.
 		release, err := provider.MaterializeInputs(ctx, payload)
 		if err != nil {

@@ -293,17 +293,53 @@ func (r *AccountRepository) ReplaceQuotaWindowGroup(ctx context.Context, account
 	return err
 }
 
+// A late partial sync can still advance independent windows. Require an
+// older row for each mode: a missing mode may have been removed by a newer
+// snapshot, including one that explicitly reported no limits.
+func checkLateQuotaSync(tx *gorm.DB, accountID uint64, syncedAt time.Time, values []account.QuotaWindow, replace bool, modes []string) error {
+	var owner accountModel
+	if err := tx.Select("id").Clauses(clause.Locking{Strength: "UPDATE"}).First(&owner, accountID).Error; err != nil {
+		return mapError(err)
+	}
+	if replace {
+		return repository.ErrConflict
+	}
+	if len(modes) == 0 {
+		for _, value := range values {
+			modes = append(modes, strings.TrimSpace(value.Mode))
+		}
+	}
+	if len(modes) == 0 {
+		return repository.ErrConflict
+	}
+	var rows []quotaWindowModel
+	if err := tx.Select("mode").Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("account_id = ? AND mode IN ? AND updated_at <= ?", accountID, modes, syncedAt).Find(&rows).Error; err != nil {
+		return err
+	}
+	if len(rows) != len(modes) {
+		return repository.ErrConflict
+	}
+	return nil
+}
+
 func (r *AccountRepository) saveQuotaWindows(ctx context.Context, accountID uint64, tier account.WebTier, syncedAt time.Time, values []account.QuotaWindow, replace bool, replaceModes []string) error {
 	return r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if tier != "" {
+		// Serialize snapshots on the account before touching its tier or windows.
+		syncedAt = syncedAt.UTC()
+		marker := tx.Exec("UPDATE provider_accounts SET quota_synced_at = ? WHERE id = ? AND (quota_synced_at IS NULL OR quota_synced_at <= ?)", syncedAt, accountID, syncedAt)
+		if marker.Error != nil {
+			return marker.Error
+		}
+		if marker.RowsAffected == 0 {
+			if err := checkLateQuotaSync(tx, accountID, syncedAt, values, replace, replaceModes); err != nil {
+				return err
+			}
+		} else if tier != "" {
 			profile := webAccountProfileModel{AccountID: accountID, Tier: string(tier), SyncedAt: &syncedAt}
 			if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "account_id"}}, DoUpdates: clause.AssignmentColumns([]string{"tier", "synced_at"})}).Create(&profile).Error; err != nil {
 				return err
 			}
-		}
-		// The marker also records a sync that returned no windows (no limits).
-		if err := tx.Exec("UPDATE provider_accounts SET quota_synced_at = ? WHERE id = ?", syncedAt.UTC(), accountID).Error; err != nil {
-			return err
 		}
 		if replace {
 			if err := tx.Where("account_id = ?", accountID).Delete(&quotaWindowModel{}).Error; err != nil {

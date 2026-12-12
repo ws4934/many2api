@@ -63,10 +63,15 @@ func Prepare(path string, value config.QualityGuardConfig, jwtSecret string) (st
 		}
 		return "", nil
 	}
-	token := ""
-	if value.Enabled {
-		token = deriveToken(jwtSecret)
+	// Replace an old enabled bootstrap even on disable, without copying
+	// its rotation credentials or unused thresholds into the shared file.
+	if !value.Enabled {
+		if err := writeAtomic(path, bootstrapFile{Version: bootstrapVersion}); err != nil {
+			return "", fmt.Errorf("写入质量守护 bootstrap: %w", err)
+		}
+		return "", nil
 	}
+	token := deriveToken(jwtSecret)
 	payload := bootstrapFile{
 		Version: bootstrapVersion, Enabled: value.Enabled, InternalToken: token,
 		Config: bootstrapConfig{

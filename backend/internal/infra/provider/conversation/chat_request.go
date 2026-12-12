@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -336,7 +337,7 @@ func convertChatWebSearchTool(tool map[string]any) (map[string]any, error) {
 			topLevel = domains
 		}
 		domains := nested[field]
-		if len(domains) > 0 && len(topLevel) > 0 && !sameChatWebSearchDomains(domains, topLevel) {
+		if len(domains) > 0 && len(topLevel) > 0 && !slices.Equal(domains, topLevel) {
 			return nil, fmt.Errorf("web_search %s 声明冲突", field)
 		}
 		if len(domains) == 0 {
@@ -376,18 +377,6 @@ func normalizeChatWebSearchDomains(value any, field string) ([]any, error) {
 		}
 	}
 	return domains, nil
-}
-
-func sameChatWebSearchDomains(left, right []any) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
 }
 
 func containsToolType(tools []any, kind string) bool {

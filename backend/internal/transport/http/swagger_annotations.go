@@ -394,6 +394,33 @@ func swaggerExtendVideo() {}
 // @Router /v1/videos/{request_id} [get]
 func swaggerGetVideo() {}
 
+// swaggerVideoContent godoc
+// @Summary 下载已完成的视频
+// @Description 使用创建任务的客户端密钥读取视频内容。HEAD 可查询相同的媒体类型和已知长度，不返回视频正文。
+// @Tags Videos
+// @Security BearerAuth
+// @Produce video/mp4,video/webm,video/quicktime
+// @Param request_id path string true "Request ID"
+// @Success 200 {file} binary
+// @Failure 401 {object} map[string]any
+// @Failure 404 {object} map[string]any
+// @Router /v1/videos/{request_id}/content [get]
+func swaggerVideoContent() {}
+
+// swaggerHeadVideoContent godoc
+// @Summary 查询视频内容的响应头
+// @Description 需要创建任务的客户端密钥。返回媒体类型和已知长度，不传输视频正文。
+// @Tags Videos
+// @Security BearerAuth
+// @Param request_id path string true "Request ID"
+// @Success 200 "OK"
+// @Header 200 {string} Content-Type "视频类型"
+// @Header 200 {integer} Content-Length "视频字节数（已知时）"
+// @Failure 401 "Unauthorized"
+// @Failure 404 "Not Found"
+// @Router /v1/videos/{request_id}/content [head]
+func swaggerHeadVideoContent() {}
+
 // swaggerAudioSpeech godoc
 // @Summary 合成语音（OpenAI 兼容）
 // @Description 默认直接返回音频；with_timestamps=true 或上游返回 JSON 封装时返回 JSON：audio（Base64）、content_type、duration，可选 audio_timestamps（graph_chars、graph_times）。

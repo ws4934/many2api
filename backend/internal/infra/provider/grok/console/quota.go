@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
@@ -128,19 +127,6 @@ func consoleQuotaWindows(accountID uint64, usage consoleUsageStatus, now time.Ti
 
 func isConsoleQuotaMode(mode string) bool {
 	return mode == QuotaMode || mode == QuotaModeImage || mode == QuotaModeVideo
-}
-
-func consoleQuotaMode(kind string) string {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "chat":
-		return QuotaMode
-	case "image":
-		return QuotaModeImage
-	case "video":
-		return QuotaModeVideo
-	default:
-		return ""
-	}
 }
 
 func consoleQuotaKind(mode string) string {

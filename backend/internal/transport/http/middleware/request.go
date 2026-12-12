@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -145,6 +146,11 @@ func AccessLog(logger *slog.Logger) gin.HandlerFunc {
 			level = slog.LevelError
 		} else if c.Writer.Status() >= 400 {
 			level = slog.LevelWarn
+			// Keep unknown paths in the access stream without evicting
+			// application failures from the bounded system log.
+			if c.Writer.Status() == http.StatusNotFound && c.FullPath() == "" && !applicationPath(path) {
+				level = slog.LevelInfo
+			}
 		}
 		// Only single-account admin routes own an upstream account ID. Never
 		// infer it from a query, an unmatched path or another resource's :id.
@@ -155,6 +161,21 @@ func AccessLog(logger *slog.Logger) gin.HandlerFunc {
 		}
 		logger.Log(c.Request.Context(), level, "http_request", attrs...)
 	}
+}
+
+// A missing API resource or deployed bundle is actionable even if the
+// router did not match it. Random URLs under /assets/ are not bundles.
+func applicationPath(path string) bool {
+	if strings.HasPrefix(path, "/api/admin/v1/") || strings.HasPrefix(path, "/v1/") || strings.HasPrefix(path, "/media/") {
+		return true
+	}
+	if strings.HasPrefix(path, "/assets/") {
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".js", ".css", ".woff", ".woff2", ".png", ".svg", ".webp", ".ico":
+			return true
+		}
+	}
+	return false
 }
 
 // Routine admin reads and session renewal can return 401 during normal token

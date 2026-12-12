@@ -204,8 +204,6 @@ func collectOpenAIAssetPointerRefs(value any, refs *[]string) {
 
 func isOpenAIImageFileID(value string) bool {
 	value = strings.TrimSpace(value)
-	if strings.HasPrefix(value, "file-service://") {
-		value = strings.TrimPrefix(value, "file-service://")
-	}
+	value = strings.TrimPrefix(value, "file-service://")
 	return openAIImageFileIDPattern.MatchString(value)
 }

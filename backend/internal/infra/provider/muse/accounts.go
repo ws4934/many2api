@@ -27,7 +27,10 @@ import (
 const (
 	cookieSession = "hatch_sess"
 	cookieVML     = "hatch_vml"
+	cookieGateway = "hatch_gw"
 )
+
+var sessionCookieNames = [...]string{cookieSession, cookieGateway, cookieVML}
 
 // --- credential import / export (CredentialCodecAdapter) ---
 
@@ -172,9 +175,17 @@ func museCookies(jar []cookie) []cookie {
 }
 
 func upsertCookie(jar []cookie, value cookie) []cookie {
+	// A pasted header has no domain metadata. If Muse subsequently sets a
+	// host-only login cookie, don't keep sending the old domain value first.
+	sessionCookie := slices.Contains(sessionCookieNames[:], value.Name) && value.Path == "/" &&
+		(value.Domain == "muse.ai" || value.Domain == ".muse.ai")
 	for index, existing := range jar {
-		if existing.Name == value.Name && existing.HostOnly == value.HostOnly {
+		if existing.Name == value.Name && (sessionCookie || existing.HostOnly == value.HostOnly) {
 			jar[index] = value
+			if sessionCookie {
+				tail := slices.DeleteFunc(jar[index+1:], func(c cookie) bool { return c.Name == value.Name })
+				jar = jar[:index+1+len(tail)]
+			}
 			return jar
 		}
 	}
@@ -253,15 +264,26 @@ func (a *Adapter) RefreshCredential(ctx context.Context, credential account.Cred
 	if err != nil {
 		return provider.RefreshedCredential{}, err
 	}
-	_, jar, expiresAt, err := a.renewSession(ctx, credential, a.identityOf(credential), jar)
+	_, updated, expiresAt, err := a.renewSession(ctx, credential, a.identityOf(credential), jar)
+	if err != nil {
+		// An unassigned workspace can still rotate login cookies. Report
+		// the saved version so backoff is applied to that version only.
+		if updated != nil && !slices.Equal(jar, updated) && credential.ID != 0 {
+			if saveErr := a.keepRotation(ctx, &credential, jar, updated); saveErr != nil {
+				return provider.RefreshedCredential{}, errors.Join(err, saveErr)
+			}
+			return provider.RefreshedCredential{
+				EncryptedAccessToken: credential.EncryptedAccessToken, EncryptedRefreshToken: credential.EncryptedRefreshToken,
+				RefreshTokenRotated: cookieValue(jar, cookieSession) != cookieValue(updated, cookieSession),
+			}, err
+		}
+		return provider.RefreshedCredential{}, err
+	}
+	encrypted, err := a.encryptJar(updated)
 	if err != nil {
 		return provider.RefreshedCredential{}, err
 	}
-	encrypted, err := a.encryptJar(jar)
-	if err != nil {
-		return provider.RefreshedCredential{}, err
-	}
-	return provider.RefreshedCredential{EncryptedAccessToken: encrypted, EncryptedRefreshToken: encrypted, ExpiresAt: expiresAt}, nil
+	return provider.RefreshedCredential{EncryptedAccessToken: encrypted, EncryptedRefreshToken: encrypted, ExpiresAt: expiresAt, RefreshTokenRotated: cookieValue(jar, cookieSession) != cookieValue(updated, cookieSession)}, nil
 }
 
 func (a *Adapter) CredentialMetadata(account.Credential) provider.CredentialMetadata {
@@ -278,8 +300,8 @@ func (a *Adapter) SyncAccountIdentity(ctx context.Context, credential account.Cr
 		return provider.AccountIdentity{}, err
 	}
 	info, updated, _, err := a.renewSession(ctx, credential, a.identityOf(credential), jar)
-	if err == nil {
-		err = a.keepRotation(ctx, credential, jar, updated)
+	if updated != nil {
+		err = errors.Join(err, a.keepRotation(ctx, &credential, jar, updated))
 	}
 	if err != nil {
 		return provider.AccountIdentity{}, err
@@ -347,7 +369,7 @@ type sessionInfo struct {
 	VMState string `json:"vm_state"`
 }
 
-func (a *Adapter) keepRotation(ctx context.Context, credential account.Credential, before, after []cookie) error {
+func (a *Adapter) keepRotation(ctx context.Context, credential *account.Credential, before, after []cookie) error {
 	if credential.ID == 0 || slices.Equal(before, after) {
 		return nil
 	}
@@ -360,7 +382,11 @@ func (a *Adapter) keepRotation(ctx context.Context, credential account.Credentia
 	}
 	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	return a.cookieStore.UpdateMuseCookieJar(persist, credential.ID, credential.EncryptedRefreshToken, encrypted)
+	if err := a.cookieStore.CommitMuseCookieRotation(persist, *credential, encrypted); err != nil {
+		return err
+	}
+	credential.EncryptedAccessToken, credential.EncryptedRefreshToken = encrypted, encrypted
+	return nil
 }
 
 // renewSession calls /api/session through the account's egress as the
@@ -404,12 +430,12 @@ func (a *Adapter) renewSession(ctx context.Context, credential account.Credentia
 	}
 	defer response.Body.Close()
 	a.egress.FeedbackForScope(ctx, scope, lease.NodeID, response.StatusCode, nil)
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	if err != nil {
-		return sessionInfo{}, nil, time.Time{}, &transportError{err: err}
+	if response.Request != nil && response.Request.URL.String() != request.URL.String() {
+		return sessionInfo{}, nil, time.Time{}, &provider.CredentialRefreshError{Code: "muse_session_redirected", Message: "Muse 会话检查被重定向，无法确认登录状态"}
 	}
 	switch {
 	case response.StatusCode == http.StatusUnauthorized:
+		a.logSessionCookies(credential.ID, "session_rejected", jar, jar)
 		return sessionInfo{}, nil, time.Time{}, &provider.CredentialRefreshError{Status: response.StatusCode, Code: "refresh_token_invalidated", Message: "Muse 会话已失效，请重新导入 Cookie", Permanent: true}
 	case response.StatusCode == http.StatusForbidden:
 		// 403 is an egress, region or account restriction, not proof the cookies died.
@@ -417,20 +443,27 @@ func (a *Adapter) renewSession(ctx context.Context, credential account.Credentia
 	case response.StatusCode != http.StatusOK:
 		return sessionInfo{}, nil, time.Time{}, &provider.CredentialRefreshError{Status: response.StatusCode, Code: "muse_session_failed", Message: fmt.Sprintf("muse.ai /api/session 返回 HTTP %d", response.StatusCode)}
 	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil {
+		return sessionInfo{}, nil, time.Time{}, &transportError{err: err}
+	}
 	var info sessionInfo
 	if json.Unmarshal(body, &info) != nil || info.Status == "" {
 		return sessionInfo{}, nil, time.Time{}, &provider.CredentialRefreshError{Status: response.StatusCode, Code: "muse_session_invalid_response", Message: "muse.ai 未返回有效的会话状态"}
 	}
 	updated := mergeSetCookies(jar, response.Cookies(), time.Now())
 	if info.Status != "assigned" {
+		a.logSessionCookies(credential.ID, "unassigned", jar, updated)
 		unavailable := &provider.CredentialRefreshError{Status: response.StatusCode, Code: "muse_session_unassigned", Message: "muse.ai 暂未分配工作区"}
-		return info, nil, time.Time{}, errors.Join(unavailable, a.keepRotation(ctx, credential, jar, updated))
+		// Only existing credential reads may persist partial rotations. An
+		// import borrows the account's egress, not permission to replace it.
+		return info, updated, time.Time{}, unavailable
 	}
-	jar = updated
 	if info.VMID != "" && info.VMState != "RUNNING" && info.VMState != "DISABLED" {
-		jar = a.wakeVM(ctx, lease, newRequest, jar, credential.ID, info)
+		updated = a.wakeVM(ctx, lease, newRequest, updated, credential.ID, info)
 	}
-	return info, jar, jarExpiry(jar), nil
+	a.logSessionCookies(credential.ID, "session", jar, updated)
+	return info, updated, jarExpiry(updated), nil
 }
 
 // wakeVM asks muse.ai to start the account's cloud VM, as the web app does on
@@ -479,7 +512,7 @@ func mergeSetCookies(jar []cookie, updates []*http.Cookie, now time.Time) []cook
 		case http.SameSiteNoneMode:
 			item.SameSite = "no_restriction"
 		}
-		if update.MaxAge < 0 || update.Value == "" {
+		if update.MaxAge < 0 || update.Value == "" || (update.MaxAge == 0 && !update.Expires.IsZero() && !update.Expires.After(now)) {
 			kept := jar[:0]
 			for _, existing := range jar {
 				if existing.Name != item.Name || existing.HostOnly != item.HostOnly {
@@ -504,7 +537,7 @@ func mergeSetCookies(jar []cookie, updates []*http.Cookie, now time.Time) []cook
 // renewed again within a day.
 func jarExpiry(jar []cookie) time.Time {
 	for _, value := range jar {
-		if value.Name == cookieVML && value.Expires > 0 {
+		if value.Name == cookieVML && value.Expires > float64(time.Now().Unix()) {
 			return time.Unix(int64(value.Expires), 0).UTC()
 		}
 	}

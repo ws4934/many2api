@@ -1,16 +1,20 @@
 package muse
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -137,5 +141,81 @@ func TestMediaReportWithoutAttachmentHonorsDeadline(t *testing.T) {
 	_, err := p.waitGeneratedMedia(ctx, mediaJob{Kind: mediaVideo}, nil, time.Now())
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("missing attachment: %v", err)
+	}
+}
+
+func TestViewerOriginalValidatesBytesAndSkipsEchoes(t *testing.T) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 100, 120))); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name          string
+		invalid, echo bool
+		wantWidth     int
+	}{
+		{"full bytes", false, false, 100}, {"invalid content", true, false, 50}, {"echoed reference", false, true, 1200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var selected []byte
+			var closed atomic.Bool
+			preview := []byte("preview")
+			final := []byte("later-result")
+			p := runtimePage(t, func(fn string, args []json.RawMessage) any {
+				switch fn {
+				case "media":
+					var base []string
+					_ = json.Unmarshal(args[1], &base)
+					if slices.Contains(base, "blob:preview") {
+						return map[string]any{"ready": foundMedia{Src: "blob:later", W: 1200, H: 1440}}
+					}
+					return map[string]any{"ready": foundMedia{Src: "blob:preview", W: 50, H: 60}}
+				case "openViewer":
+					return true
+				case "viewerImage":
+					return foundMedia{Src: "blob:full", W: 100, H: 120}
+				case "closeViewer":
+					closed.Store(true)
+					return nil
+				case "grab":
+					var src string
+					_ = json.Unmarshal(args[0], &src)
+					switch src {
+					case "blob:preview":
+						selected = preview
+					case "blob:later":
+						selected = final
+					case "blob:full":
+						selected = buf.Bytes()
+						if tc.invalid {
+							selected = []byte("not an image")
+						}
+					}
+					return map[string]any{"size": len(selected), "type": "image/png"}
+				case "chunk":
+					return base64.StdEncoding.EncodeToString(selected)
+				case "drop":
+					return true
+				default:
+					t.Errorf("unexpected helper %s", fn)
+					return nil
+				}
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			job := mediaJob{Kind: mediaImage}
+			want := buf.Bytes()
+			if tc.echo {
+				job.Inputs = []attachment{{Data: buf.Bytes()}}
+				want = final
+			}
+			if tc.invalid {
+				want = preview
+			}
+			got, err := p.waitGeneratedMedia(ctx, job, nil, time.Now())
+			if err != nil || !bytes.Equal(got.Data, want) || got.Width != tc.wantWidth || !closed.Load() {
+				t.Fatalf("width=%d size=%d closed=%t err=%v", got.Width, len(got.Data), closed.Load(), err)
+			}
+		})
 	}
 }

@@ -84,8 +84,6 @@ func consoleAlias(alias, publicModel, upstreamModel, effort string) provider.Mod
 	}
 }
 
-func Catalog() []ModelSpec { return append([]ModelSpec(nil), catalog...) }
-
 func Routes() []modeldomain.Route {
 	capacity := len(catalog)
 	for _, spec := range mediaCatalog {

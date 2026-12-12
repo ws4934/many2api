@@ -26,6 +26,8 @@ type systemLogModel struct {
 
 func (systemLogModel) TableName() string { return "system_logs" }
 
+var logSearchEscaper = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
+
 type SystemLogRepository struct{ db *Database }
 
 func NewSystemLogRepository(db *Database) *SystemLogRepository { return &SystemLogRepository{db: db} }
@@ -51,7 +53,7 @@ func (r *SystemLogRepository) AppendSystemLogs(ctx context.Context, entries []sy
 		if err != nil {
 			return err
 		}
-		rows = append(rows, systemLogModel{CreatedAt: entry.CreatedAt, Level: entry.Level, Message: entry.Message, InstanceID: entry.InstanceID, Provider: entry.Provider, AccountID: entry.AccountID, RequestID: entry.RequestID, FieldsJSON: string(fields)})
+		rows = append(rows, systemLogModel{CreatedAt: entry.CreatedAt.UTC(), Level: entry.Level, Message: entry.Message, InstanceID: entry.InstanceID, Provider: entry.Provider, AccountID: entry.AccountID, RequestID: entry.RequestID, FieldsJSON: string(fields)})
 	}
 	if len(rows) == 0 {
 		return nil
@@ -89,10 +91,14 @@ func (r *SystemLogRepository) ListSystemLogs(ctx context.Context, input systemlo
 		query = query.Where("request_id = ?", input.RequestID)
 	}
 	if !input.Since.IsZero() {
-		query = query.Where("created_at >= ?", input.Since)
+		if query.Dialector.Name() == "sqlite" {
+			query = query.Where("julianday(created_at) >= julianday(?)", input.Since.UTC())
+		} else {
+			query = query.Where("created_at >= ?", input.Since.UTC())
+		}
 	}
 	if input.Search != "" {
-		pattern := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(strings.ToLower(input.Search)) + "%"
+		pattern := "%" + logSearchEscaper.Replace(strings.ToLower(input.Search)) + "%"
 		query = query.Where(`(LOWER(message) LIKE ? ESCAPE '!' OR LOWER(fields_json) LIKE ? ESCAPE '!' OR LOWER(account_name) LIKE ? ESCAPE '!'
  OR (account_id > 0 AND COALESCE(account_name,'') = '' AND EXISTS (
  SELECT 1 FROM provider_accounts identity WHERE identity.id = system_logs.account_id AND LOWER(`+accountDisplayNameSQL+`) LIKE ? ESCAPE '!')))`, pattern, pattern, pattern, pattern)
@@ -133,7 +139,13 @@ func (r *SystemLogRepository) PruneSystemLogs(ctx context.Context, cutoff time.T
 }
 
 func pruneSystemLogs(tx *gorm.DB, cutoff time.Time, keep int) error {
-	if err := tx.Where("created_at < ?", cutoff).Delete(&systemLogModel{}).Error; err != nil {
+	// SQLite compares timestamp text lexically, including the writer's
+	// offset. Limit the indexed scan, then compare actual instants.
+	expired := tx.Where("created_at < ?", cutoff.UTC())
+	if tx.Dialector.Name() == "sqlite" {
+		expired = tx.Where("created_at < ? AND julianday(created_at) < julianday(?)", cutoff.UTC().Add(14*time.Hour), cutoff.UTC())
+	}
+	if err := expired.Delete(&systemLogModel{}).Error; err != nil {
 		return err
 	}
 	var boundary systemLogModel

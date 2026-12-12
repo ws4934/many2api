@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -17,38 +16,36 @@ func (m *Manager) clientFor(id uint64, scope domain.Scope, proxyURL, userAgent, 
 }
 
 func (m *Manager) clientForWithOptions(id uint64, scope domain.Scope, proxyURL, userAgent, accountIdentity string, options clientOptions) (cachedClient, error) {
-	clientKind := "browser"
-	buildHeaderTimeout := time.Duration(0)
-	if scope == domain.ScopeBuild {
-		clientKind = "build"
-		buildHeaderTimeout = time.Duration(m.buildHeaderTimeout.Load())
-		if buildHeaderTimeout <= 0 {
-			buildHeaderTimeout = settingsdomain.DefaultBuildResponseHeaderTimeout
-		}
-		clientKind += "\x00" + strconv.FormatInt(int64(buildHeaderTimeout), 10)
-		if options.buildEnvironmentProxy {
-			clientKind += "\x00environment-proxy"
-		}
-	}
-	fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(clientKind+"\x00"+proxyURL+"\x00"+userAgent)))
 	cacheScope := scope
 	if cacheScope == domain.ScopeWebAsset {
 		cacheScope = domain.ScopeWeb
 	}
+	// Scope already separates Build from browser clients. Keep only a
+	// digest of proxy credentials and defer singleflight formatting to misses.
+	key := clientCacheKey{nodeID: id, scope: cacheScope}
+	if proxyURL != "" || userAgent != "" {
+		digest := sha256.Sum256([]byte(proxyURL + "\x00" + userAgent))
+		key.fingerprint = string(digest[:])
+	}
 	for attempt := 0; attempt < clientCreationRetryLimit; attempt++ {
+		if scope == domain.ScopeBuild {
+			key.headerTimeout = time.Duration(m.buildHeaderTimeout.Load())
+			if key.headerTimeout <= 0 {
+				key.headerTimeout = settingsdomain.DefaultBuildResponseHeaderTimeout
+			}
+			key.environmentProxy = options.buildEnvironmentProxy
+		}
 		isolated := m.accountIsolated.Load()
 		if options.requireAccountIsolation && !isolated {
 			return cachedClient{}, errAccountConnectionIsolationDisabled
 		}
-		keyAccountIdentity := ""
+		key.accountIdentity = ""
 		if isolated {
-			keyAccountIdentity = strings.TrimSpace(accountIdentity)
-			if keyAccountIdentity == "" {
-				keyAccountIdentity = "shared"
+			key.accountIdentity = strings.TrimSpace(accountIdentity)
+			if key.accountIdentity == "" {
+				key.accountIdentity = "shared"
 			}
 		}
-		key := clientCacheKey{nodeID: id, scope: cacheScope, fingerprint: fingerprint, accountIdentity: keyAccountIdentity}
-		loadKey := strconv.FormatUint(key.nodeID, 10) + "\x00" + string(key.scope) + "\x00" + key.fingerprint + "\x00" + key.accountIdentity
 		now := time.Now().UTC()
 		m.clientMu.RLock()
 		cached, cachedOK := m.clients[key]
@@ -71,8 +68,9 @@ func (m *Manager) clientForWithOptions(id uint64, scope domain.Scope, proxyURL, 
 		m.clientMu.Unlock()
 		closeRequestClients(stale)
 
+		loadKey := fmt.Sprintf("%d:%s:%d:%t:%x:%s", key.nodeID, key.scope, key.headerTimeout, key.environmentProxy, key.fingerprint, key.accountIdentity)
 		loaded, err, _ := m.clientLoads.Do(loadKey, func() (any, error) {
-			return m.createAndCacheClient(key, id, scope, proxyURL, userAgent, buildHeaderTimeout, options)
+			return m.createAndCacheClient(key, proxyURL, userAgent)
 		})
 		if errors.Is(err, errClientCacheInvalidated) {
 			continue
@@ -85,7 +83,7 @@ func (m *Manager) clientForWithOptions(id uint64, scope domain.Scope, proxyURL, 
 	return cachedClient{}, errClientCacheInvalidated
 }
 
-func (m *Manager) createAndCacheClient(key clientCacheKey, id uint64, scope domain.Scope, proxyURL, userAgent string, buildHeaderTimeout time.Duration, options clientOptions) (cachedClient, error) {
+func (m *Manager) createAndCacheClient(key clientCacheKey, proxyURL, userAgent string) (cachedClient, error) {
 	now := time.Now().UTC()
 	m.clientMu.Lock()
 	stale := m.cleanupClientCacheLocked(now)
@@ -101,11 +99,11 @@ func (m *Manager) createAndCacheClient(key clientCacheKey, id uint64, scope doma
 		closeRequestClients(stale)
 		return cached, nil
 	}
-	version := m.clientVersionLocked(id)
+	version := m.clientVersionLocked(key.nodeID)
 	m.clientMu.Unlock()
 	closeRequestClients(stale)
 
-	value, err := m.buildCachedClient(scope, proxyURL, userAgent, buildHeaderTimeout, options)
+	value, err := m.buildCachedClient(key, proxyURL, userAgent)
 	if err != nil {
 		return cachedClient{}, err
 	}
@@ -125,7 +123,7 @@ func (m *Manager) createAndCacheClient(key clientCacheKey, id uint64, scope doma
 		closeRequestClients(append(stale, value.client))
 		return cached, nil
 	}
-	if m.clientVersionLocked(id) != version {
+	if m.clientVersionLocked(key.nodeID) != version || (key.scope == domain.ScopeBuild && time.Duration(m.buildHeaderTimeout.Load()) != key.headerTimeout) {
 		m.clientMu.Unlock()
 		closeRequestClients(append(stale, value.client))
 		return cachedClient{}, errClientCacheInvalidated
@@ -137,24 +135,23 @@ func (m *Manager) createAndCacheClient(key clientCacheKey, id uint64, scope doma
 	return value, nil
 }
 
-func (m *Manager) buildCachedClient(scope domain.Scope, proxyURL, userAgent string, buildHeaderTimeout time.Duration, options clientOptions) (cachedClient, error) {
-	if scope == domain.ScopeBuild {
-		if options.buildEnvironmentProxy {
+func (m *Manager) buildCachedClient(key clientCacheKey, proxyURL, userAgent string) (cachedClient, error) {
+	if key.scope == domain.ScopeBuild {
+		var client requestClient
+		var err error
+		if key.environmentProxy {
 			factory := m.newBuildEnvClient
 			if factory == nil {
 				factory = newBuildEnvironmentRequestClient
 			}
-			client, err := factory(buildHeaderTimeout)
-			if err != nil {
-				return cachedClient{}, err
+			client, err = factory(key.headerTimeout)
+		} else {
+			factory := m.newBuildClient
+			if factory == nil {
+				factory = newBuildRequestClient
 			}
-			return cachedClient{client: client}, nil
+			client, err = factory(proxyURL, key.headerTimeout)
 		}
-		factory := m.newBuildClient
-		if factory == nil {
-			factory = newBuildRequestClient
-		}
-		client, err := factory(proxyURL, buildHeaderTimeout)
 		if err != nil {
 			return cachedClient{}, err
 		}

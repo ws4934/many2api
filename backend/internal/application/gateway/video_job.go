@@ -39,7 +39,15 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 	startedAt := time.Now()
 	job.Progress = max(job.Progress, 1)
 	if err := s.saveMediaJob(ctx, &job); err != nil {
-		s.logger.Warn("video_job_progress_write_failed", "job_id", job.ID, "error", err)
+		if !errors.Is(err, errJobLost) {
+			s.logger.Warn("video_job_progress_write_failed", "job_id", job.ID, "error", err)
+		}
+		return // No verified claim: leave recovery to the next owner.
+	}
+	resuming := job.Submitted
+	if resuming != provider.HasVideoCheckpoint(job.Checkpoint) {
+		s.endVideoJob(parent, job, media.StatusUncertain, "submission_uncertain", errors.New("视频任务提交记录不一致，已停止自动重发"), 0, nil)
+		return
 	}
 	adapter, ok := s.providers.Videos(route.Provider)
 	if !ok {
@@ -47,10 +55,18 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 		return
 	}
 	operation := provider.VideoOperation(job.Operation)
-	inputs, err := s.checkVideoJobInputs(ctx, operation, job.InputJSON)
-	if err != nil {
-		s.failVideoJob(parent, job, "input_unavailable", err, 0, nil)
-		return
+	// Recovery only polls or downloads. It needs input metadata for
+	// pricing, not the staged files already uploaded by the first worker.
+	var inputs videoInputs
+	var err error
+	if resuming {
+		inputs = decodeVideoInputs(job.InputJSON)
+	} else {
+		inputs, err = s.checkVideoJobInputs(ctx, operation, job.InputJSON)
+		if err != nil {
+			s.failVideoJob(parent, job, "input_unavailable", err, 0, nil)
+			return
+		}
 	}
 
 	quotaMode := s.providers.VideoQuotaMode(route.Provider, s.providers.QuotaMode(route.Provider, route.UpstreamModel), job.Quality)
@@ -83,7 +99,6 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 	var selection *selectionSession
 	var lease *accountLease
 	var releaseQuota func()
-	nativeQuotaConsumed := false
 	// Every return gives the account's concurrency slot back.
 	defer func() {
 		if releaseQuota != nil {
@@ -113,7 +128,7 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 		if attempt == 0 && (quotaUnits == 0 || job.Submitted) {
 			pinnedAccountID = job.AccountID
 		}
-		if attempt == 0 && job.Submitted {
+		if resuming {
 			// The checkpoint belongs to the account that submitted it: resume
 			// there without a scheduling slot, or not at all.
 			credential, resumeErr := s.jobCredential(ctx, job)
@@ -164,17 +179,21 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 			return
 		}
 		excluded[lease.Credential.ID] = true
-		credential, credErr := s.accounts.EnsureCredential(ctx, lease.Credential, false)
-		if credErr != nil {
-			failureAttempts.captureCredentialFailure(lease.Credential, attemptStarted, false, credErr)
-			lastErr = credErr
-			if attemptPolicy.hasNext(attempt) {
-				continue
+		credential := lease.Credential
+		if !resuming { // jobCredential already ensured the submitting credential.
+			var credErr error
+			credential, credErr = s.accounts.EnsureCredential(ctx, credential, false)
+			if credErr != nil {
+				failureAttempts.captureCredentialFailure(lease.Credential, attemptStarted, false, credErr)
+				lastErr = credErr
+				if attemptPolicy.hasNext(attempt) {
+					continue
+				}
+				s.failVideoJob(parent, job, "account_unavailable", credErr, 0, failureAttempts.snapshot())
+				return
 			}
-			s.failVideoJob(parent, job, "account_unavailable", credErr, 0, failureAttempts.snapshot())
-			return
+			lease.Credential = credential
 		}
-		lease.Credential = credential
 		if !job.Submitted && quotaUnits > 0 {
 			releaseQuota, err = s.selector.reserveVideoQuota(lease, quotaUnits)
 			if err != nil {
@@ -195,7 +214,12 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 		}
 		if freshGeneration || job.AccountID != credential.ID || job.AccountName != credential.DisplayName() {
 			job.AccountID, job.AccountName = credential.ID, credential.DisplayName()
-			_ = s.saveMediaJob(ctx, &job)
+			if err := s.saveMediaJob(ctx, &job); err != nil {
+				if !errors.Is(err, errJobLost) {
+					s.logger.Warn("video_job_account_write_failed", "job_id", job.ID, "account_id", credential.ID, "error", err)
+				}
+				return
+			}
 		}
 
 		lastProgress := job.Progress
@@ -227,20 +251,15 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 				_ = s.saveMediaJob(ctx, &job)
 			},
 		})
-		if err == nil && quotaUnits > 0 {
-			if result.Seconds > 0 && result.Seconds != job.Seconds {
-				actual := videoJobQuotaOptions(job, route.UpstreamModel, inputs)
-				actual.Duration = result.Seconds
-				if units, known := s.providers.VideoQuotaUnits(route.Provider, lease.QuotaMode, actual); known {
-					quotaUnits = units
-				}
-			}
-			// Upstream generation spent quota even if saving its output fails.
-			s.consumeMediaQuota(route, lease.Credential.ID, lease.QuotaMode, quotaUnits)
-			nativeQuotaConsumed = true
-			if releaseQuota != nil {
-				releaseQuota()
-				releaseQuota = nil
+		if err == nil && result.AssetID == "" && result.URL == "" {
+			err = provider.WrapVideoStage(provider.VideoStageSubmitted, 0, errors.New("上游未返回可取回的视频结果"))
+		}
+		generated := err == nil
+		if generated && quotaUnits > 0 && result.Seconds > 0 && result.Seconds != job.Seconds {
+			actual := videoJobQuotaOptions(job, route.UpstreamModel, inputs)
+			actual.Duration = result.Seconds
+			if units, known := s.providers.VideoQuotaUnits(route.Provider, lease.QuotaMode, actual); known {
+				quotaUnits = units
 			}
 		}
 		if err == nil && result.AssetID == "" && result.URL != "" {
@@ -255,13 +274,6 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 		}
 		lastErr = err
 		captureVideoAttempt(failureAttempts, lease.Credential, attemptStarted, err)
-		if quotaUnits > 0 && job.Submitted && !nativeQuotaConsumed {
-			// Keep an accepted/uncertain submission's estimated spend until the
-			// queued authoritative quota refresh reconciles it. Client billing is
-			// still determined solely by the final delivered result.
-			s.consumeMediaQuota(route, lease.Credential.ID, lease.QuotaMode, quotaUnits)
-			nativeQuotaConsumed = true
-		}
 		if parent.Err() != nil {
 			s.deferVideoJob(parent, job)
 			return
@@ -271,10 +283,12 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 		failureHandled := false
 		retriableCreate := false
 		stage, hasStage := provider.VideoErrorStage(err)
-		safeCreateFailure := hasStage && stage == provider.VideoStageCreate
+		// A stage label cannot override a persisted submission. A retry
+		// requires a fresh create and a durably cleared checkpoint.
+		safeCreateFailure := hasStage && stage == provider.VideoStageCreate && !job.Submitted && !resuming
 		status, hasStatus := provider.ErrorHTTPStatus(err)
 		classifiedFailure := ProviderUpstreamFailure(err, lease.Credential.ID, lease.Credential.DisplayName())
-		if hasStage && stage == provider.VideoStageResultRejected && !job.Submitted {
+		if hasStage && stage == provider.VideoStageResultRejected && !job.Submitted && !resuming {
 			s.selector.MarkFailure(failureCtx, lease.Credential, http.StatusBadGateway, 0)
 			if lease.QuotaMode != "" {
 				s.accounts.QueueQuotaRefresh(lease.Credential.ID, lease.QuotaMode)
@@ -285,7 +299,10 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 			s.selector.MarkFailure(failureCtx, lease.Credential, status, 0)
 			failureHandled, retriableCreate = true, safeCreateFailure
 		} else if errors.Is(err, provider.ErrUnauthorized) {
-			if lease.Credential.AuthType == account.AuthTypeSSO {
+			if lease.Credential.Provider == account.ProviderMuse {
+				// Verify the login page without replaying a submitted video.
+				_, _ = s.accounts.RenewRejectedCredential(failureCtx, lease.Credential)
+			} else if lease.Credential.AuthType == account.AuthTypeSSO {
 				s.markSSOCredentialRejected(failureCtx, lease.Credential, fmt.Sprintf("%s SSO credential rejected", lease.Credential.Provider))
 			}
 			failureHandled = true
@@ -349,9 +366,16 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 
 		// Poll/post-processing failures are bound to the already-created upstream job.
 		if provider.IsMediaPostProcessingError(err) || (hasStage && stage == provider.VideoStagePoll) || !retriableCreate || !attemptPolicy.hasNext(attempt) {
-			if hasStage && stage == provider.VideoStageSubmitted {
-				// The create request may have reached the upstream without returning an ID.
-				s.endVideoJob(parent, job, media.StatusUncertain, "submission_uncertain", err, provider.ErrorHTTPStatusOrZero(err), failureAttempts.snapshot())
+			// Debit only the worker that commits the terminal state. A
+			// shutdown or lost claim leaves this same upstream job resumable.
+			finish := func(status media.Status, code string, cause error, upstream int) {
+				if s.endVideoJob(parent, job, status, code, cause, upstream, failureAttempts.snapshot()) &&
+					quotaUnits > 0 && (generated || job.Submitted) {
+					s.consumeMediaQuota(route, job.AccountID, lease.QuotaMode, quotaUnits)
+				}
+			}
+			if hasStage && (stage == provider.VideoStageSubmitted || (stage == provider.VideoStageCreate && !safeCreateFailure)) {
+				finish(media.StatusUncertain, "submission_uncertain", err, provider.ErrorHTTPStatusOrZero(err))
 				return
 			}
 			failureCode, publicErr := "generation_failed", err
@@ -367,10 +391,15 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 				failureCode = provider.ContentPolicyViolation
 			} else if errors.Is(err, provider.ErrUnauthorized) || (hasStatus && (status == http.StatusUnauthorized || status == http.StatusForbidden)) {
 				failureCode, publicErr = "provider_unavailable", errors.New("上游服务暂不可用")
+			} else if hasStatus && status == http.StatusServiceUnavailable && provider.IsRequestScopedError(err) {
+				failureCode = "provider_unavailable"
+				if msg, ok := provider.ErrorPublicMessage(err); ok {
+					publicErr = errors.New(msg)
+				}
 			} else if hasStatus && status == http.StatusTooManyRequests {
 				failureCode = "rate_limited"
 			}
-			s.failVideoJob(parent, job, failureCode, publicErr, upstreamStatus, failureAttempts.snapshot())
+			finish(media.StatusFailed, failureCode, publicErr, upstreamStatus)
 			return
 		}
 		// Explicit refusal or rejected output: switch within the existing attempt budget.
@@ -403,9 +432,7 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 		return
 	}
 	s.selector.markSuccess(context.Background(), lease.Credential, lease.QuotaProbe)
-	if !nativeQuotaConsumed {
-		s.consumeMediaQuota(route, job.AccountID, lease.QuotaMode, 1)
-	}
+	s.consumeMediaQuota(route, job.AccountID, lease.QuotaMode, max(1, quotaUnits))
 	if err := s.recordVideoAudit(context.Background(), job, time.Since(startedAt).Milliseconds(), http.StatusOK, failureAttempts.snapshot()); err != nil {
 		s.logger.Error("video_usage_record_failed", "job_id", job.ID, "event_id", "video_usage_"+job.ID, "error", err)
 	}
@@ -465,8 +492,9 @@ func (s *Service) failVideoJob(ctx context.Context, job media.Job, code string, 
 }
 
 // endVideoJob records a failed or uncertain outcome. Uncertain jobs keep
-// their inputs so an administrator can retry them.
-func (s *Service) endVideoJob(ctx context.Context, job media.Job, status media.Status, code string, err error, upstreamStatus int, attempts []audit.Attempt) {
+// their inputs so an administrator can retry them. Only the worker that
+// persisted the terminal transition should settle the local quota estimate.
+func (s *Service) endVideoJob(ctx context.Context, job media.Job, status media.Status, code string, err error, upstreamStatus int, attempts []audit.Attempt) bool {
 	if failure := ProviderUpstreamFailure(err, job.AccountID, job.AccountName); failure != nil && failure.SafetyRejection {
 		code = provider.ContentPolicyViolation
 	}
@@ -475,7 +503,7 @@ func (s *Service) endVideoJob(ctx context.Context, job media.Job, status media.S
 	job.LeaseUntil, job.UpdatedAt, job.CompletedAt = nil, now, &now
 	if updateErr := s.persistVideoJobWithRetry(ctx, job); updateErr != nil {
 		s.logger.Error("video_job_terminal_write_failed", "job_id", job.ID, "error", updateErr)
-		return
+		return false
 	}
 	if auditErr := s.recordVideoAudit(context.Background(), job, max(int64(0), now.Sub(job.CreatedAt).Milliseconds()), upstreamStatus, attempts); auditErr != nil {
 		s.logger.Error("video_usage_record_failed", "job_id", job.ID, "event_id", "video_usage_"+job.ID, "error", auditErr)
@@ -484,6 +512,7 @@ func (s *Service) endVideoJob(ctx context.Context, job media.Job, status media.S
 	if status != media.StatusUncertain {
 		s.releaseJobInputs(job)
 	}
+	return true
 }
 
 func (s *Service) videoAttemptPolicy(ctx context.Context) routingAttemptPolicy {

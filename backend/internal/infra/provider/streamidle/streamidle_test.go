@@ -83,3 +83,16 @@ func (r *pacedReader) Read(buffer []byte) (int, error) {
 	buffer[0] = 'x'
 	return 1, nil
 }
+
+func TestEOFDoesNotTurnIntoIdleTimeout(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	w := New(io.NopCloser(&pacedReader{}), 10*time.Millisecond, cancel)
+	defer w.Close()
+	if _, err := w.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatal(err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if w.TimedOut() || ctx.Err() != nil {
+		t.Fatalf("idle timer survived EOF: %v", context.Cause(ctx))
+	}
+}

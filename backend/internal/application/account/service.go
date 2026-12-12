@@ -173,7 +173,8 @@ func NewService(accounts repository.AccountRepository, audits repository.AuditRe
 	s.renewer = credentialRenewer{
 		lastRefreshAt: make(map[uint64]time.Time),
 		accounts:      accounts, lock: refreshLock,
-		markReauthRequired: s.MarkReauthRequired, invalidateBotFlags: s.invalidateBuildBotFlagCache, wakeScheduler: s.WakeCredentialRefresh,
+		commitCredentialFailure: s.commitCredentialFailure,
+		invalidateBotFlags:      s.invalidateBuildBotFlagCache, wakeScheduler: s.WakeCredentialRefresh,
 		logger: s.logger, now: clock,
 	}
 	if providers != nil { // a nil registry must stay a nil interface

@@ -2,8 +2,7 @@ package memory
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
+	"errors"
 	"sync"
 	"time"
 
@@ -84,8 +83,13 @@ func cleanupRateShard(shard *rateShard, now time.Time) {
 
 // ConcurrencyLimiter 提供单实例并发租约。
 type ConcurrencyLimiter struct {
-	shards       [shardCount]concurrencyShard
-	indicesCache sync.Pool
+	shards        [shardCount]concurrencyShard
+	snapshotCache sync.Pool
+}
+
+type snapshotSlot struct {
+	next  int // 1-based index of the next key in this shard; zero ends the chain.
+	count int
 }
 
 type concurrencyShard struct {
@@ -98,7 +102,7 @@ func NewConcurrencyLimiter() *ConcurrencyLimiter {
 	for index := range limiter.shards {
 		limiter.shards[index].counts = make(map[string]int)
 	}
-	limiter.indicesCache.New = func() any { return make([]int, 0, 256) }
+	limiter.snapshotCache.New = func() any { return new([]snapshotSlot) }
 	return limiter
 }
 
@@ -136,54 +140,57 @@ func (l *ConcurrencyLimiter) Current(_ context.Context, key string) (int, error)
 }
 
 func (l *ConcurrencyLimiter) CurrentMany(_ context.Context, keys []string) (map[string]int, error) {
-	// Most accounts have no active lease. Keep the sparse result contract used
-	// by the planner instead of allocating one map entry for every candidate.
-	values := make(map[string]int)
 	if len(keys) == 0 {
-		return values, nil
+		return map[string]int{}, nil
+	}
+	buffer := l.snapshotCache.Get().(*[]snapshotSlot)
+	slots := *buffer
+	if cap(slots) < len(keys) {
+		slots = make([]snapshotSlot, len(keys))
+	} else {
+		slots = slots[:len(keys)]
 	}
 
-	// 选号会一次读取整个候选池。先按分片聚合下标，避免同一分片在一次快照中
-	// 被反复加锁数千次，并缩短高并发请求之间的锁竞争窗口。
-	var counts [shardCount]int
-	for _, key := range keys {
-		counts[shardIndex(key)]++
+	// Hash each key once. Each shard gets one chain of indices into the
+	// caller's slice, so the pool never retains account strings.
+	var heads [shardCount]int
+	for i, key := range keys {
+		shard := shardIndex(key)
+		slots[i] = snapshotSlot{next: heads[shard]}
+		heads[shard] = i + 1
 	}
-	var offsets [shardCount + 1]int
-	for index := range shardCount {
-		offsets[index+1] = offsets[index] + counts[index]
-	}
-	cursors := offsets
-	grouped := l.indicesCache.Get().([]int)
-	if cap(grouped) < len(keys) {
-		grouped = make([]int, len(keys))
-	} else {
-		grouped = grouped[:len(keys)]
-	}
-	defer func() {
-		// 不保留异常大的候选池缓冲，避免一次峰值长期占用进程内存。
-		if cap(grouped) <= maxEntries {
-			l.indicesCache.Put(grouped[:0])
-		}
-	}()
-	for keyIndex, key := range keys {
-		shard := int(shardIndex(key))
-		grouped[cursors[shard]] = keyIndex
-		cursors[shard]++
-	}
-	for shardIndex := range shardCount {
-		if offsets[shardIndex] == offsets[shardIndex+1] {
+	active := 0
+	for index, head := range heads {
+		if head == 0 {
 			continue
 		}
-		shard := &l.shards[shardIndex]
+		shard := &l.shards[index]
 		shard.mu.Lock()
-		for _, keyIndex := range grouped[offsets[shardIndex]:offsets[shardIndex+1]] {
-			key := keys[keyIndex]
-			if count := shard.counts[key]; count > 0 {
-				values[key] = count
+		if len(shard.counts) == 0 {
+			shard.mu.Unlock()
+			continue
+		}
+		for i := head - 1; i >= 0; i = slots[i].next - 1 {
+			slots[i].count = shard.counts[keys[i]]
+			if slots[i].count > 0 {
+				active++
 			}
 		}
 		shard.mu.Unlock()
+	}
+
+	// Allocate only for active leases, outside all shard locks.
+	values := make(map[string]int, active)
+	if active > 0 {
+		for i, slot := range slots {
+			if slot.count > 0 {
+				values[keys[i]] = slot.count
+			}
+		}
+	}
+	if cap(slots) <= maxEntries {
+		*buffer = slots[:0]
+		l.snapshotCache.Put(buffer)
 	}
 	return values, nil
 }
@@ -391,32 +398,38 @@ func (s *DeviceSessionStore) Delete(_ context.Context, id string) error {
 // LockStore 提供单实例非阻塞短期锁。
 type LockStore struct {
 	mu    sync.Mutex
-	locks map[string]string
+	locks map[string]*lockLease
 }
 
-func NewLockStore() *LockStore { return &LockStore{locks: make(map[string]string)} }
+type lockLease struct {
+	expires time.Time
+}
 
-func (s *LockStore) Acquire(_ context.Context, key string, _ time.Duration) (func(), bool, error) {
-	tokenBytes := make([]byte, 16)
-	if _, err := rand.Read(tokenBytes); err != nil {
+func NewLockStore() *LockStore { return &LockStore{locks: make(map[string]*lockLease)} }
+
+func (s *LockStore) Acquire(ctx context.Context, key string, ttl time.Duration) (func(), bool, error) {
+	if ttl <= 0 {
+		return nil, false, errors.New("锁租期必须大于零")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	token := hex.EncodeToString(tokenBytes)
-	s.mu.Lock()
-	if _, exists := s.locks[key]; exists {
-		s.mu.Unlock()
+	now := time.Now()
+	if current := s.locks[key]; current != nil && current.expires.After(now) {
 		return nil, false, nil
 	}
-	s.locks[key] = token
-	s.mu.Unlock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if s.locks[key] == token {
-				delete(s.locks, key)
-			}
-		})
-	}, true, nil
+	lease := &lockLease{expires: now.Add(ttl)}
+	s.locks[key] = lease
+	// A delayed release from a previous owner must not remove a new lease.
+	release := func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.locks[key] == lease {
+			delete(s.locks, key)
+		}
+	}
+	timer := time.AfterFunc(ttl, release)
+	return func() { timer.Stop(); release() }, true, nil
 }

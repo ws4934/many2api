@@ -1,9 +1,6 @@
 package conversation
 
-import (
-	"sort"
-	"strings"
-)
+import "sort"
 
 func (c *streamConverter) startMessages() error {
 	usage := withoutXAIUsage(anthropicUsage(c.usage, 0), c.options.OpenAIUsage)
@@ -32,10 +29,7 @@ func (c *streamConverter) textDeltaMessages(delta string) error {
 	if matched != "" {
 		c.stopSequence = matched
 	}
-	if emit == "" {
-		return nil
-	}
-	return c.writeEvent("content_block_delta", map[string]any{"type": "content_block_delta", "index": c.textIndex, "delta": map[string]any{"type": "text_delta", "text": emit}})
+	return c.writeTextDeltaMessages(emit)
 }
 
 // thinkingStart opens the one thinking block of the message. Content blocks
@@ -92,82 +86,13 @@ func (c *streamConverter) thinkingDone(item responseItem) error {
 	return c.writeEvent("content_block_stop", map[string]any{"type": "content_block_stop", "index": c.thinkingIndex})
 }
 
-func (c *streamConverter) textDeltaWithoutFilter(delta string) error {
+// Both filtered text and the final unmatched prefix belong to the
+// currently open text block.
+func (c *streamConverter) writeTextDeltaMessages(delta string) error {
 	if delta == "" {
 		return nil
 	}
-	if !c.textStarted {
-		c.textStarted = true
-		c.textIndex = c.nextIndex
-		c.nextIndex++
-		if err := c.writeEvent("content_block_start", map[string]any{"type": "content_block_start", "index": c.textIndex, "content_block": map[string]any{"type": "text", "text": ""}}); err != nil {
-			return err
-		}
-	}
 	return c.writeEvent("content_block_delta", map[string]any{"type": "content_block_delta", "index": c.textIndex, "delta": map[string]any{"type": "text_delta", "text": delta}})
-}
-
-type anthropicStreamStopFilter struct {
-	sequences []string
-	pending   string
-	matched   string
-}
-
-func newAnthropicStreamStopFilter(sequences []string) *anthropicStreamStopFilter {
-	filtered := make([]string, 0, len(sequences))
-	for _, sequence := range sequences {
-		if sequence != "" {
-			filtered = append(filtered, sequence)
-		}
-	}
-	return &anthropicStreamStopFilter{sequences: filtered}
-}
-
-func (f *anthropicStreamStopFilter) Push(delta string) (string, string) {
-	if f == nil || len(f.sequences) == 0 {
-		return delta, ""
-	}
-	if f.matched != "" {
-		return "", f.matched
-	}
-	f.pending += delta
-	matchAt := -1
-	matched := ""
-	for _, sequence := range f.sequences {
-		if index := strings.Index(f.pending, sequence); index >= 0 && (matchAt < 0 || index < matchAt) {
-			matchAt = index
-			matched = sequence
-		}
-	}
-	if matchAt >= 0 {
-		emit := f.pending[:matchAt]
-		f.pending = ""
-		f.matched = matched
-		return emit, matched
-	}
-	hold := 0
-	for _, sequence := range f.sequences {
-		maxPrefix := min(len(sequence)-1, len(f.pending))
-		for size := maxPrefix; size > hold; size-- {
-			if strings.HasSuffix(f.pending, sequence[:size]) {
-				hold = size
-				break
-			}
-		}
-	}
-	emitAt := len(f.pending) - hold
-	emit := f.pending[:emitAt]
-	f.pending = f.pending[emitAt:]
-	return emit, ""
-}
-
-func (f *anthropicStreamStopFilter) Flush() string {
-	if f == nil || f.matched != "" {
-		return ""
-	}
-	value := f.pending
-	f.pending = ""
-	return value
 }
 
 func (c *streamConverter) toolStartMessages(item responseItem) error {
@@ -209,7 +134,7 @@ func (c *streamConverter) closeTextMessages() error {
 	}
 	if c.stopSequence == "" {
 		if pending := c.stopFilter.Flush(); pending != "" {
-			if err := c.textDeltaWithoutFilter(pending); err != nil {
+			if err := c.writeTextDeltaMessages(pending); err != nil {
 				return err
 			}
 		}
@@ -305,7 +230,7 @@ func (c *streamConverter) doneMessages(status string) error {
 	}
 	usage := withoutXAIUsage(anthropicUsage(c.usage, webSearchRequestCount(c.webSearch)), c.options.OpenAIUsage)
 	if err := c.writeEvent("message_delta", map[string]any{
-		"type": "message_delta", "delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nullableAnthropicString(c.stopSequence)},
+		"type": "message_delta", "delta": map[string]any{"stop_reason": stopReason, "stop_sequence": NullableStopSequence(c.stopSequence)},
 		"usage": usage,
 	}); err != nil {
 		return err

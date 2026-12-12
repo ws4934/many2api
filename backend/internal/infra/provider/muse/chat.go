@@ -3,6 +3,7 @@ package muse
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -78,7 +79,22 @@ func (a *Adapter) ForwardResponse(ctx context.Context, request provider.Response
 	if err != nil {
 		return failureResponse(operation, err)
 	}
-	turn := chatTurn{Prompt: prompt, Inputs: inputs}
+	sent := false
+	turn := chatTurn{Prompt: prompt, Inputs: inputs, OnSent: func() { sent = true }}
+	// Before the first stream delta the gateway still handles failures like
+	// a non-streaming call. A lost reply is not permission to replay a turn.
+	chatFailure := func(err error) (*provider.Response, error) {
+		if !sent || errors.Is(err, errQuotaExhausted) || ctx.Err() != nil {
+			return failureResponse(operation, err)
+		}
+		status := http.StatusBadGateway
+		if errors.Is(err, errTimeout) || errors.Is(err, context.DeadlineExceeded) {
+			status = http.StatusGatewayTimeout
+		}
+		response := errorResponse(operation, status, "submission_uncertain", "Muse 可能已收到消息，未能确认回复，已停止自动重发")
+		response.Header.Set("X-Should-Retry", "false")
+		return response, nil
+	}
 	reply := newReply(request.Model, prompt)
 	if !request.Streaming && !in.Stream {
 		var final string
@@ -88,7 +104,7 @@ func (a *Adapter) ForwardResponse(ctx context.Context, request provider.Response
 			return err
 		})
 		if err != nil {
-			return failureResponse(operation, err)
+			return chatFailure(err)
 		}
 		data, err := json.Marshal(reply.object("completed", final))
 		if err != nil {
@@ -150,7 +166,7 @@ func (a *Adapter) ForwardResponse(ctx context.Context, request provider.Response
 	}()
 	if err := <-started; err != nil {
 		cancel()
-		return failureResponse(operation, err)
+		return chatFailure(err)
 	}
 	var out io.ReadCloser = &streamBody{PipeReader: reader, cancel: cancel}
 	if operation != conversation.OperationResponses {

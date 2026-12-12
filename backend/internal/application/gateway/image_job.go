@@ -120,7 +120,7 @@ func ImageJobResumable(job media.Job) bool {
 		return false
 	}
 	var cp provider.ImageCheckpoint
-	return json.Unmarshal([]byte(job.Checkpoint), &cp) == nil && cp.Submitted && cp.UpstreamID != ""
+	return json.Unmarshal([]byte(job.Checkpoint), &cp) == nil && cp.Submitted && strings.TrimSpace(cp.UpstreamID) != ""
 }
 
 func payloadHash(value any) string {
@@ -502,19 +502,27 @@ func (s *Service) drawImage(ctx context.Context, job *media.Job, route modeldoma
 	startedAt := time.Now()
 	attempts := newFailureAttemptRecorder(http.MethodPost, "/v1/responses")
 	var cp provider.ImageCheckpoint
-	_ = json.Unmarshal([]byte(job.Checkpoint), &cp)
+	if (job.Checkpoint != "" && json.Unmarshal([]byte(job.Checkpoint), &cp) != nil) ||
+		cp.Submitted != job.Submitted || (!cp.Submitted && (cp.UpstreamID != "" || len(cp.Outputs) > 0)) {
+		return imageOutcome{status: media.StatusUncertain, code: "submission_uncertain", err: errors.New("图片任务提交记录不一致，已停止自动重发")}
+	}
 	save := func(next provider.ImageCheckpoint) error {
 		data, err := json.Marshal(next)
 		if err != nil {
 			return err
 		}
-		job.Checkpoint, job.Submitted = string(data), next.Submitted
-		return s.saveMediaJob(ctx, job)
+		updated := *job
+		updated.Checkpoint, updated.Submitted = string(data), next.Submitted
+		if err := s.saveMediaJob(ctx, &updated); err != nil {
+			return err
+		}
+		*job = updated
+		return nil
 	}
 	quotaMode := s.providers.ImageQuotaMode(route.Provider, route.UpstreamModel, len(request.ImageURLs) > 0)
 	var lease *accountLease
 	switch {
-	case cp.Submitted && cp.UpstreamID == "":
+	case cp.Submitted && strings.TrimSpace(cp.UpstreamID) == "":
 		return imageOutcome{status: media.StatusUncertain, code: "submission_uncertain", err: errors.New("上游可能已接收请求，但未记录上游 ID")}
 	case cp.Submitted:
 		// Resume on the account that submitted the image.

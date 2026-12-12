@@ -1150,6 +1150,66 @@ paths:
       summary: 查询异步视频任务
       tags:
       - Videos
+  /v1/videos/{request_id}/content:
+    get:
+      description: 使用创建任务的客户端密钥读取视频内容。HEAD 可查询相同的媒体类型和已知长度，不返回视频正文。
+      parameters:
+      - description: Request ID
+        in: path
+        name: request_id
+        required: true
+        type: string
+      produces:
+      - video/mp4
+      - video/webm
+      - video/quicktime
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties: true
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 下载已完成的视频
+      tags:
+      - Videos
+    head:
+      description: 需要创建任务的客户端密钥。返回媒体类型和已知长度，不传输视频正文。
+      parameters:
+      - description: Request ID
+        in: path
+        name: request_id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          headers:
+            Content-Length:
+              description: 视频字节数（已知时）
+              type: integer
+            Content-Type:
+              description: 视频类型
+              type: string
+        "401":
+          description: Unauthorized
+        "404":
+          description: Not Found
+      security:
+      - BearerAuth: []
+      summary: 查询视频内容的响应头
+      tags:
+      - Videos
   /v1/videos/edits:
     post:
       consumes:

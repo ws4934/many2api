@@ -135,7 +135,7 @@ func (s *Service) syncConsoleQuotaAccounts(ctx context.Context, operation string
 			return nil
 		}
 		if refreshErr != nil && workCtx.Err() == nil {
-			s.QueueQuotaRefresh(id, "console")
+			s.quotaRefresh.enqueueAfter(id, "console", quotaRetryMinimum(refreshErr))
 		}
 		return refreshErr
 	})

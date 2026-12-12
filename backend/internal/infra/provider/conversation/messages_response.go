@@ -51,27 +51,9 @@ func messagesResponse(value parsedResponse, options ResponseOptions) map[string]
 	}
 	return map[string]any{
 		"id": anthropicMessageID(value.ID), "type": "message", "role": "assistant",
-		"model": value.Model, "content": content, "stop_reason": stopReason, "stop_sequence": nullableAnthropicString(value.StopSequence),
+		"model": value.Model, "content": content, "stop_reason": stopReason, "stop_sequence": NullableStopSequence(value.StopSequence),
 		"usage": withoutXAIUsage(anthropicUsage(value.Usage, webSearchRequestCount(webSearch)), options.OpenAIUsage),
 	}
-}
-
-func applyStopSequences(text string, sequences []string) (string, string) {
-	matchAt := -1
-	matched := ""
-	for _, sequence := range sequences {
-		if sequence == "" {
-			continue
-		}
-		if index := strings.Index(text, sequence); index >= 0 && (matchAt < 0 || index < matchAt) {
-			matchAt = index
-			matched = sequence
-		}
-	}
-	if matchAt < 0 {
-		return text, ""
-	}
-	return text[:matchAt], matched
 }
 
 func anthropicMessageID(value string) string {
@@ -97,7 +79,7 @@ func anthropicToolUseID(value string) string {
 	return "toolu_" + value
 }
 
-func nullableAnthropicString(value string) any {
+func NullableStopSequence(value string) any {
 	if value == "" {
 		return nil
 	}

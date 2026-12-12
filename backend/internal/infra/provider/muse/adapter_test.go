@@ -245,7 +245,8 @@ func TestAccountKeepsItsBrowserIdentity(t *testing.T) {
 	}
 	// An account stored without an identity still keeps a stable one.
 	credential.EncryptedState = ""
-	if adapter.identityOf(credential) != adapter.identityOf(credential) || adapter.identityOf(credential).Key == "" {
+	fallback := adapter.identityOf(credential)
+	if fallback != browserIdentities[credential.ID%uint64(len(browserIdentities))] || fallback.Key == "" {
 		t.Fatal("account without stored identity got none")
 	}
 }
@@ -610,8 +611,12 @@ func TestVideoReferenceImages(t *testing.T) {
 
 type cookieWriter func(context.Context, uint64, string, string) error
 
-func (w cookieWriter) UpdateMuseCookieJar(ctx context.Context, id uint64, old, new string) error {
-	return w(ctx, id, old, new)
+func (w cookieWriter) GetCredentialMaterial(context.Context, uint64, account.Provider) (account.CredentialMaterial, error) {
+	return account.CredentialMaterial{}, errors.New("unexpected cookie read")
+}
+
+func (w cookieWriter) CommitMuseCookieRotation(ctx context.Context, c account.Credential, encrypted string) error {
+	return w(ctx, c.ID, c.EncryptedRefreshToken, encrypted)
 }
 
 func TestSessionRotationWithoutSuccessfulRefresh(t *testing.T) {
@@ -653,6 +658,9 @@ func TestSessionRotationWithoutSuccessfulRefresh(t *testing.T) {
 	if _, err := a.PrepareImportedCredential(ctx, provider.CredentialSeed{RefreshToken: jarJSON(testJar)}); err == nil || writes != 1 {
 		t.Fatal("accepted unassigned initial import")
 	}
+	if _, err := a.PrepareImportedCredential(infraegress.WithExistingAccount(ctx, c), provider.CredentialSeed{RefreshToken: jarJSON(testJar)}); err == nil || writes != 1 {
+		t.Fatal("failed re-import modified the stored jar")
+	}
 	status = "assigned"
 	identity, err := a.SyncAccountIdentity(ctx, c)
 	if err != nil || identity.UserID != "vm-id" || writes != 2 {
@@ -661,5 +669,39 @@ func TestSessionRotationWithoutSuccessfulRefresh(t *testing.T) {
 	jar, _ := a.jar(c.EncryptedRefreshToken)
 	if cookieValue(jar, "hatch_gw") != "wake-new" {
 		t.Fatal("wake rotation lost")
+	}
+}
+
+func TestChatNeverRetriesAnUnconfirmedSend(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		fake := &fakeEngine{}
+		a, c, _ := newTestAdapter(t, fake)
+		for _, tc := range []struct {
+			sent    bool
+			failure error
+			status  int
+			stop    bool
+		}{
+			{false, errTimeout, 504, false},
+			{true, errTimeout, 504, true},
+			{true, errors.New("browser disconnected"), 502, true},
+			{true, errQuotaExhausted, 429, false},
+		} {
+			fake.chat = func(turn chatTurn, _ func(string) error) (string, error) {
+				if tc.sent {
+					turn.OnSent()
+				}
+				return "", tc.failure
+			}
+			response, err := a.ForwardResponse(t.Context(), provider.ResponseResourceRequest{Credential: c, Method: http.MethodPost, Path: "/responses", Model: modelChat, Streaming: stream, Operation: conversation.OperationResponses, Body: []byte(`{"input":"test"}`)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, _ := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if response.StatusCode != tc.status || (response.Header.Get("X-Should-Retry") == "false") != tc.stop || bytes.Contains(data, []byte("submission_uncertain")) != tc.stop {
+				t.Errorf("stream=%t sent=%t cause=%v status=%d headers=%v", stream, tc.sent, tc.failure, response.StatusCode, response.Header)
+			}
+		}
 	}
 }

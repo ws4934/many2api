@@ -10,6 +10,7 @@ import (
 
 	domainegress "github.com/chenyme/grok2api/backend/internal/domain/egress"
 	infraegress "github.com/chenyme/grok2api/backend/internal/infra/egress"
+	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 )
 
 type egressTransport struct {
@@ -71,7 +72,7 @@ func (t *egressTransport) RoundTrip(request *http.Request) (response *http.Respo
 		lease.Release()
 		return response, nil
 	}
-	response.Body = &egressResponseBody{ReadCloser: t.wrapStreamIdleBody(response.Body, idleRequest.Context()), release: lease.Release}
+	response.Body = provider.NewReleaseReadCloser(t.wrapStreamIdleBody(response.Body, idleRequest.Context()), lease.Release)
 	return response, nil
 }
 
@@ -125,18 +126,4 @@ func shouldReportEgressFailure(ctx context.Context, err error) bool {
 		return false
 	}
 	return !errors.Is(err, context.Canceled)
-}
-
-type egressResponseBody struct {
-	io.ReadCloser
-	release func()
-}
-
-func (b *egressResponseBody) Close() error {
-	err := b.ReadCloser.Close()
-	if b.release != nil {
-		b.release()
-		b.release = nil
-	}
-	return err
 }

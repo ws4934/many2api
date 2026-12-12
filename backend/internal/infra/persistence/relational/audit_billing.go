@@ -72,6 +72,9 @@ func settleInsertedAudits(tx *gorm.DB, inserted []preparedAudit) error {
 func applyInsertedAuditBilling(tx *gorm.DB, row requestAuditModel, reservation billingReservationModel, hasReservation bool) (bool, error) {
 	amount := auditBillingAmount(row)
 	if hasReservation {
+		if row.ClientKeyID != reservation.ClientKeyID {
+			return false, repository.ErrConflict
+		}
 		if err := settleReservedBilling(tx, reservation, amount); err != nil {
 			return false, err
 		}

@@ -49,13 +49,16 @@ func badRequest(message string) *museError {
 func classify(err error) error {
 	var known *museError
 	var textOnly *textOnlyError
+	var busy *mediaBusyError
 	switch {
 	case err == nil || errors.As(err, &known):
 		return err
+	case errors.As(err, &busy):
+		return &museError{status: http.StatusServiceUnavailable, code: "media_service_busy", message: "Muse 媒体生成服务暂时繁忙，请稍后重试", requestScoped: true}
 	case errors.As(err, &textOnly):
 		return &museError{status: http.StatusUnprocessableEntity, code: "no_media_generated", message: "Muse 没有生成文件，回复：" + truncate(textOnly.Text, 300), requestScoped: true, cause: err}
 	case errors.Is(err, errLoggedOut):
-		return &museError{status: http.StatusUnauthorized, code: "invalid_credential", message: "Muse 会话已失效，请重新导入 Cookie", cause: err}
+		return &museError{status: http.StatusUnauthorized, code: "invalid_credential", message: "Muse 网页未登录，需核验会话", cause: err}
 	case errors.Is(err, errQuotaExhausted):
 		return &museError{status: http.StatusTooManyRequests, code: "usage_limit_reached", message: "Muse 账号本周额度已用完", cause: err}
 	case errors.Is(err, errBrowserBusy):

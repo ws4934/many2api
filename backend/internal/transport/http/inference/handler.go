@@ -84,6 +84,7 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 	router.POST("/videos/extensions", h.extendVideo)
 	router.GET("/videos/:requestId", h.getVideo)
 	router.GET("/videos/:requestId/content", h.getVideoContent)
+	router.HEAD("/videos/:requestId/content", h.getVideoContent)
 	router.POST("/tts", h.synthesizeSpeech)
 	router.GET("/tts/voices", h.listTTSVoices)
 	router.GET("/tts/voices/:voiceId", h.getTTSVoice)

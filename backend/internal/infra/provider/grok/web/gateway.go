@@ -21,6 +21,7 @@ import (
 	domainegress "github.com/chenyme/grok2api/backend/internal/domain/egress"
 	inferencedomain "github.com/chenyme/grok2api/backend/internal/domain/inference"
 	infraegress "github.com/chenyme/grok2api/backend/internal/infra/egress"
+	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider/searchresult"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider/sessionidentity"
 	providerstreamidle "github.com/chenyme/grok2api/backend/internal/infra/provider/streamidle"
@@ -142,7 +143,7 @@ func (a *Adapter) openGatewayChat(ctx context.Context, credential account.Creden
 		_ = writer.CloseWithError(streamErr)
 	}()
 	request, _ := http.NewRequestWithContext(requestCtx, http.MethodGet, endpoint, nil)
-	body := io.ReadCloser(&cancelBody{ReadCloser: reader, cancel: cancel})
+	var body io.ReadCloser = provider.NewReleaseReadCloser(reader, cancel)
 	if idleCancel != nil {
 		body = providerstreamidle.New(body, time.Duration(cfg.StreamIdleTimeoutSeconds)*time.Second, idleCancel)
 	}

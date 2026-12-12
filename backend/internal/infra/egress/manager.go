@@ -68,6 +68,7 @@ type Lease struct {
 	freshTunnel      bool
 	clearanceKey     string
 	clearanceManager *Manager
+	releaseOnce      sync.Once
 	release          func()
 }
 
@@ -134,8 +135,7 @@ func (l *Lease) InvalidateClearance() {
 
 func (l *Lease) Release() {
 	if l != nil && l.release != nil {
-		l.release()
-		l.release = nil
+		l.releaseOnce.Do(l.release)
 	}
 }
 
@@ -212,10 +212,12 @@ type cachedClient struct {
 }
 
 type clientCacheKey struct {
-	nodeID          uint64
-	scope           domain.Scope
-	fingerprint     string
-	accountIdentity string
+	nodeID           uint64
+	scope            domain.Scope
+	fingerprint      string
+	headerTimeout    time.Duration
+	environmentProxy bool
+	accountIdentity  string
 }
 
 type cachedNodeSnapshot struct {

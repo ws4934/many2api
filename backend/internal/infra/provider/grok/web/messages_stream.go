@@ -13,31 +13,6 @@ import (
 
 const maxDeferredSearchTextBytes = 8 << 20
 
-func applyWebStopSequences(text string, sequences []string) (string, string) {
-	matchAt := -1
-	matched := ""
-	for _, sequence := range sequences {
-		if sequence == "" {
-			continue
-		}
-		if index := strings.Index(text, sequence); index >= 0 && (matchAt < 0 || index < matchAt) {
-			matchAt = index
-			matched = sequence
-		}
-	}
-	if matchAt < 0 {
-		return text, ""
-	}
-	return text[:matchAt], matched
-}
-
-func nullableWebString(value string) any {
-	if value == "" {
-		return nil
-	}
-	return value
-}
-
 func webAnthropicToolID(value string) string {
 	if strings.HasPrefix(value, "toolu_") {
 		return value
@@ -107,13 +82,13 @@ type webMessagesStream struct {
 	webSearchUse    bool
 	pendingText     strings.Builder
 	stopSequence    string
-	stopFilter      *webStopFilter
+	stopFilter      *conversation.StopFilter
 }
 
 func newWebMessagesStream(writer io.Writer, responseID, model string, inputTokens int64, options conversation.ResponseOptions) *webMessagesStream {
 	return &webMessagesStream{
 		writer: writer, responseID: responseID, model: model, inputTokens: inputTokens,
-		options: options, stopFilter: newWebStopFilter(options.StopSequences),
+		options: options, stopFilter: conversation.NewStopFilter(options.StopSequences),
 	}
 }
 
@@ -355,7 +330,7 @@ func (s *webMessagesStream) Finish(parsed parsedChat, payload map[string]any) er
 		finalUsage["server_tool_use"] = map[string]any{"web_search_requests": webMessagesSearchRequests(parsed)}
 	}
 	if err := writeSSE(s.writer, "message_delta", map[string]any{
-		"type": "message_delta", "delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nullableWebString(s.stopSequence)},
+		"type": "message_delta", "delta": map[string]any{"stop_reason": stopReason, "stop_sequence": conversation.NullableStopSequence(s.stopSequence)},
 		"usage": finalUsage,
 	}); err != nil {
 		return err
@@ -377,67 +352,4 @@ func (s *webMessagesStream) closeText() error {
 	}
 	s.textClosed = true
 	return writeSSE(s.writer, "content_block_stop", map[string]any{"type": "content_block_stop", "index": s.textIndex})
-}
-
-type webStopFilter struct {
-	sequences []string
-	pending   string
-	matched   string
-}
-
-func newWebStopFilter(sequences []string) *webStopFilter {
-	filtered := make([]string, 0, len(sequences))
-	for _, sequence := range sequences {
-		if sequence != "" {
-			filtered = append(filtered, sequence)
-		}
-	}
-	return &webStopFilter{sequences: filtered}
-}
-
-func (f *webStopFilter) Push(delta string) (string, string) {
-	if f == nil || len(f.sequences) == 0 {
-		return delta, ""
-	}
-	if f.matched != "" {
-		return "", f.matched
-	}
-	f.pending += delta
-	matchAt := -1
-	matched := ""
-	for _, sequence := range f.sequences {
-		if index := strings.Index(f.pending, sequence); index >= 0 && (matchAt < 0 || index < matchAt) {
-			matchAt = index
-			matched = sequence
-		}
-	}
-	if matchAt >= 0 {
-		emit := f.pending[:matchAt]
-		f.pending = ""
-		f.matched = matched
-		return emit, matched
-	}
-	hold := 0
-	for _, sequence := range f.sequences {
-		maxPrefix := min(len(sequence)-1, len(f.pending))
-		for size := maxPrefix; size > hold; size-- {
-			if strings.HasSuffix(f.pending, sequence[:size]) {
-				hold = size
-				break
-			}
-		}
-	}
-	emitAt := len(f.pending) - hold
-	emit := f.pending[:emitAt]
-	f.pending = f.pending[emitAt:]
-	return emit, ""
-}
-
-func (f *webStopFilter) Flush() string {
-	if f == nil || f.matched != "" {
-		return ""
-	}
-	value := f.pending
-	f.pending = ""
-	return value
 }

@@ -2,9 +2,9 @@ package memory
 
 import (
 	"container/heap"
+	"container/list"
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -28,12 +28,13 @@ type quotaRefreshDirtyState struct {
 type QuotaRefreshCoordinator struct {
 	mu      sync.Mutex
 	values  map[string]quotaRefreshDirtyState
-	dirty   map[string]struct{}
+	dirty   map[string]*list.Element
+	order   list.List
 	expires quotaRefreshExpiryHeap
 }
 
 func NewQuotaRefreshCoordinator() *QuotaRefreshCoordinator {
-	return &QuotaRefreshCoordinator{values: make(map[string]quotaRefreshDirtyState), dirty: make(map[string]struct{})}
+	return &QuotaRefreshCoordinator{values: make(map[string]quotaRefreshDirtyState), dirty: make(map[string]*list.Element)}
 }
 
 type quotaRefreshExpiry struct {
@@ -51,6 +52,7 @@ func (h *quotaRefreshExpiryHeap) Push(value any)    { *h = append(*h, value.(quo
 func (h *quotaRefreshExpiryHeap) Pop() any {
 	values := *h
 	last := values[len(values)-1]
+	values[len(values)-1] = quotaRefreshExpiry{}
 	*h = values[:len(values)-1]
 	return last
 }
@@ -75,7 +77,9 @@ func (c *QuotaRefreshCoordinator) MarkQuotaRefreshDirty(_ context.Context, accou
 	state.expiresAt = now.Add(ttl)
 	state.dirty = true
 	c.values[key] = state
-	c.dirty[key] = struct{}{}
+	if c.dirty[key] == nil {
+		c.dirty[key] = c.order.PushBack(key)
+	}
 	heap.Push(&c.expires, quotaRefreshExpiry{key: key, generation: state.generation, expiresAt: state.expiresAt})
 	c.compactExpiryHeapLocked()
 	return state.generation, nil
@@ -89,7 +93,7 @@ func (c *QuotaRefreshCoordinator) QuotaRefreshGeneration(_ context.Context, acco
 	state, ok := c.values[key]
 	if !ok || !now.Before(state.expiresAt) {
 		delete(c.values, key)
-		delete(c.dirty, key)
+		c.removeDirtyLocked(key)
 		c.compactExpiryHeapLocked()
 		return 0, false, nil
 	}
@@ -104,7 +108,7 @@ func (c *QuotaRefreshCoordinator) ClearQuotaRefreshDirty(_ context.Context, acco
 	state, ok := c.values[key]
 	if !ok || !now.Before(state.expiresAt) {
 		delete(c.values, key)
-		delete(c.dirty, key)
+		c.removeDirtyLocked(key)
 		c.compactExpiryHeapLocked()
 		return false, nil
 	}
@@ -113,7 +117,7 @@ func (c *QuotaRefreshCoordinator) ClearQuotaRefreshDirty(_ context.Context, acco
 	}
 	state.dirty = false
 	c.values[key] = state
-	delete(c.dirty, key)
+	c.removeDirtyLocked(key)
 	return true, nil
 }
 
@@ -125,28 +129,32 @@ func (c *QuotaRefreshCoordinator) ListQuotaRefreshDirty(_ context.Context, now t
 	defer c.mu.Unlock()
 	c.pruneLocked(now)
 	values := make([]repository.QuotaRefreshDirty, 0, min(limit, len(c.dirty)))
-	for key := range c.dirty {
+	// Visit a bounded page in round-robin order. A blocked first page must
+	// not starve later accounts, even if no one clears its dirty markers.
+	n := min(limit, c.order.Len())
+	for range n {
+		entry := c.order.Front()
+		key := entry.Value.(string)
 		state, ok := c.values[key]
 		if !ok || !state.dirty || !now.Before(state.expiresAt) {
-			delete(c.dirty, key)
+			c.removeDirtyLocked(key)
 			if ok && !now.Before(state.expiresAt) {
 				delete(c.values, key)
 			}
 			continue
 		}
+		c.order.MoveToBack(entry)
 		values = append(values, repository.QuotaRefreshDirty{AccountID: state.accountID, Mode: state.mode, Generation: state.generation})
-	}
-	sort.Slice(values, func(i, j int) bool {
-		if values[i].AccountID != values[j].AccountID {
-			return values[i].AccountID < values[j].AccountID
-		}
-		return values[i].Mode < values[j].Mode
-	})
-	if len(values) > limit {
-		values = values[:limit]
 	}
 	c.compactExpiryHeapLocked()
 	return values, nil
+}
+
+func (c *QuotaRefreshCoordinator) removeDirtyLocked(key string) {
+	if e := c.dirty[key]; e != nil {
+		c.order.Remove(e)
+		delete(c.dirty, key)
+	}
 }
 
 func (c *QuotaRefreshCoordinator) pruneLocked(now time.Time) {
@@ -157,7 +165,7 @@ func (c *QuotaRefreshCoordinator) pruneLocked(now time.Time) {
 			continue
 		}
 		delete(c.values, expired.key)
-		delete(c.dirty, expired.key)
+		c.removeDirtyLocked(expired.key)
 	}
 }
 

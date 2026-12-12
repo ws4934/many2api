@@ -138,7 +138,7 @@ func (p *page) waitReady(ctx context.Context) error {
 
 // send types prompt into the composer, clicks Send and confirms the message
 // left the composer. It returns when it was sent.
-func (p *page) send(ctx context.Context, prompt string) (time.Time, error) {
+func (p *page) send(ctx context.Context, prompt string, expectedAttachments int, onSent func()) (time.Time, error) {
 	prompt = strings.ReplaceAll(strings.ReplaceAll(prompt, "\r\n", "\n"), "\r", "\n")
 	var users int
 	if err := p.js(ctx, "userCount", &users); err != nil {
@@ -159,12 +159,27 @@ func (p *page) send(ctx context.Context, prompt string) (time.Time, error) {
 			if err := sleep(ctx, 150*time.Millisecond); err != nil {
 				return time.Time{}, err
 			}
-			if err := p.js(ctx, "clickSend", &clicked); err != nil {
+			var accepted *bool
+			err := p.js(ctx, "clickSend", &accepted, expectedAttachments)
+			// A lost CDP reply cannot distinguish a failed click from an
+			// accepted prompt. Only an explicit false permits another try.
+			if err == nil && accepted == nil {
+				err = errors.New("muse send acknowledgement missing")
+			}
+			clicked = accepted != nil && *accepted
+			if onSent != nil && (clicked || err != nil) {
+				onSent()
+			}
+			if err != nil {
 				return time.Time{}, err
 			}
 		}
 	}
 	if !clicked {
+		var n int
+		if err := p.js(ctx, "attachmentCount", &n); err == nil && n != expectedAttachments {
+			return time.Time{}, attachmentMismatch(expectedAttachments, n)
+		}
 		return time.Time{}, fmt.Errorf("%w: Send never became enabled", errNotDelivered)
 	}
 	sentAt := time.Now()
@@ -195,7 +210,7 @@ func (p *page) attach(ctx context.Context, files []attachment) error {
 	if len(files) == 0 && stale == 0 {
 		return nil
 	}
-	if err := p.waitAttachments(ctx, func(n int) bool { return n == 0 }, 5*time.Second); err != nil {
+	if err := p.waitAttachments(ctx, 0, 5*time.Second); err != nil {
 		return fmt.Errorf("muse composer kept stale attachments: %w", err)
 	}
 	if len(files) == 0 {
@@ -231,24 +246,32 @@ func (p *page) attach(ctx context.Context, files []attachment) error {
 	if problem != "" {
 		return fmt.Errorf("muse attachment failed: %s", problem)
 	}
-	if err := p.waitAttachments(ctx, func(n int) bool { return n >= len(files) }, 60*time.Second); err != nil {
-		return fmt.Errorf("muse did not accept the attachments: %w", err)
+	if err := p.waitAttachments(ctx, len(files), max(60*time.Second, time.Duration(len(files))*15*time.Second)); err != nil {
+		return fmt.Errorf("muse expected %d attachments: %w", len(files), err)
 	}
 	return nil
 }
 
-func (p *page) waitAttachments(ctx context.Context, done func(int) bool, timeout time.Duration) error {
+func attachmentMismatch(expected, actual int) error {
+	message := fmt.Sprintf("Muse 附件数量不符（预期 %d，实际 %d），已停止发送", expected, actual)
+	if actual < 0 {
+		message = "Muse 附件仍在处理中，已停止发送"
+	}
+	return &museError{status: http.StatusBadGateway, code: "attachment_not_ready", message: message, requestScoped: true}
+}
+
+func (p *page) waitAttachments(ctx context.Context, expected int, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
 		var n int
 		if err := p.js(ctx, "attachmentCount", &n); err != nil {
 			return err
 		}
-		if done(n) {
+		if n == expected {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("%d remove buttons after %s", n, timeout)
+			return attachmentMismatch(expected, n)
 		}
 		if err := sleep(ctx, 250*time.Millisecond); err != nil {
 			return err
@@ -370,8 +393,8 @@ func (p *page) waitMedia(ctx context.Context, job mediaJob, baseline []string, s
 			if !resumed && st.MD == "" && st.Stuck && time.Since(sentAt) > 30*time.Second {
 				return foundMedia{}, fmt.Errorf("%w: page still shows the message as sending", errNotDelivered)
 			}
-			if textWait.textOnly(st, time.Now()) {
-				return foundMedia{}, &textOnlyError{Text: truncateRunes(st.MD, 300)}
+			if err := textWait.failure(ctx, st, time.Now(), job, reported); err != nil {
+				return foundMedia{}, err
 			}
 		}
 		if err := sleep(ctx, 500*time.Millisecond); err != nil {

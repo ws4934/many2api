@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -243,6 +244,8 @@ func TestAutoDisableValidatesRequestPolicyWithoutSidecar(t *testing.T) {
 		{"retry limit", func(c *QualityGuardConfig) { c.RequestRetry.MaxAttempts = 7 }},
 		{"hold timeout", func(c *QualityGuardConfig) { c.RequestRetry.HoldTimeout = Duration(time.Minute) }},
 		{"output floor", func(c *QualityGuardConfig) { c.RequestRetry.MinOutputTokens = 1 }},
+		{"NaN soft TPS", func(c *QualityGuardConfig) { c.SoftTPS = math.NaN() }},
+		{"NaN hard TPS", func(c *QualityGuardConfig) { c.HardTPS = math.NaN() }},
 		{"soft TPS", func(c *QualityGuardConfig) { c.SoftTPS = 0 }},
 		{"hard TPS", func(c *QualityGuardConfig) { c.HardTPS = c.SoftTPS }},
 		{"generation window", func(c *QualityGuardConfig) { c.MinimumGenerationWindow = 0 }},
@@ -568,6 +571,7 @@ func TestValidateRejectsExampleSecrets(t *testing.T) {
 	base.Secrets.CredentialEncryptionKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
 	tests := map[string]func(*Config){
+		"blank jwt":              func(cfg *Config) { cfg.Secrets.JWTSecret = strings.Repeat(" ", 32) },
 		"example jwt":            func(cfg *Config) { cfg.Secrets.JWTSecret = "replace-with-at-least-32-characters" },
 		"invalid encryption key": func(cfg *Config) { cfg.Secrets.CredentialEncryptionKey = "not-a-32-byte-base64-key" },
 		"example admin password": func(cfg *Config) { cfg.BootstrapAdmin.Password = "replace-with-a-strong-password" },

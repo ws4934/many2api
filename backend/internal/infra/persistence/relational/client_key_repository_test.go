@@ -424,3 +424,51 @@ func TestBillingCleanupProbesOnlyPendingMediaJobs(t *testing.T) {
 		t.Fatalf("plan = %+v", plan)
 	}
 }
+
+func TestPressureCleanupRespectsPendingMediaAndBillingOwner(t *testing.T) {
+	dialectDatabases(t, func(t *testing.T, db *Database) {
+		ctx := t.Context()
+		keys := NewClientKeyRepository(db)
+		suffix := uuid.NewString()[:8]
+		aid, otherID, _ := mediaJobFixtureOwners(t, db, "pr"+suffix)
+		key, err := keys.Create(ctx, clientkeydomain.Key{Name: "media-budget", Prefix: "limit" + suffix, SecretHash: testSecretHash, EncryptedSecret: testEncryptedToken, Enabled: true, BillingLimitUSDTicks: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := testImageJob("resp_img_"+suffix, aid, key.ID, "in_progress")
+		if err := NewMediaJobRepository(db).CreateMediaJob(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		eventID := "image_usage_" + job.ID + "_r2"
+		now := time.Now().UTC()
+		if ok, err := keys.ReserveBillingUsage(ctx, key.ID, eventID, 80, now.Add(-time.Minute)); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		if ok, err := keys.ReserveBillingUsage(ctx, key.ID, "new_request_"+suffix, 30, now.Add(time.Hour)); ok || !errors.Is(err, repository.ErrLimitExceeded) {
+			t.Errorf("pending media budget was reused: reserved=%v err=%v", ok, err)
+		}
+		if ok, err := keys.ReserveBillingUsage(ctx, key.ID, eventID, 80, now.Add(time.Hour)); err != nil || !ok {
+			t.Fatalf("retry did not reuse pending reservation: %v %v", ok, err)
+		}
+		record := auditdomain.Record{ClientKeyID: otherID, EventID: eventID, RequestID: "owner-check", ModelRouteID: 1, StatusCode: 200, EstimatedCostInUSDTicks: 25, CreatedAt: now}
+		audits := NewAuditRepository(db)
+		if err := audits.Create(ctx, record); !errors.Is(err, repository.ErrConflict) {
+			t.Errorf("mismatched billing owner: %v", err)
+		}
+		got, err := keys.Get(ctx, key.ID)
+		if err != nil || got.ReservedUsageUSDTicks != 80 || got.BilledUsageUSDTicks != 0 {
+			t.Fatalf("reserved=%d billed=%d err=%v", got.ReservedUsageUSDTicks, got.BilledUsageUSDTicks, err)
+		}
+		record.ClientKeyID = key.ID
+		if err := audits.Create(ctx, record); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := keys.ReserveBillingUsage(ctx, key.ID, eventID, 10, now.Add(time.Hour)); ok || !errors.Is(err, repository.ErrConflict) {
+			t.Fatalf("settled event was reserved twice: %v %v", ok, err)
+		}
+		got, err = keys.Get(ctx, key.ID)
+		if err != nil || got.ReservedUsageUSDTicks != 0 || got.BilledUsageUSDTicks != 25 {
+			t.Fatalf("settled: reserved=%d billed=%d err=%v", got.ReservedUsageUSDTicks, got.BilledUsageUSDTicks, err)
+		}
+	})
+}

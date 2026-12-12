@@ -614,7 +614,7 @@ func (c Config) Validate() error {
 	if c.Media.CleanupInterval.Value() < time.Minute || c.Media.CleanupInterval.Value() > 24*time.Hour {
 		return errors.New("media.cleanupInterval 必须在 1 分钟到 24 小时之间")
 	}
-	if len(c.Secrets.JWTSecret) < 32 {
+	if len(strings.TrimSpace(c.Secrets.JWTSecret)) < 32 {
 		return errors.New("secrets.jwtSecret 至少需要 32 个字符")
 	}
 	if isExampleSecret(c.Secrets.JWTSecret) {
@@ -795,7 +795,7 @@ func validateQualityGuardConfig(value QualityGuardConfig) error {
 	}
 	// Automatic account disabling uses these thresholds without the sidecar.
 	if value.Enabled || value.RequestRetry.AutoDisable {
-		if value.SoftTPS < 1 || value.HardTPS <= value.SoftTPS || value.HardTPS > 10000 {
+		if !(value.SoftTPS >= 1 && value.HardTPS > value.SoftTPS && value.HardTPS <= 10000) {
 			return errors.New("qualityGuard TPS 阈值无效")
 		}
 		if value.MinimumGenerationWindow.Value() < time.Millisecond || value.MinimumGenerationWindow.Value() > 2*time.Minute {

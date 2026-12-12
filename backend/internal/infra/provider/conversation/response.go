@@ -149,7 +149,7 @@ func ConvertResponseJSONWithOptions(body []byte, operation string, options Respo
 	options.reasoningCache.RememberReasoningForEnvelope(options.reasoningScope, envelope)
 	parsed := parseResponse(envelope)
 	if operation == OperationMessages || operation == OperationChat {
-		parsed.Text, parsed.StopSequence = applyStopSequences(parsed.Text, options.StopSequences)
+		parsed.Text, parsed.StopSequence = ApplyStopSequences(parsed.Text, options.StopSequences)
 	}
 	if operation == OperationMessages {
 		if !options.AnthropicWebSearch {

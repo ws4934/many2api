@@ -359,9 +359,12 @@ func TestProbeEgressNodeIsHealthyWhenOnlyIPv4Works(t *testing.T) {
 	}
 	node := domain.Node{ID: 10, Name: "v4-only", Scope: domain.ScopeBuild, EncryptedProxyURL: encryptedProxy}
 	manager := NewManager(&mutableEgressRepository{node: node}, cipher)
+	var logs bytes.Buffer
+	manager.SetLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+	bothDown := false
 	manager.newBuildClient = func(string, time.Duration) (requestClient, error) {
 		return &scriptedRequestClient{do: func(_ int, request *http.Request) (*http.Response, error) {
-			if request.URL.Hostname() == "2606:4700:4700::1111" {
+			if bothDown || request.URL.Hostname() == "2606:4700:4700::1111" {
 				return nil, errors.New("network is unreachable")
 			}
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ip":"198.51.100.10"}`))}, nil
@@ -374,6 +377,21 @@ func TestProbeEgressNodeIsHealthyWhenOnlyIPv4Works(t *testing.T) {
 	}
 	if result.Status != domain.ProbeStatusHealthy || result.IPv4.Status != domain.ProbeStatusHealthy || result.IPv6.Status != domain.ProbeStatusUnhealthy || result.IPv6.Error == "" {
 		t.Fatalf("IPv4-only result = %#v", result)
+	}
+
+	if strings.Count(logs.String(), "level=WARN") != 1 {
+		t.Fatal("missing initial partial outage warning", logs.String())
+	}
+	node.ProbeStatus, node.ProbeProvider, node.IPv4Probe, node.IPv6Probe = result.Status, result.Provider, result.IPv4, result.IPv6
+	logs.Reset()
+	again, err := manager.ProbeEgressNode(context.Background(), node)
+	if err != nil || again.IPv6.Status != domain.ProbeStatusUnhealthy || strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "egress_probe_failed") {
+		t.Fatal("repeated partial outage", logs.String())
+	}
+	logs.Reset()
+	bothDown = true
+	if _, err := manager.ProbeEgressNode(context.Background(), node); err == nil || !strings.Contains(logs.String(), "level=WARN") {
+		t.Fatal("full outage hidden", logs.String())
 	}
 }
 
@@ -2731,12 +2749,29 @@ func (s egressRepositoryTestStub) GetEgressNode(_ context.Context, id uint64) (d
 }
 
 func BenchmarkManagerAcquireCachedBuild(b *testing.B) {
+	benchmarkCachedBuild(b, 1)
+}
+
+func BenchmarkManagerAcquireCachedBuildProxyPool(b *testing.B) {
+	benchmarkCachedBuild(b, 32)
+}
+
+func benchmarkCachedBuild(b *testing.B, count int) {
 	cipher, err := security.NewCipher("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 	if err != nil {
 		b.Fatal(err)
 	}
-	node := domain.Node{ID: 1, Name: "build", Scope: domain.ScopeBuild, Enabled: true, Health: 1}
-	manager := NewManager(egressRepositoryTestStub{nodes: []domain.Node{node}}, cipher)
+	nodes := make([]domain.Node, count)
+	for i := range nodes {
+		nodes[i] = domain.Node{ID: uint64(count - i), Name: "build", Scope: domain.ScopeBuild, Enabled: true, Health: 1}
+		if count > 1 {
+			nodes[i].EncryptedProxyURL, err = cipher.Encrypt(fmt.Sprintf("http://proxy-%d.example:3128", i))
+			if err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	manager := NewManager(egressRepositoryTestStub{nodes: nodes}, cipher)
 	manager.newBuildClient = func(string, time.Duration) (requestClient, error) {
 		return &scriptedRequestClient{do: func(int, *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
@@ -2748,7 +2783,9 @@ func BenchmarkManagerAcquireCachedBuild(b *testing.B) {
 	}
 	lease.Release()
 	manager.nodeMu.Lock()
-	manager.nodes[domain.ScopeBuild] = cachedNodeSnapshot{values: []domain.Node{node}, expiresAt: time.Now().Add(time.Hour)}
+	snapshot := manager.nodes[domain.ScopeBuild]
+	snapshot.expiresAt = time.Now().Add(time.Hour)
+	manager.nodes[domain.ScopeBuild] = snapshot
 	manager.nodeMu.Unlock()
 
 	b.ReportAllocs()
@@ -2916,8 +2953,8 @@ func TestCreateAndCacheClientRejectsStaleIsolationMode(t *testing.T) {
 	// enabled. It must not be accepted after the mode transition, even when it
 	// reaches creation after the transition's generation bump.
 	_, err := manager.createAndCacheClient(
-		clientCacheKey{nodeID: 0, scope: domain.ScopeBuild, fingerprint: "stale-shared"},
-		0, domain.ScopeBuild, "", "", settingsdomain.DefaultBuildResponseHeaderTimeout, clientOptions{},
+		clientCacheKey{nodeID: 0, scope: domain.ScopeBuild, fingerprint: "stale-shared", headerTimeout: settingsdomain.DefaultBuildResponseHeaderTimeout},
+		"", "",
 	)
 	if !errors.Is(err, errClientCacheInvalidated) {
 		t.Fatalf("stale isolation mode error = %v", err)
@@ -3057,5 +3094,88 @@ func TestExpiredCallerDoesNotCoolEgress(t *testing.T) {
 				t.Fatal("real transport deadline was ignored")
 			}
 		})
+	}
+}
+
+func TestInflightBuildClientCreationUsesReloadedTimeout(t *testing.T) {
+	m := NewManager(egressRepositoryTestStub{}, nil)
+	var observed []time.Duration
+	m.newBuildClient = func(_ string, timeout time.Duration) (requestClient, error) {
+		observed = append(observed, timeout)
+		if len(observed) == 1 {
+			m.UpdateBuildResponseHeaderTimeout(7 * time.Minute)
+		}
+		return &scriptedRequestClient{}, nil
+	}
+	if _, err := m.clientFor(123, domain.ScopeBuild, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(observed) != 2 || observed[1] != 7*time.Minute || len(m.clients) != 1 {
+		t.Fatalf("timeouts=%v cached=%d", observed, len(m.clients))
+	}
+}
+
+func TestLeaseConcurrentRelease(t *testing.T) {
+	var n atomic.Int32
+	l := &Lease{release: func() { n.Add(1) }}
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(l.Release)
+	}
+	wg.Wait()
+	if n.Load() != 1 {
+		t.Fatalf("released %d times", n.Load())
+	}
+}
+
+func TestRoutingSnapshotOrderAndDynamicCooldown(t *testing.T) {
+	now := time.Now().UTC()
+	until := now.Add(time.Minute)
+	repo := egressRepositoryTestStub{nodes: []domain.Node{
+		{ID: 4, Scope: domain.ScopeBuild, Enabled: true, Health: 1},
+		{ID: 2, Scope: domain.ScopeBuild, Enabled: true, Health: 1, CooldownUntil: &until},
+		{ID: 3, Scope: domain.ScopeBuild, Enabled: true, Health: 1},
+		{ID: 1, Scope: domain.ScopeBuild, Enabled: false, Health: 1},
+	}}
+	cipher, err := security.NewCipher("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := NewManager(repo, cipher)
+	manager.newBuildClient = func(string, time.Duration) (requestClient, error) { return &scriptedRequestClient{}, nil }
+	snapshot, err := manager.listNodes(t.Context(), domain.ScopeBuild, now)
+	if err != nil || len(snapshot) != 4 {
+		t.Fatal(err, len(snapshot))
+	}
+	check := func(want uint64) {
+		t.Helper()
+		lease, err := manager.Acquire(t.Context(), domain.ScopeBuild, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lease.Release()
+		if lease.NodeID != want {
+			t.Fatalf("selected node %d, want %d", lease.NodeID, want)
+		}
+		for i, node := range snapshot {
+			if node.ID != uint64(i+1) {
+				t.Fatalf("snapshot order changed at %d: %d", i, node.ID)
+			}
+		}
+	}
+	check(3)
+	until = now.Add(-time.Minute)
+	check(2)
+}
+
+func TestNormalizeSSOTokenKeepsCaseAndCleansPastedValues(t *testing.T) {
+	for raw, want := range map[string]string{
+		"": "", "aB": "aB", " AbCD.Ef99 ": "AbCD.Ef99",
+		" SSo= MixedCase; other=x": "MixedCase",
+		"sso=a\r\nb\x00c;":         "abc",
+	} {
+		if got := NormalizeSSOToken(raw); got != want {
+			t.Fatalf("got %q want %q", got, want)
+		}
 	}
 }

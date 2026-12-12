@@ -2055,3 +2055,25 @@ func TestReferenceVideoRequestValidation(t *testing.T) {
 		t.Fatalf("valid reference video status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestVideoContentHeadRequiresAuthAndSkipsBody(t *testing.T) {
+	router := gin.New()
+	NewHandler(nil, nil, 1<<20).Register(router.Group("/v1"))
+	path := "/v1/videos/request_1/content"
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, path, nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized HEAD=%d", rec.Code)
+	}
+	for _, size := range []int64{4, -1} {
+		rec = httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodHead, path, nil)
+		body := strings.NewReader("body")
+		writeVideoContent(c, body, "video/mp4", size, "request_1")
+		h := rec.Header()
+		if rec.Code != 200 || body.Len() != 4 || rec.Body.Len() != 0 || h.Get("Content-Type") != "video/mp4" || h.Get("Content-Disposition") != `inline; filename="request_1.mp4"` || h.Get("Trailer") != "" || h.Get("Content-Length") != map[int64]string{4: "4", -1: ""}[size] {
+			t.Fatalf("size=%d status=%d remaining=%d headers=%v", size, rec.Code, body.Len(), h)
+		}
+	}
+}

@@ -312,11 +312,11 @@ func (a *Adapter) forwardConsoleVoiceBytes(ctx context.Context, credential accou
 		response.Body = io.NopCloser(bytes.NewReader(data))
 		return response, nil
 	}
-	response.Body = &releaseBody{ReadCloser: response.Body, release: func() {
+	response.Body = provider.NewReleaseReadCloser(response.Body, func() {
 		a.egress.FeedbackForScope(ctx, egressdomain.ScopeConsole, lease.NodeID, response.StatusCode, nil)
 		lease.Release()
 		cancel()
-	}}
+	})
 	return response, nil
 }
 

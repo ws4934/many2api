@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,7 +30,6 @@ const credentialRenewalFlightTimeout = 3 * time.Minute
 type credentialRenewalAccounts interface {
 	Get(ctx context.Context, id uint64) (accountdomain.Credential, error)
 	CommitCredentialRenewal(ctx context.Context, expected accountdomain.Credential, accessToken, refreshToken, state string, expiresAt time.Time, buildBotFlagSource int) (accountdomain.Credential, error)
-	UpdateCredentialRefreshFailure(ctx context.Context, id uint64, failure repository.CredentialRefreshFailure) error
 }
 
 // credentialRefreshProviders is the provider registry subset credential renewal uses.
@@ -51,11 +51,11 @@ type credentialRenewer struct {
 	providers credentialRefreshProviders
 	lock      repository.DistributedLock
 	// Hooks into Service state the renewer does not own.
-	markReauthRequired func(ctx context.Context, id uint64, reason string) error
-	invalidateBotFlags func()
-	wakeScheduler      func()
-	logger             *slog.Logger
-	now                func() time.Time
+	commitCredentialFailure func(context.Context, accountdomain.Credential, string, *repository.CredentialRefreshFailure) error
+	invalidateBotFlags      func()
+	wakeScheduler           func()
+	logger                  *slog.Logger
+	now                     func() time.Time
 }
 
 // EnsureCredential 在即将过期时刷新 token，同一账号并发请求只执行一次刷新。
@@ -188,8 +188,34 @@ func (r *credentialRenewer) ensure(ctx context.Context, value accountdomain.Cred
 		cancelRefresh()
 		if err != nil {
 			persistCtx, cancel := context.WithTimeout(ctx, credentialRefreshStateTTL)
-			r.recordFailure(persistCtx, latest, err, !options.retryPermanentOnce, release != nil)
-			cancel()
+			defer cancel()
+			var failure *provider.CredentialRefreshError
+			if latest.Provider == accountdomain.ProviderChatGPT && options.waitFailedRenewal &&
+				errors.As(err, &failure) && failure.Permanent && provider.IsPermanentCredentialRefreshErrorCode(failure.Code) {
+				// The access token already returned 401. Do not apply this
+				// renewal failure to a replacement imported during the call.
+				state := repository.CredentialRefreshFailure{
+					Count: latest.RefreshFailureCount + 1, Status: failure.Status, Code: failure.Code,
+					Message:  normalizeCredentialRefreshErrorMessage(failure.Message),
+					Response: normalizeCredentialRefreshErrorResponse(failure.Response), RetryAt: r.now(), Permanent: true,
+				}
+				return accountdomain.Credential{}, r.rejectChatGPTCredential(persistCtx, latest, &state)
+			}
+			if confirmedMuseRejection(latest, err) {
+				if writeErr := r.rejectMuseSession(persistCtx, latest, latest.RefreshFailureCount+1); errors.Is(writeErr, repository.ErrConflict) {
+					// A newer import or browser rotation won the race with this 401.
+					return r.currentMuseSession(persistCtx, latest.ID)
+				} else if writeErr != nil {
+					return accountdomain.Credential{}, errors.Join(err, writeErr)
+				}
+				return accountdomain.Credential{}, errors.Join(accountdomain.ErrReauthRequired, err)
+			}
+			if latest.Provider == accountdomain.ProviderMuse && refreshed.EncryptedRefreshToken != "" {
+				// The adapter saved rotated cookies despite an unassigned VM.
+				latest.EncryptedAccessToken = refreshed.EncryptedAccessToken
+				latest.EncryptedRefreshToken = refreshed.EncryptedRefreshToken
+			}
+			r.recordFailure(persistCtx, latest, err, !options.retryPermanentOnce, release != nil, refreshed.RefreshTokenRotated)
 			return accountdomain.Credential{}, err
 		}
 		riskCredential := latest
@@ -201,6 +227,9 @@ func (r *credentialRenewer) ensure(ctx context.Context, value accountdomain.Cred
 		persistCtx, cancelPersist := context.WithTimeout(ctx, credentialStateWriteTimeout)
 		updated, err := r.accounts.CommitCredentialRenewal(persistCtx, latest, refreshed.EncryptedAccessToken, refreshed.EncryptedRefreshToken, refreshed.EncryptedState, refreshed.ExpiresAt, botFlagSource)
 		cancelPersist()
+		if latest.Provider == accountdomain.ProviderMuse && errors.Is(err, repository.ErrConflict) {
+			return r.currentMuseSession(ctx, latest.ID)
+		}
 		if err != nil {
 			r.logger.Error("credential_refresh_token_write_failed",
 				"account_id", latest.ID,
@@ -221,6 +250,75 @@ func (r *credentialRenewer) ensure(ctx context.Context, value accountdomain.Cred
 		r.wakeScheduler()
 		return updated, nil
 	})
+}
+
+// Muse has one cookie jar, not an OAuth access token that can outlive its
+// refresh token. Only the session endpoint can conclusively reject it.
+func confirmedMuseRejection(c accountdomain.Credential, err error) bool {
+	var failure *provider.CredentialRefreshError
+	return c.Provider == accountdomain.ProviderMuse && errors.As(err, &failure) &&
+		failure.Permanent && failure.Status == http.StatusUnauthorized && failure.Code == "refresh_token_invalidated"
+}
+
+func rejectedMuseSession(c accountdomain.Credential) bool {
+	return c.Provider == accountdomain.ProviderMuse && c.RefreshPermanent &&
+		c.LastRefreshErrorStatus == http.StatusUnauthorized && c.LastRefreshErrorCode == "refresh_token_invalidated"
+}
+
+func (r *credentialRenewer) rejectMuseSession(ctx context.Context, c accountdomain.Credential, count int) error {
+	failure := repository.CredentialRefreshFailure{
+		Count: count, Status: http.StatusUnauthorized, Code: "refresh_token_invalidated",
+		Message: "Muse 会话已失效，请重新导入 Cookie", RetryAt: r.now(), Permanent: true,
+	}
+	return r.commitCredentialFailure(ctx, c, failure.Message, &failure)
+}
+
+// A failed renewal alone need not invalidate a live OAuth access token.
+// Once both are rejected, waiting for the advertised expiry serves no purpose.
+func (r *credentialRenewer) rejectChatGPTCredential(ctx context.Context, value accountdomain.Credential, failure *repository.CredentialRefreshFailure) error {
+	const reason = "ChatGPT 访问凭据被拒绝且续期凭据已失效，请重新授权"
+	if err := r.commitCredentialFailure(ctx, value, reason, failure); err != nil {
+		return mapRepositoryError(err)
+	}
+	r.logger.WarnContext(ctx, "account_credential_rejected", "provider", value.Provider, "account_id", value.ID, "upstream_status", http.StatusUnauthorized, "error", reason)
+	return accountdomain.ErrReauthRequired
+}
+
+// RejectOAuthCredential applies an upstream rejection to the credential
+// used by this request, never to a later login on the same account.
+func (s *Service) RejectOAuthCredential(ctx context.Context, value accountdomain.Credential, reason string) error {
+	if value.Provider == accountdomain.ProviderMuse {
+		// A Muse login page alone is not a session endpoint rejection.
+		return nil
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialStateWriteTimeout)
+	defer cancel()
+	return s.commitCredentialFailure(writeCtx, value, reason, nil)
+}
+
+func (s *Service) commitCredentialFailure(ctx context.Context, c accountdomain.Credential, reason string, failure *repository.CredentialRefreshFailure) error {
+	err := s.accounts.CommitCredentialFailure(ctx, c, reason, failure)
+	if err != nil {
+		if !errors.Is(err, repository.ErrConflict) {
+			s.logger.Warn("credential_refresh_state_write_failed", "account_id", c.ID, "provider", c.Provider, "error", err)
+		}
+		return err
+	}
+	if reason != "" && s.sticky != nil {
+		_ = s.sticky.DeleteByAccount(ctx, c.ID)
+	}
+	return nil
+}
+
+func (r *credentialRenewer) currentMuseSession(ctx context.Context, id uint64) (accountdomain.Credential, error) {
+	current, err := r.accounts.Get(ctx, id)
+	if err != nil {
+		return accountdomain.Credential{}, err
+	}
+	if current.Provider != accountdomain.ProviderMuse || !current.Enabled || current.AuthStatus != accountdomain.AuthStatusActive || rejectedMuseSession(current) {
+		return accountdomain.Credential{}, accountdomain.ErrReauthRequired
+	}
+	return current, nil
 }
 
 // acquireLock 在 Redis 模式下等待其他实例完成刷新，锁租约过期后可自动接管。
@@ -307,7 +405,7 @@ func (r *credentialRenewer) forget(accountID uint64) {
 	r.mu.Unlock()
 }
 
-func (r *credentialRenewer) recordFailure(ctx context.Context, credential accountdomain.Credential, refreshErr error, preservePermanent, distributedLock bool) {
+func (r *credentialRenewer) recordFailure(ctx context.Context, credential accountdomain.Credential, refreshErr error, preservePermanent, distributedLock, rotated bool) {
 	if errors.Is(refreshErr, context.Canceled) || errors.Is(refreshErr, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.Canceled) {
 		return
 	}
@@ -368,12 +466,19 @@ func (r *credentialRenewer) recordFailure(ctx context.Context, credential accoun
 	} else if permanent {
 		retryAt = now
 	}
-	if err := r.accounts.UpdateCredentialRefreshFailure(ctx, credential.ID, repository.CredentialRefreshFailure{
+	reason := ""
+	switch {
+	case permanent && !accessTokenAlive:
+		reason = "OAuth refresh failed: " + errorCode
+	case requiresReauth:
+		reason = "OAuth refresh repeatedly rejected without a classifiable error"
+	}
+	if err := r.commitCredentialFailure(ctx, credential, reason, &repository.CredentialRefreshFailure{
 		Count: failureCount, UnclassifiedAuthFailureCount: unclassifiedAuthFailureCount,
 		RetryAt: retryAt, Status: errorStatus, Code: errorCode,
 		Message: errorMessage, Response: errorResponse, Permanent: permanent,
 	}); err != nil {
-		r.logger.Warn("credential_refresh_state_write_failed", "account_id", credential.ID, "error", err)
+		return // No state change: never mark a newer credential by ID.
 	}
 	r.logger.Warn("credential_refresh_failed",
 		"account_id", credential.ID,
@@ -386,10 +491,10 @@ func (r *credentialRenewer) recordFailure(ctx context.Context, credential accoun
 		"unclassified_auth_failure", unclassifiedAuthFailure,
 		"unclassified_auth_failure_count", unclassifiedAuthFailureCount,
 		"configuration_error", configurationError,
-		"requires_reauth", requiresReauth,
+		"requires_reauth", reason != "",
 		"retry_at", retryAt,
 		"access_token_alive", accessTokenAlive,
-		"refresh_token_rotated", false,
+		"refresh_token_rotated", rotated,
 		"egress_node_id", credential.EgressNodeID,
 		"build_api_fallback_marked", credential.BuildAPIFallback,
 		"distributed_lock", distributedLock,
@@ -400,16 +505,9 @@ func (r *credentialRenewer) recordFailure(ctx context.Context, credential accoun
 		return
 	}
 	if permanent {
-		if err := r.markReauthRequired(ctx, credential.ID, "OAuth refresh failed: "+errorCode); err != nil {
-			r.logger.Warn("credential_refresh_reauth_mark_failed", "account_id", credential.ID, "error", err)
-		}
 		return
 	}
 	if requiresReauth {
-		if err := r.markReauthRequired(ctx, credential.ID, "OAuth refresh repeatedly rejected without a classifiable error"); err != nil {
-			r.logger.Warn("credential_refresh_unclassified_reauth_mark_failed", "account_id", credential.ID, "error", err)
-			return
-		}
 		r.logger.Warn("credential_refresh_unclassified_reauth_required",
 			"account_id", credential.ID,
 			"http_status", errorStatus,
@@ -469,6 +567,12 @@ func (r *credentialRenewer) resolvePermanentFailure(ctx context.Context, credent
 		// 允许 force 或到期调度再次尝试解密/刷新；成功后会 clear permanent 标记。
 		return accountdomain.Credential{}, nil, false
 	}
+	if rejectedMuseSession(credential) {
+		if err := r.rejectMuseSession(ctx, credential, credential.RefreshFailureCount); err != nil {
+			return accountdomain.Credential{}, err, true
+		}
+		return accountdomain.Credential{}, accountdomain.ErrReauthRequired, true
+	}
 	if retryPermanentOnce {
 		return accountdomain.Credential{}, nil, false
 	}
@@ -477,7 +581,7 @@ func (r *credentialRenewer) resolvePermanentFailure(ctx context.Context, credent
 		return credential, nil, true
 	}
 	if !accessTokenAlive {
-		if err := r.markReauthRequired(ctx, credential.ID, permanentRefreshExpiredReason); err != nil {
+		if err := r.commitCredentialFailure(ctx, credential, permanentRefreshExpiredReason, nil); err != nil {
 			return accountdomain.Credential{}, err, true
 		}
 	}

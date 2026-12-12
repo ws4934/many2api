@@ -29,8 +29,10 @@ func IsDPoPProofRequiredBody(body []byte) bool {
 	return IsDPoPProofRequiredText(errorSignalText(body))
 }
 
+var dpopDelimiterNormalizer = strings.NewReplacer("-", "_", ":", "_", ".", "_", " ", "_")
+
 func IsDPoPProofRequiredText(value string) bool {
-	normalized := strings.NewReplacer("-", "_", ":", "_", ".", "_", " ", "_").Replace(strings.ToLower(strings.TrimSpace(value)))
+	normalized := dpopDelimiterNormalizer.Replace(strings.ToLower(strings.TrimSpace(value)))
 	return strings.Contains(normalized, "unauthorized_dpop_required") || strings.Contains(normalized, "dpop_proof_required")
 }
 

@@ -53,6 +53,11 @@ func (s *Service) syncAccountIdentity(ctx context.Context, id uint64) error {
 	}
 	identity, err := adapter.SyncAccountIdentity(ctx, value)
 	if err != nil {
+		if confirmedMuseRejection(value, err) {
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialStateWriteTimeout)
+			defer cancel()
+			return errors.Join(err, s.renewer.rejectMuseSession(writeCtx, value, value.RefreshFailureCount+1))
+		}
 		if errors.Is(err, provider.ErrUnauthorized) {
 			markErr := s.markSSOCredentialRejected(ctx, value, fmt.Sprintf("%s SSO credential rejected", value.Provider))
 			return errors.Join(err, markErr)

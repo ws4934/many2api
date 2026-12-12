@@ -3,50 +3,80 @@ package streamidle
 import (
 	"context"
 	"io"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/pkg/neterror"
 )
 
-// ReadCloser enforces an inactivity deadline over one streaming response body.
-// It cancels the owning request context so HTTP/1.1 and HTTP/2 transports can
-// unblock an in-flight Read without applying a connection-wide deadline.
+// ReadCloser enforces inactivity on the owning request, never on a shared
+// HTTP/2 connection. A terminal Read or Close permanently disarms the timer.
 type ReadCloser struct {
 	io.ReadCloser
-	idle     time.Duration
-	timer    *time.Timer
-	cancel   context.CancelCauseFunc
-	timedOut atomic.Bool
-	observed atomic.Bool
+	idle                         time.Duration
+	cancel                       context.CancelCauseFunc
+	mu                           sync.Mutex
+	timer                        *time.Timer
+	deadline                     time.Time
+	observed, timedOut, finished bool
+	closeOnce                    sync.Once
+	closeErr                     error
 }
 
 func New(body io.ReadCloser, idle time.Duration, cancel context.CancelCauseFunc) *ReadCloser {
-	wrapper := &ReadCloser{ReadCloser: body, idle: idle, cancel: cancel}
-	wrapper.timer = time.AfterFunc(idle, func() {
-		wrapper.timedOut.Store(true)
-		cancel(neterror.ErrUpstreamStreamIdleTimeout)
-	})
-	return wrapper
+	r := &ReadCloser{ReadCloser: body, idle: idle, cancel: cancel, deadline: time.Now().Add(idle)}
+	r.timer = time.AfterFunc(idle, r.expire)
+	return r
+}
+
+// Recheck the deadline rather than resetting the timer on every small chunk.
+// A callback already queued when a read makes progress must not cancel it.
+func (r *ReadCloser) expire() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.finished {
+		return
+	}
+	if remaining := time.Until(r.deadline); remaining > 0 {
+		r.timer.Reset(remaining)
+		return
+	}
+	r.finished, r.timedOut = true, true
+	r.cancel(neterror.ErrUpstreamStreamIdleTimeout)
 }
 
 func (r *ReadCloser) Read(buffer []byte) (int, error) {
 	n, err := r.ReadCloser.Read(buffer)
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if n > 0 {
-		r.observed.Store(true)
-		r.timer.Reset(r.idle)
+		r.observed = true
+		if !r.finished {
+			r.deadline = time.Now().Add(r.idle)
+		}
 	}
-	if err != nil && r.timedOut.Load() {
-		return n, &neterror.IdleTimeoutError{DataObserved: r.observed.Load()}
+	if err != nil {
+		if !r.finished {
+			r.finished = true
+			r.timer.Stop()
+		}
+		if r.timedOut {
+			return n, &neterror.IdleTimeoutError{DataObserved: r.observed}
+		}
 	}
 	return n, err
 }
 
 func (r *ReadCloser) Close() error {
-	r.timer.Stop()
-	r.cancel(nil)
-	return r.ReadCloser.Close()
+	r.closeOnce.Do(func() {
+		r.mu.Lock()
+		r.finished = true
+		r.timer.Stop()
+		r.mu.Unlock()
+		r.cancel(nil)
+		r.closeErr = r.ReadCloser.Close()
+	})
+	return r.closeErr
 }
 
-// TimedOut exposes immutable timeout state for lifecycle tests and diagnostics.
-func (r *ReadCloser) TimedOut() bool { return r.timedOut.Load() }
+func (r *ReadCloser) TimedOut() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.timedOut }

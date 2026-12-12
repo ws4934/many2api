@@ -56,3 +56,15 @@ func TestFailedStaticAssetRequestsRemainVisible(t *testing.T) {
 		t.Fatalf("entries=%d", len(sink.entries))
 	}
 }
+
+func TestBoundedFieldsPreserveIdentityAndRedactSessionValues(t *testing.T) {
+	sink := &collectingSink{}
+	logger := WithSystemLogs(slog.New(slog.DiscardHandler), sink, "node")
+	const id uint64 = 1<<55 + 123
+	logger.Warn("rotate", "account_id", id, "hatch_sess", "fixture-secret", "rotation_token", "fixture-secret", "hatch_sess_rotated", true, "detail", "hatch_vml=fixture-secret; hatch_gw=fixture-secret", "client", "g2a_demo_fixture-secret-123456", "array", []string{strings.Repeat("中", 2048), strings.Repeat("中", 2048), strings.Repeat("中", 2048), strings.Repeat("中", 2048), strings.Repeat("中", 2048)})
+	entry := sink.entries[0]
+	fields, err := json.Marshal(entry.Fields)
+	if err != nil || entry.AccountID != id || entry.Fields["hatch_sess_rotated"] != true || entry.Fields["_truncated"] != true || len(fields) > 8192 || bytes.Contains(fields, []byte("fixture-secret")) {
+		t.Fatalf("account=%d length=%d err=%v", entry.AccountID, len(fields), err)
+	}
+}

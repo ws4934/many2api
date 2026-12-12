@@ -46,7 +46,7 @@ func buildOpenAIResult(operation, responseID, model string, parsed parsedChat, s
 		return value
 	}
 	if operation == conversation.OperationMessages {
-		visibleText, stopSequence := applyWebStopSequences(parsed.Text.String(), options.StopSequences)
+		visibleText, stopSequence := conversation.ApplyStopSequences(parsed.Text.String(), options.StopSequences)
 		emitWebSearch := shouldEmitWebMessagesSearch(parsed, options)
 		// Zero initial capacity: tool/search counts come from untrusted upstream.
 		content := make([]any, 0)
@@ -78,7 +78,7 @@ func buildOpenAIResult(operation, responseID, model string, parsed parsedChat, s
 		}
 		return map[string]any{
 			"id": strings.Replace(responseID, "resp_", "msg_", 1), "type": "message", "role": "assistant", "model": model,
-			"content": content, "stop_reason": stopReason, "stop_sequence": nullableWebString(stopSequence),
+			"content": content, "stop_reason": stopReason, "stop_sequence": conversation.NullableStopSequence(stopSequence),
 			"usage": usage,
 		}
 	}

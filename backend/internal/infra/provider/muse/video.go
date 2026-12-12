@@ -4,10 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 )
@@ -67,13 +66,8 @@ func (a *Adapter) ValidateVideoRequest(options provider.VideoRequestOptions) err
 
 func (a *Adapter) GenerateVideo(ctx context.Context, request provider.VideoRequest) (provider.VideoResult, error) {
 	var checkpoint videoCheckpoint
-	if strings.TrimSpace(request.Checkpoint) != "" {
-		if err := json.Unmarshal([]byte(request.Checkpoint), &checkpoint); err != nil {
-			return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStagePrepare, 0, err)
-		}
-	}
-	if checkpoint.Submitting && checkpoint.Thread == "" {
-		return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStageSubmitted, 0, fmt.Errorf("Muse 视频提示已发送但未记录会话，无法安全恢复"))
+	if err := request.LoadCheckpoint(&checkpoint, &checkpoint.Thread); err != nil {
+		return provider.VideoResult{}, err
 	}
 	job := mediaJob{Kind: mediaVideo, Prompt: videoPrompt(request), Thread: checkpoint.Thread, InputDigests: checkpoint.InputDigests}
 	if request.Progress != nil {
@@ -98,13 +92,26 @@ func (a *Adapter) GenerateVideo(ctx context.Context, request provider.VideoReque
 			return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStagePrepare, 0, err)
 		}
 		job.InputDigests = inputDigests(job.Inputs)
-		if err := provider.SaveVideoCheckpoint(request, videoCheckpoint{Submitting: true, InputDigests: job.InputDigests}); err != nil {
+		markSubmitting := func() error {
+			if err := provider.SaveVideoCheckpoint(request, videoCheckpoint{Submitting: true, InputDigests: job.InputDigests}); err != nil {
+				return err
+			}
+			job.Thread, sent = "", false
+			return nil
+		}
+		if request.SaveCheckpoint != nil {
+			job.BeforeRetry = markSubmitting
+		}
+		if err := markSubmitting(); err != nil {
 			return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStagePrepare, 0, err)
 		}
 		job.OnSent = func() { sent = true }
 		job.OnThread = func(path string) error {
+			if err := provider.SaveVideoCheckpoint(request, videoCheckpoint{Thread: path, InputDigests: job.InputDigests}); err != nil {
+				return err
+			}
 			job.Thread = path
-			return provider.SaveVideoCheckpoint(request, videoCheckpoint{Thread: path, InputDigests: job.InputDigests})
+			return nil
 		}
 	}
 	var file mediaFile
@@ -120,7 +127,9 @@ func (a *Adapter) GenerateVideo(ctx context.Context, request provider.VideoReque
 			// The prompt never left the composer, so nothing was spent: the
 			// job can start over, on another account if the gateway picks one.
 			if request.SaveCheckpoint != nil {
-				_ = request.SaveCheckpoint("")
+				if clearErr := request.SaveCheckpoint(""); clearErr != nil {
+					return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStageSubmitted, 0, errors.Join(err, clearErr))
+				}
 			}
 			return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStageCreate, 0, err)
 		case job.Thread == "":

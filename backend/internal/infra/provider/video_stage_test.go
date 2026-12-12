@@ -34,3 +34,24 @@ func TestVideoCreateFailureNeverRetriesWhenCheckpointClearFails(t *testing.T) {
 		t.Fatalf("failed durable clear must remain submitted: %v", err)
 	}
 }
+
+func TestLoadVideoCheckpointOnlyResumesWithProviderKey(t *testing.T) {
+	for _, tc := range []struct {
+		raw, want string
+		uncertain bool
+	}{
+		{"", "", false}, {"{}", "", false}, {`{"request_id":"accepted"}`, "accepted", false},
+		{`{"submitting":true}`, "", true}, {`{"request_id":"  "}`, "", true}, {`{"thread":"foreign"}`, "", true},
+		{`null`, "", true}, {`{"request_id":"accepted",`, "", true},
+	} {
+		var cp struct {
+			ID string `json:"request_id"`
+		}
+		r := VideoRequest{Checkpoint: tc.raw}
+		err := r.LoadCheckpoint(&cp, &cp.ID)
+		stage, _ := VideoErrorStage(err)
+		if tc.uncertain && stage != VideoStageSubmitted || !tc.uncertain && (err != nil || cp.ID != tc.want) {
+			t.Errorf("checkpoint %q: stage=%q id=%q err=%v", tc.raw, stage, cp.ID, err)
+		}
+	}
+}

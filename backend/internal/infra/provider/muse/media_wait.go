@@ -1,6 +1,7 @@
 package muse
 
 import (
+	"context"
 	"regexp"
 	"time"
 )
@@ -22,15 +23,65 @@ var mediaFailureText = regexp.MustCompile(`(?i)(?:未|没(?:有)?|无法|不能|
 	`\b(?:video|image|render|upload)\b[^.\n]{0,32}\bfailed\b`)
 
 type mediaTextWait struct {
-	text    string
-	changed time.Time
+	text          string
+	changed       time.Time
+	sawAttachment bool
 }
 
 func (w *mediaTextWait) textOnly(st mediaState, now time.Time) bool {
-	if st.MD != w.text || st.Stop || st.Pending > 0 {
+	if st.Pending > 0 || st.Ready != nil {
+		w.sawAttachment = true
+	}
+	if st.MD != w.text || st.Stop || st.Stuck || st.Pending > 0 {
 		w.text, w.changed = st.MD, now
 		return false
 	}
-	return w.text != "" && now.Sub(w.changed) >= 15*time.Second &&
+	return w.text != "" && now.Sub(w.changed) >= mediaQuietPeriod &&
 		(mediaFailureText.MatchString(w.text) || !mediaReport.MatchString(w.text))
+}
+
+const (
+	mediaQuietPeriod = 15 * time.Second
+	mediaRetryDelay  = 20 * time.Second
+)
+
+// mediaBusyError is a completed text reply, never a transport failure.
+type mediaBusyError struct{ retry bool }
+
+func (*mediaBusyError) Error() string { return "muse media service busy" }
+
+func hasRetryBudget(ctx context.Context) bool {
+	deadline, ok := ctx.Deadline()
+	return ctx.Err() == nil && ok && time.Until(deadline) >= 3*time.Minute
+}
+
+// A number or "try again" alone is not evidence of a media outage.
+var outageText = regexp.MustCompile(`(?i)(?:服务|接口|后端|服务器|那边)[^。！？!?\n]{0,24}(?:过载|超载|繁忙|拥挤|暂时?不可用|暂时无法使用|返回了错误|\b50[234]\b)|` +
+	`\b(?:service|server|backend)\b[^.\n]{0,40}\b(?:overloaded|busy|temporarily unavailable|unavailable|down|50[234])\b|\bHTTP\s*50[234]\b|\b50[234]\s+service unavailable\b`)
+var nonTransient = regexp.MustCompile(`(?i)国家|地区|违规|政策|安全|审核|不允许|额度|积分|上限|\b(?:country|region|policy|policies|safety|moderation|not allowed|credits?|quota|limit reached)\b`)
+var noOutput = regexp.MustCompile(`(?i)(?:未能|无法|没有|没能|没|未)(?:成功)?(?:生成|产出|创建|制作)|(?:生成|制作|渲染)(?:视频|图片)?失败|\b(?:failed to|could not|couldn['’]t|unable to) (?:generate|create|render)\b|\b(?:no (?:image|video|file) (?:was )?(?:generated|created|produced)|not (?:generated|created))\b`)
+var possibleOutput = regexp.MustCompile(`(?i)上传|下载|交付|附件|已生成|正在|尚未|还没|重试中|\b(?:upload|download|delivery|attachment|processing|retrying|yet|pending|still)\b`)
+
+func mediaOutage(text string) bool {
+	return outageText.MatchString(text) && !nonTransient.MatchString(text)
+}
+func explicitNoOutput(text string) bool {
+	return noOutput.MatchString(text) && !possibleOutput.MatchString(text) && !mediaReport.MatchString(noOutput.ReplaceAllString(text, ""))
+}
+
+// Keep observing during backoff so a late attachment takes precedence over
+// prose. Never replay a resumed, ambiguous or already retried turn.
+func (w *mediaTextWait) failure(ctx context.Context, st mediaState, now time.Time, job mediaJob, reported bool) error {
+	if !w.textOnly(st, now) {
+		return nil
+	}
+	if !mediaOutage(st.MD) {
+		return &textOnlyError{Text: truncateRunes(st.MD, 300)}
+	}
+	retry := job.Thread == "" && !job.retrying && !w.sawAttachment && (job.Kind == mediaImage || (reported && job.BeforeRetry != nil)) &&
+		explicitNoOutput(st.MD) && hasRetryBudget(ctx)
+	if retry && now.Sub(w.changed) < mediaQuietPeriod+mediaRetryDelay {
+		return nil
+	}
+	return &mediaBusyError{retry: retry}
 }

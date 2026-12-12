@@ -2,11 +2,11 @@ package cli
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/infra/provider/conversation"
-
 	"github.com/chenyme/grok2api/backend/internal/infra/provider/grok"
 )
 
@@ -202,7 +202,7 @@ func (c *responsesToolCompatibility) normalizeWebSearchFilters(tool map[string]a
 	for _, field := range []string{"allowed_domains", "excluded_domains"} {
 		nestedDomains := nested[field]
 		topLevelDomains := topLevel[field]
-		if len(nestedDomains) > 0 && len(topLevelDomains) > 0 && !sameStringValues(nestedDomains, topLevelDomains) {
+		if len(nestedDomains) > 0 && len(topLevelDomains) > 0 && !slices.Equal(nestedDomains, topLevelDomains) {
 			return nil, &responsesRequestError{Message: "web_search " + field + " 声明冲突", Param: param + "." + field, Code: "invalid_parameter"}
 		}
 		domains := nestedDomains
@@ -242,18 +242,6 @@ func normalizeWebSearchDomains(value any, field, param string) ([]any, error) {
 		}
 	}
 	return values, nil
-}
-
-func sameStringValues(left, right []any) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
 }
 
 // normalizeMCPTool 支持客户端 Tool Search 延迟加载整个 MCP server 定义。

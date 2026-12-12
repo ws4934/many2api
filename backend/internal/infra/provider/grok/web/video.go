@@ -247,13 +247,12 @@ func (a *Adapter) GenerateVideo(ctx context.Context, request provider.VideoReque
 		return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStagePrepare, http.StatusBadRequest, err)
 	}
 	var checkpoint webVideoCheckpoint
-	_ = json.Unmarshal([]byte(request.Checkpoint), &checkpoint)
+	if err := request.LoadCheckpoint(&checkpoint, &checkpoint.URL); err != nil {
+		return provider.VideoResult{}, err
+	}
 	if checkpoint.URL != "" {
 		// The stream already delivered the video; only its download was lost.
 		return provider.VideoResult{URL: checkpoint.URL, ContentType: "video/mp4", Seconds: checkpoint.Seconds}, nil
-	}
-	if checkpoint.Submitting {
-		return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStageSubmitted, 0, fmt.Errorf("Grok Web 视频已提交，但结果只经由已中断的生成流返回，无法恢复"))
 	}
 	cfg := a.config()
 	token, err := a.cipher.Decrypt(request.Credential.EncryptedAccessToken)

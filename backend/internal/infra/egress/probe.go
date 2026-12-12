@@ -98,10 +98,11 @@ func (m *Manager) waitForFailureProbe(ctx context.Context, nodeID uint64) (bool,
 }
 
 type preparedEgressProbe struct {
-	nodeID    uint64
-	nodeName  string
-	nodeScope domain.Scope
-	proxyURL  string
+	nodeID          uint64
+	nodeName        string
+	nodeScope       domain.Scope
+	proxyURL        string
+	previousFailure string
 }
 
 // ProbeEgressNode verifies IPv4 and IPv6 independently through fixed provider
@@ -137,7 +138,19 @@ func (m *Manager) ProbeEgressNode(ctx context.Context, node domain.Node) (domain
 	outcomes := make(chan outcome, 2)
 	for _, probe := range []struct{ family, endpoint string }{{"ipv4", ipv4Endpoint}, {"ipv6", ipv6Endpoint}} {
 		go func() {
-			result, err := m.probeEgressEndpoint(ctx, target, provider, probe.family, probe.endpoint)
+			familyTarget := target
+			// The node is usable via its other family. Only the transition
+			// into a partial outage warrants a system warning.
+			if node.ProbeStatus == domain.ProbeStatusHealthy && node.ProbeProvider == provider {
+				previous := node.IPv4Probe
+				if probe.family == "ipv6" {
+					previous = node.IPv6Probe
+				}
+				if previous.Status == domain.ProbeStatusUnhealthy {
+					familyTarget.previousFailure = previous.Error
+				}
+			}
+			result, err := m.probeEgressEndpoint(ctx, familyTarget, provider, probe.family, probe.endpoint)
 			outcomes <- outcome{family: probe.family, result: result, err: err}
 		}()
 	}
@@ -285,7 +298,11 @@ func (m *Manager) probeEgressEndpoint(ctx context.Context, target preparedEgress
 			if probeErr != nil {
 				attributes = append(attributes, "error", sanitizeFlareSolverrMessage(probeErr.Error()))
 			}
-			m.log().WarnContext(ctx, "egress_probe_failed", attributes...)
+			if target.previousFailure != "" && target.previousFailure == result.Error {
+				m.log().InfoContext(ctx, "egress_probe_failed", attributes...)
+			} else {
+				m.log().WarnContext(ctx, "egress_probe_failed", attributes...)
+			}
 			return
 		}
 		attributes = append(attributes, "latency_ms", result.LatencyMS, "exit_ip", result.ExitIP)

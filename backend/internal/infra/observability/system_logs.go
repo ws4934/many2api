@@ -1,10 +1,12 @@
 package observability
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/systemlog"
@@ -18,6 +20,9 @@ type LogSink interface{ Enqueue(systemlog.Entry) }
 func WithSystemLogs(logger *slog.Logger, sink LogSink, instanceID string) *slog.Logger {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	if sink == nil {
+		return logger
 	}
 	stored := slog.NewJSONHandler(&logWriter{sink: sink, instanceID: diagnostic.Text(instanceID, 128)}, &slog.HandlerOptions{Level: slog.LevelWarn})
 	return slog.New(&logHandler{base: logger.Handler(), stored: stored})
@@ -52,7 +57,9 @@ type logWriter struct {
 
 func (w *logWriter) Write(data []byte) (int, error) {
 	var raw map[string]any
-	if json.Unmarshal(data, &raw) != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if decoder.Decode(&raw) != nil {
 		return len(data), nil
 	}
 	message, _ := raw["msg"].(string)
@@ -61,8 +68,10 @@ func (w *logWriter) Write(data []byte) (int, error) {
 		createdAt = time.Now().UTC()
 	}
 	entry := systemlog.Entry{CreatedAt: createdAt, Level: diagnostic.Text(stringField(raw, "level"), 8), Message: diagnostic.Text(message, 2048), InstanceID: w.instanceID, Provider: diagnostic.Text(stringField(raw, "provider"), 64), RequestID: diagnostic.Text(stringField(raw, "request_id"), 64)}
-	if id, ok := raw["account_id"].(float64); ok && id > 0 && id < 1<<53 {
-		entry.AccountID = uint64(id)
+	if n, ok := raw["account_id"].(json.Number); ok {
+		if id, err := strconv.ParseUint(n.String(), 10, 64); err == nil {
+			entry.AccountID = id
+		}
 	}
 	delete(raw, "time")
 	delete(raw, "level")
@@ -83,19 +92,26 @@ func boundedFields(raw map[string]any) map[string]any {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
+	// Charge each field once, including its JSON escaping. Leave room for
+	// the truncation marker and never re-encode the whole growing map.
+	const budget = 8192 - len(`,"_truncated":true`)
+	used := 2
 	for index, key := range keys {
 		if index >= 64 {
 			out["_truncated"] = true
 			break
 		}
 		safeKey := diagnostic.Text(key, 128)
-		out[safeKey] = redactValue(key, raw[key], 0)
-		encoded, _ := json.Marshal(out)
-		if len(encoded) > 8192 {
-			delete(out, safeKey)
+		value := redactValue(key, raw[key], 0)
+		keyJSON, _ := json.Marshal(safeKey)
+		valueJSON, err := json.Marshal(value)
+		cost := len(keyJSON) + len(valueJSON) + 2
+		if err != nil || used+cost > budget {
 			out["_truncated"] = true
-			break
+			continue
 		}
+		out[safeKey] = value
+		used += cost
 	}
 	return out
 }

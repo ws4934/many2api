@@ -46,7 +46,7 @@ func (e *browserEngine) Chat(ctx context.Context, s session, turn chatTurn, onTe
 		if err := p.attach(ctx, turn.Inputs); err != nil {
 			return err
 		}
-		sentAt, err := p.send(ctx, turn.Prompt)
+		sentAt, err := p.send(ctx, turn.Prompt, len(turn.Inputs), turn.OnSent)
 		if err != nil {
 			return err
 		}
@@ -69,30 +69,63 @@ func (e *browserEngine) Generate(ctx context.Context, s session, job mediaJob) (
 		return mediaFile{}, fmt.Errorf("invalid muse thread path %q", path)
 	}
 	var file mediaFile
-	err := e.withPage(ctx, timeout, s, path, func(ctx context.Context, p *page) error {
-		var baseline []string
-		var sentAt time.Time
-		if job.Thread == "" {
-			if err := p.attach(ctx, job.Inputs); err != nil {
+	err := e.withSlot(ctx, timeout, s, func(ctx context.Context, proxy string) error {
+		return runMediaTurns(ctx, job, func(turn mediaJob) error {
+			return e.openAndRun(ctx, s, path, proxy, func(ctx context.Context, p *page) error {
+				var err error
+				file, err = p.generateTurn(ctx, turn)
 				return err
-			}
-			if err := p.js(ctx, "sources", &baseline); err != nil {
-				return err
-			}
-			var err error
-			if sentAt, err = p.send(ctx, job.Prompt); err != nil {
-				return err
-			}
-			if job.OnSent != nil {
-				job.OnSent()
-			}
-		}
-		var err error
-		job.reportProgress(20)
-		file, err = p.waitGeneratedMedia(ctx, job, baseline, sentAt)
-		return err
+			})
+		})
 	})
 	return file, err
+}
+
+// An outage retry gets a clean page, not another lease, deadline or account.
+func runMediaTurns(ctx context.Context, job mediaJob, run func(mediaJob) error) error {
+	err := run(job)
+	var busy *mediaBusyError
+	if !errors.As(err, &busy) || !busy.retry || job.Thread != "" || !hasRetryBudget(ctx) {
+		return err
+	}
+	job.retrying = true
+	retryErr := run(job)
+	// Preserve the confirmed outage when the additional turn just runs out
+	// of time. A caller cancellation or a more specific second failure wins.
+	if errors.Is(retryErr, context.DeadlineExceeded) || errors.Is(retryErr, errTimeout) {
+		return err
+	}
+	return retryErr
+}
+
+func (p *page) generateTurn(ctx context.Context, job mediaJob) (mediaFile, error) {
+	var baseline []string
+	var sentAt time.Time
+	if job.Thread == "" {
+		if err := p.attach(ctx, job.Inputs); err != nil {
+			return mediaFile{}, err
+		}
+		if err := p.js(ctx, "sources", &baseline); err != nil {
+			return mediaFile{}, err
+		}
+		if job.retrying {
+			if !hasRetryBudget(ctx) {
+				return mediaFile{}, &mediaBusyError{}
+			}
+			if job.BeforeRetry != nil {
+				if err := job.BeforeRetry(); err != nil {
+					return mediaFile{}, err
+				}
+			}
+			p.log.Warn("muse_media_busy_retry", "kind", job.Kind)
+		}
+		var err error
+		if sentAt, err = p.send(ctx, job.Prompt, len(job.Inputs), job.OnSent); err != nil {
+			return mediaFile{}, err
+		}
+	}
+	job.reportProgress(20)
+	return p.waitGeneratedMedia(ctx, job, baseline, sentAt)
 }
 
 func (e *browserEngine) Usage(ctx context.Context, s session) (usage, error) {
@@ -123,6 +156,12 @@ func timedOut(parent context.Context, err error) error {
 // and runs work within timeout, which starts once the slot is taken; the page's
 // browser context is always disposed.
 func (e *browserEngine) withPage(parent context.Context, timeout time.Duration, s session, path string, work func(context.Context, *page) error) error {
+	return e.withSlot(parent, timeout, s, func(ctx context.Context, proxy string) error {
+		return e.openAndRun(ctx, s, path, proxy, work)
+	})
+}
+
+func (e *browserEngine) withSlot(parent context.Context, timeout time.Duration, s session, work func(context.Context, string) error) error {
 	if err := e.acquire(parent); err != nil {
 		return err
 	}
@@ -138,10 +177,15 @@ func (e *browserEngine) withPage(parent context.Context, timeout time.Duration, 
 		defer release()
 		proxyServer = server
 	}
-	return timedOut(parent, e.openAndRun(ctx, s, path, proxyServer, work))
+	return timedOut(parent, work(ctx, proxyServer))
 }
 
 func (e *browserEngine) openAndRun(ctx context.Context, s session, path, proxyServer string, work func(context.Context, *page) error) error {
+	if s.Load != nil {
+		if err := s.Load(ctx, &s); err != nil {
+			return err
+		}
+	}
 	conn, err := e.connect(ctx)
 	if err != nil {
 		return err
@@ -182,7 +226,7 @@ func (e *browserEngine) openAndRun(ctx context.Context, s session, path, proxySe
 	if err := conn.call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": target.TargetID, "flatten": true}, &attached); err != nil {
 		return err
 	}
-	p := &page{conn: conn, session: attached.SessionID, log: e.logger()}
+	p := &page{conn: conn, session: attached.SessionID, log: e.logger().With("account_id", s.AccountID, "provider", "muse")}
 	if s.Identity.Key != "" {
 		var version struct {
 			Product string `json:"product"`
@@ -218,6 +262,12 @@ func (e *browserEngine) openAndRun(ctx context.Context, s session, path, proxySe
 	started := time.Now()
 	if err := p.waitReady(ctx); err != nil {
 		return err
+	}
+	// Save login rotation before a potentially long generation and again
+	// before disposal, even if the caller disconnected during work.
+	if s.Save != nil {
+		p.captureCookies(ctx, &s)
+		defer p.captureCookies(ctx, &s)
 	}
 	e.logger().Debug("muse page ready", "path", path, "elapsed", time.Since(started))
 	return work(ctx, p)

@@ -36,3 +36,37 @@ func TestAccessLogLevelAndServiceRequestID(t *testing.T) {
 		}
 	}
 }
+
+func TestAccessLogDoesNotPromoteUnmatched404sToSystemWarnings(t *testing.T) {
+	for _, tc := range []struct {
+		path    string
+		matched bool
+		status  int
+		level   string
+	}{
+		{"/unknown", false, 404, "INFO"},
+		{"/assets/random.map", false, 404, "INFO"},
+		{"/assets/index.js", false, 404, "WARN"},
+		{"/v1/no-such-model", false, 404, "WARN"},
+		{"/api/admin/v1/missing", false, 404, "WARN"},
+		{"/media/missing", false, 404, "WARN"},
+		{"/registered", true, 404, "WARN"},
+		{"/unmatched", false, 401, "WARN"},
+		{"/unmatched", false, 502, "ERROR"},
+	} {
+		var logs bytes.Buffer
+		r := gin.New()
+		r.Use(AccessLog(slog.New(slog.NewJSONHandler(&logs, nil))))
+		handle := func(c *gin.Context) { c.Status(tc.status) }
+		if tc.matched {
+			r.GET(tc.path, handle)
+		} else {
+			r.NoRoute(handle)
+		}
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", tc.path, nil))
+		var event map[string]any
+		if err := json.Unmarshal(logs.Bytes(), &event); err != nil || event["level"] != tc.level || event["path"] != tc.path {
+			t.Errorf("%s: %v %v", tc.path, event, err)
+		}
+	}
+}

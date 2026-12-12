@@ -55,3 +55,23 @@ func TestPrepareRequiresPathOnlyWhenEnabled(t *testing.T) {
 		t.Fatal("expected enabled guard without bootstrap path to fail")
 	}
 }
+
+func TestDisableReplacesBootstrapWithoutRotationCredentials(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bootstrap.json")
+	cfg := config.QualityGuardConfig{Enabled: true, RotationToken: "fixture-secret", RotationURL: "https://example.test/rotate"}
+	if _, err := Prepare(path, cfg, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Enabled = false
+	if token, err := Prepare(path, cfg, "fixture"); err != nil || token != "" {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got bootstrapFile
+	if err := json.Unmarshal(raw, &got); err != nil || got.Enabled || got.Version != bootstrapVersion || got.Config.RotationToken != "" || got.InternalToken != "" || got.Config.RotationURL != "" {
+		t.Fatal("disabled bootstrap retained active config", err)
+	}
+}

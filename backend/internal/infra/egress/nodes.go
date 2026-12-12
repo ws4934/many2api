@@ -1,12 +1,14 @@
 package egress
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -64,13 +66,21 @@ func (m *Manager) listNodes(ctx context.Context, scope domain.Scope, now time.Ti
 			if err != nil {
 				return nil, err
 			}
+			// Sort and classify once per snapshot, outside the manager lock.
+			// Never store decrypted proxy addresses in the snapshot.
+			values = slices.Clone(values)
+			slices.SortStableFunc(values, func(a, b domain.Node) int { return cmp.Compare(a.ID, b.ID) })
+			for i := range values {
+				if values[i].Enabled {
+					values[i].ProxyPool = m.isProxyPoolNode(values[i])
+				}
+			}
 			m.nodeMu.Lock()
 			if m.nodeVersions[scope] != version {
 				m.nodeMu.Unlock()
 				return nil, errNodeSnapshotInvalidated
 			}
 			m.replaceNodeSnapshotLocked(scope, values, checkTime.Add(nodeSnapshotTTL))
-			values = m.nodes[scope].values
 			m.nodeMu.Unlock()
 			return values, nil
 		})
@@ -102,14 +112,20 @@ func (m *Manager) replaceNodeSnapshotLocked(scope domain.Scope, values []domain.
 	for _, node := range m.nodes[scope].values {
 		delete(m.healthyNodes, node.ID)
 	}
-	for _, node := range values {
-		if nodeIsHealthy(node) {
+	for i := range values {
+		node := &values[i]
+		if nodeIsHealthy(*node) {
 			m.healthyNodes[node.ID] = expiresAt
 		} else {
 			delete(m.healthyNodes, node.ID)
 		}
+		// Preserve actual health above; a shared proxy pool is always
+		// eligible for routing regardless of an individual request failure.
+		if node.ProxyPool {
+			node.Health, node.FailureCount, node.CooldownUntil, node.LastError = 1, 0, nil, ""
+		}
 	}
-	m.nodes[scope] = cachedNodeSnapshot{values: append([]domain.Node(nil), values...), expiresAt: expiresAt}
+	m.nodes[scope] = cachedNodeSnapshot{values: values, expiresAt: expiresAt}
 }
 
 func fallbackScopes(scope domain.Scope) []domain.Scope {
@@ -129,29 +145,33 @@ func fallbackScopes(scope domain.Scope) []domain.Scope {
 }
 
 func (m *Manager) selectNode(nodes []domain.Node, affinity string) domain.Node {
+	if len(nodes) == 1 {
+		return nodes[0]
+	}
 	if affinity != "" {
 		digest := sha256.Sum256([]byte(affinity))
-		selected := nodes[int(binary.BigEndian.Uint64(digest[:8])%uint64(len(nodes)))]
-		if selected.Health >= 0.8 || len(nodes) == 1 {
-			return selected
+		selected := &nodes[int(binary.BigEndian.Uint64(digest[:8])%uint64(len(nodes)))]
+		if selected.Health >= 0.8 {
+			return *selected
 		}
-		for _, node := range nodes {
-			if node.Health > selected.Health {
-				selected = node
+		for i := range nodes {
+			if nodes[i].Health > selected.Health {
+				selected = &nodes[i]
 			}
 		}
-		return selected
+		return *selected
 	}
-	best := nodes[0]
+	best := &nodes[0]
 	bestCurrent := m.inflightCount(best.ID)
-	for _, node := range nodes[1:] {
+	for i := 1; i < len(nodes); i++ {
+		node := &nodes[i]
 		current := m.inflightCount(node.ID)
 		if current < bestCurrent || (current == bestCurrent && node.Health > best.Health) {
 			best = node
 			bestCurrent = current
 		}
 	}
-	return best
+	return *best
 }
 
 func (m *Manager) inflightCount(nodeID uint64) int64 {

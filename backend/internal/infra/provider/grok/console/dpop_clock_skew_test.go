@@ -131,11 +131,15 @@ func TestApplyDPoPAuthorizationUsesClockSkewInIAT(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	publicJWK, err := publicDPoPJWK(&privateKey.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
 	access := "test-access-token"
 	session := dpopSession{
 		accessToken: access,
 		privateKey:  privateKey,
-		publicJWK:   publicDPoPJWK(&privateKey.PublicKey),
+		publicJWK:   publicJWK,
 		clockSkew:   -80 * time.Second,
 	}
 	request := httptest.NewRequest(http.MethodGet, "https://console.x.ai/v1/usage", nil)

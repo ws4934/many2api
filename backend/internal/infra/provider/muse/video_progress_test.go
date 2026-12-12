@@ -112,3 +112,90 @@ func TestMediaSuccessTextDoesNotReportFileProgress(t *testing.T) {
 		t.Fatalf("progress=%v err=%v", values, err)
 	}
 }
+
+func TestVideoOverloadRetryCheckpoint(t *testing.T) {
+	for _, failSave := range []bool{false, true} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+		defer cancel()
+		var saved []string
+		var sends int
+		fake := &fakeEngine{generate: func(job mediaJob) (mediaFile, error) {
+			err := runMediaTurns(ctx, job, func(turn mediaJob) error {
+				if turn.retrying {
+					if err := turn.BeforeRetry(); err != nil {
+						return err
+					}
+				}
+				sends++
+				turn.OnSent()
+				if err := turn.OnThread([]string{"/thread/first", "/thread/second"}[sends-1]); err != nil {
+					return err
+				}
+				if !turn.retrying {
+					return &mediaBusyError{retry: true}
+				}
+				return nil
+			})
+			return mediaFile{Data: []byte("result"), MIME: "video/mp4"}, err
+		}}
+		a, c, assets := newTestAdapter(t, fake)
+		writeErr := errors.New("checkpoint unavailable")
+		_, err := a.GenerateVideo(ctx, provider.VideoRequest{Credential: c, JobID: "job", Prompt: "test", SaveCheckpoint: func(v string) error {
+			if failSave && len(saved) == 2 {
+				return writeErr
+			}
+			saved = append(saved, v)
+			return nil
+		}})
+		if failSave {
+			if !errors.Is(err, writeErr) || sends != 1 || len(assets.videos) != 0 {
+				t.Fatalf("retry despite checkpoint failure: %v, %d", err, sends)
+			}
+			continue
+		}
+		want := []string{`{"submitting":true}`, `{"thread":"/thread/first"}`, `{"submitting":true}`, `{"thread":"/thread/second"}`}
+		if err != nil || !slices.Equal(saved, want) || len(assets.videos) != 1 || sends != 2 {
+			t.Fatalf("saved=%v sends=%d err=%v", saved, sends, err)
+		}
+	}
+}
+
+func TestSendLostConfirmationKeepsVideoSubmission(t *testing.T) {
+	for _, lostAt := range []string{"clickSend", "sent", "missing"} {
+		t.Run(lostAt, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			p := runtimePage(t, func(fn string, _ []json.RawMessage) any {
+				switch fn {
+				case "clearAttachments", "userCount":
+					return 0
+				case "sources":
+					return []string{}
+				case "setPrompt":
+					return true
+				case "clickSend", "sent":
+					if lostAt == "missing" {
+						return nil
+					}
+					if fn == lostAt {
+						cancel()
+						return nil
+					}
+					return true
+				default:
+					t.Errorf("unexpected helper %s", fn)
+					return nil
+				}
+			})
+			a, c, _ := newTestAdapter(t, &fakeEngine{generate: func(job mediaJob) (mediaFile, error) {
+				job.Prompt = "animate"
+				return p.generateTurn(ctx, job)
+			}})
+			var checkpoint string
+			_, err := a.GenerateVideo(ctx, provider.VideoRequest{Credential: c, Prompt: "animate", SaveCheckpoint: func(value string) error { checkpoint = value; return nil }})
+			if stage, _ := provider.VideoErrorStage(err); stage != provider.VideoStageSubmitted || checkpoint != `{"submitting":true}` {
+				t.Fatalf("stage=%s checkpoint=%q err=%v", stage, checkpoint, err)
+			}
+		})
+	}
+}

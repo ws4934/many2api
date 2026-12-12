@@ -2,11 +2,13 @@ package relational
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/repository"
 	"github.com/google/uuid"
 )
 
@@ -73,6 +75,53 @@ func TestStaleQuotaAccountsFollowSyncMarker(t *testing.T) {
 		}
 		if again, err := repo.Get(ctx, empty.ID); err != nil || again.QuotaSyncedAt == nil {
 			t.Fatalf("account save cleared the quota sync marker: %v, err = %v", again.QuotaSyncedAt, err)
+		}
+	})
+}
+
+func TestQuotaSnapshotsRejectStaleWrites(t *testing.T) {
+	dialectDatabases(t, func(t *testing.T, db *Database) {
+		ctx := t.Context()
+		repo := NewAccountRepository(db)
+		value, _, err := repo.UpsertByIdentity(ctx, account.Credential{
+			Provider: account.ProviderChatGPT, AuthType: account.AuthTypeOAuth, Name: "ordered", SourceKey: uuid.NewString(),
+			EncryptedAccessToken: testEncryptedToken, Enabled: true, AuthStatus: account.AuthStatusActive, MaxConcurrent: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := value.ID
+		now := time.Now().UTC().Truncate(time.Second)
+		old := now.Add(-time.Minute)
+		initial := []account.QuotaWindow{{Mode: "weekly", Remaining: 10}, {Mode: "image_gen", Remaining: 4}}
+		if err := repo.ReplaceQuotaWindows(ctx, id, "", old.Add(-time.Minute), initial); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.SaveQuotaWindows(ctx, id, "", now, []account.QuotaWindow{{Mode: "weekly", Remaining: 0}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.ReplaceQuotaWindows(ctx, id, "", old, initial); !errors.Is(err, repository.ErrConflict) {
+			t.Errorf("stale full snapshot: %v", err)
+		}
+		if err := repo.ReplaceQuotaWindowGroup(ctx, id, old, []string{"weekly"}, nil); !errors.Is(err, repository.ErrConflict) {
+			t.Errorf("stale group deletion: %v", err)
+		}
+		if err := repo.SaveQuotaWindows(ctx, id, "", old, []account.QuotaWindow{{Mode: "image_gen", Remaining: 2}}); err != nil {
+			t.Fatalf("independent mode: %v", err)
+		}
+		got, err := repo.GetQuotaWindows(ctx, []uint64{id})
+		if err != nil || len(got[id]) != 2 || got[id][0].Remaining != 2 || got[id][1].Remaining != 0 {
+			t.Fatalf("windows: %+v %v", got[id], err)
+		}
+		current, err := repo.Get(ctx, id)
+		if err != nil || current.QuotaSyncedAt == nil || !current.QuotaSyncedAt.Equal(now) {
+			t.Fatalf("marker regressed: %v %v", current.QuotaSyncedAt, err)
+		}
+		if err := repo.ReplaceQuotaWindows(ctx, id, "", now.Add(time.Minute), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.ReplaceQuotaWindows(ctx, id, "", now, initial); !errors.Is(err, repository.ErrConflict) {
+			t.Errorf("replaced newer empty snapshot: %v", err)
 		}
 	})
 }

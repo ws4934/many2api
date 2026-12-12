@@ -6,6 +6,30 @@ import (
 	"sync"
 )
 
+// ReleaseReadCloser closes the upstream body before returning its lease or
+// canceling its context. All Close callers observe the same result.
+type ReleaseReadCloser struct {
+	io.ReadCloser
+	once    sync.Once
+	release func()
+	err     error
+}
+
+func NewReleaseReadCloser(body io.ReadCloser, release func()) *ReleaseReadCloser {
+	return &ReleaseReadCloser{ReadCloser: body, release: release}
+}
+
+func (b *ReleaseReadCloser) Close() error {
+	b.once.Do(func() {
+		b.err = b.ReadCloser.Close()
+		if b.release != nil {
+			b.release()
+			b.release = nil
+		}
+	})
+	return b.err
+}
+
 // NewCompletionReadCloser reports whether a streamed body reached EOF before
 // it was closed. Callers can record success only after a complete transfer,
 // while still observing transport and close errors exactly once.
@@ -17,32 +41,46 @@ type completionReadCloser struct {
 	io.ReadCloser
 	onFinished func(error, bool)
 	once       sync.Once
+	mu         sync.Mutex
+	closeErr   error
+	closed     bool
 	readErr    error
 	complete   bool
 }
 
 func (c *completionReadCloser) Read(buffer []byte) (int, error) {
 	read, err := c.ReadCloser.Read(buffer)
-	if errors.Is(err, io.EOF) {
-		c.complete = true
-	} else if err != nil {
-		c.readErr = err
+	if err != nil {
+		c.mu.Lock()
+		if !c.closed && c.readErr == nil && !c.complete {
+			if errors.Is(err, io.EOF) {
+				c.complete = true
+			} else {
+				c.readErr = err
+			}
+		}
+		c.mu.Unlock()
 	}
 	return read, err
 }
 
 func (c *completionReadCloser) Close() error {
-	closeErr := c.ReadCloser.Close()
 	c.once.Do(func() {
-		feedbackErr := c.readErr
+		// Never hold the state lock across a blocking read or close. Closing
+		// the source can itself release a pending read with EOF.
+		c.mu.Lock()
+		c.closed = true
+		feedbackErr, complete := c.readErr, c.complete
+		c.mu.Unlock()
+		c.closeErr = c.ReadCloser.Close()
 		if feedbackErr == nil {
-			feedbackErr = closeErr
+			feedbackErr = c.closeErr
 		}
 		if c.onFinished != nil {
-			c.onFinished(feedbackErr, c.complete)
+			c.onFinished(feedbackErr, complete)
 		}
 	})
-	return closeErr
+	return c.closeErr
 }
 
 // StreamPipeReadCloser is the read side of a pipe fed by a goroutine copying

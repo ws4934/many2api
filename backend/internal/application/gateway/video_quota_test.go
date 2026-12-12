@@ -360,3 +360,73 @@ func TestConsoleVideoQuotaWriteFailureKeepsLocalDebit(t *testing.T) {
 	}
 	f.checkBilling(t, 0)
 }
+
+func TestVideoResumeNeverFailsOverOnCreateError(t *testing.T) {
+	f, a := newNativeVideoFixture(t, 100, 100)
+	f.service.UpdateVideoMaxAttempts(3)
+	ctx := t.Context()
+	job := createNativeVideo(t, f, 6, "720p")
+	now := time.Now().UTC()
+	claimed, ok, err := f.jobs.TryClaimMediaJob(ctx, job.ID, now, now.Add(-time.Second), "dead-worker-with-checkpoint")
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	claimed.Submitted, claimed.Checkpoint = true, `{"request_id":"accepted-on-A"}`
+	claimed.AccountID = f.ids[0]
+	if err := f.jobs.UpdateMediaJob(ctx, claimed); err != nil {
+		t.Fatal(err)
+	}
+	a.before = func(r provider.VideoRequest) error {
+		if r.Credential.ID == f.ids[0] {
+			return provider.WrapVideoStage(provider.VideoStageCreate, 0, errors.New("lost connection"))
+		}
+		return nil
+	}
+	f.service.processMediaJob(ctx, job.ID)
+	stored, err := f.jobs.GetMediaJob(ctx, job.ID, f.key.ID)
+	if err != nil || stored.Status != media.StatusUncertain || stored.AccountID != f.ids[0] || !slices.Equal(a.calls, []uint64{f.ids[0]}) {
+		t.Fatalf("resume status=%s account=%d calls=%v err=%v", stored.Status, stored.AccountID, a.calls, err)
+	}
+	f.checkBilling(t, 0)
+}
+
+func TestVideoWorkerShutdownDoesNotDoubleDebitOnResume(t *testing.T) {
+	f, a := newNativeVideoFixture(t, 100)
+	job := createNativeVideo(t, f, 6, "720p")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a.before = func(r provider.VideoRequest) error {
+		if err := r.SaveCheckpoint(`{"request_id":"one"}`); err != nil {
+			return err
+		}
+		cancel()
+		return provider.WrapVideoStage(provider.VideoStagePoll, 0, context.Canceled)
+	}
+	f.service.processMediaJob(ctx, job.ID)
+	stored, err := f.jobs.GetMediaJob(t.Context(), job.ID, f.key.ID)
+	if err != nil || !stored.Submitted || stored.Status != media.StatusInProgress {
+		t.Fatalf("defer status=%v err=%v", stored.Status, err)
+	}
+	expired := time.Now().UTC().Add(-time.Minute)
+	stored.LeaseUntil = &expired
+	if err := f.jobs.UpdateMediaJob(t.Context(), stored); err != nil {
+		t.Fatal(err)
+	}
+	a.before = func(r provider.VideoRequest) error {
+		if r.Checkpoint != `{"request_id":"one"}` {
+			t.Errorf("lost checkpoint")
+		}
+		return nil
+	}
+	f.service.processMediaJob(t.Context(), job.ID)
+	windows, err := f.accounts.GetQuotaWindows(t.Context(), f.ids)
+	if err != nil || len(windows[f.ids[0]]) == 0 {
+		t.Fatalf("missing quota windows: %v", err)
+	}
+	for _, window := range windows[f.ids[0]] {
+		if window.Remaining != 16 {
+			t.Fatalf("%s: expected one debit of 84, remaining=%d", window.Mode, window.Remaining)
+		}
+	}
+	f.checkBilling(t, 84)
+}

@@ -198,7 +198,9 @@
     return ta.value === text;
   },
   // clickSend clicks Send once React has enabled it.
-  clickSend() {
+  clickSend(expectedAttachments) {
+    // React can still replace or remove previews after the initial upload check.
+    if (expectedAttachments !== undefined && this.attachmentCount() !== expectedAttachments) return false;
     const label = /^(send( message)?|发送(消息)?|發送(訊息)?|傳送(訊息)?|送出)$/i;
     const testId = /^(hatch-composer-send-button|composer-send-button|send-button)$/i;
     const [b] = this.composerElements('button,[role=button]', (e) => this.visible(e)
@@ -242,7 +244,7 @@
   clearAttachments() { const b = this.removeButtons(); b.forEach((x) => x.click()); return b.length; },
   // attachmentCount is -1 while a file is still processing (its preview sits
   // in a role=status wrapper and Send stays disabled).
-  attachmentCount() { return this.composerElements('[role=status] :is(img,video)').length ? -1 : this.removeButtons().length; },
+  attachmentCount() { return this.composerElements('[role=status] :is(img,video,audio)').length ? -1 : this.removeButtons().length; },
   putChunk(key, b64) {
     const bin = atob(b64);
     const u = new Uint8Array(bin.length);
@@ -296,6 +298,48 @@
       else pending++;
     }
     return Object.assign(this.chat(), { ready, pending });
+  },
+  // Only a new viewer opened by the exact result may supply the original.
+  openViewer(src, key) {
+    const ref = this.lastUser();
+    const card = '[data-testid="hatch-chat-attachment-presentation-image"]';
+    const img = [...document.querySelectorAll(card + ' img')].findLast((i) =>
+      (i.currentSrc || i.src) === src && this.after(i, ref) && !i.closest('div[class*="chat-user-bubble"]'));
+    const button = img?.closest('button,[role=button]');
+    if (!button || !img.closest(card).contains(button) || button.matches(':disabled,[aria-disabled=true]') || button.closest('[inert]')) return false;
+    const selector = '[role=dialog],[aria-modal=true],dialog[open],[data-testid*="image-viewer"]';
+    window[key] = {
+      selector,
+      previous: new Set([...document.querySelectorAll(selector)].filter(e => this.visible(e))),
+      existing: new Set([...document.images].map(i => i.currentSrc || i.src)),
+    };
+    button.click();
+    return true;
+  },
+  viewerImage(key, w, h) {
+    const state = window[key];
+    const viewer = [...document.querySelectorAll(state.selector)].find(e => this.visible(e) && !state.previous.has(e));
+    if (!viewer) return null;
+    state.viewer = viewer;
+    let best = null;
+    for (const img of viewer.querySelectorAll('img')) {
+      const url = img.currentSrc || img.src;
+      const width = img.naturalWidth, height = img.naturalHeight;
+      if (!img.complete || !this.visible(img) || getComputedStyle(img).visibility !== 'visible'
+        || !url || state.existing.has(url) || width <= w || height <= h) continue;
+      // Exclude unrelated artwork, avatars and the filmstrip of other results.
+      if (Math.abs(width * h / (height * w) - 1) > 0.03 || img.closest('[data-testid^="hatch-chat-attachment-presentation-"]')) continue;
+      if (best && best.src !== url) return null; // ambiguous gallery, keep the known preview
+      best = { src: url, w: width, h: height };
+    }
+    return best;
+  },
+  closeViewer(key) {
+    const viewer = window[key]?.viewer;
+    delete window[key];
+    if (viewer?.isConnected) {
+      for (const type of ['keydown', 'keyup']) viewer.dispatchEvent(new KeyboardEvent(type, { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+    }
   },
   async grab(src, key) {
     const r = await fetch(src);

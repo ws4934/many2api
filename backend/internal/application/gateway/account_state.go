@@ -131,7 +131,7 @@ func (s *Service) queueAccountModelSync(accountID uint64) {
 
 // markPermanentlyUnrefreshableCredentialRejected removes an account from the pool after a real upstream request confirms its access token is invalid.
 func (s *Service) markPermanentlyUnrefreshableCredentialRejected(ctx context.Context, credential accountdomain.Credential) bool {
-	if !credential.RefreshPermanent {
+	if !credential.RefreshPermanent || !provider.IsPermanentCredentialRefreshErrorCode(credential.LastRefreshErrorCode) {
 		return false
 	}
 	s.markCredentialRejectedAfterPermanentRefresh(ctx, credential)
@@ -139,7 +139,7 @@ func (s *Service) markPermanentlyUnrefreshableCredentialRejected(ctx context.Con
 }
 
 func (s *Service) markCredentialRejectedAfterPermanentRefresh(ctx context.Context, credential accountdomain.Credential) {
-	_ = s.accounts.MarkReauthRequired(ctx, credential.ID, fmt.Sprintf("%s OAuth access token rejected after permanent refresh failure", credential.Provider))
+	_ = s.accounts.RejectOAuthCredential(ctx, credential, fmt.Sprintf("%s OAuth access token rejected after permanent refresh failure", credential.Provider))
 }
 
 // consoleNoCreditsReason is recorded on Console accounts the upstream reports

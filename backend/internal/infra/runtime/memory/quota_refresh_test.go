@@ -99,3 +99,26 @@ func TestQuotaRefreshCoordinatorCompactsStaleExpiryGenerations(t *testing.T) {
 		t.Fatalf("generation = %d, dirty = %v, err = %v", generation, dirty, err)
 	}
 }
+
+func TestDirtyListRotatesPastBlockedAccounts(t *testing.T) {
+	c := NewQuotaRefreshCoordinator()
+	ctx := t.Context()
+	for id := uint64(1); id <= 7; id++ {
+		if _, err := c.MarkQuotaRefreshDirty(ctx, id, "weekly", time.Hour); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := map[uint64]bool{}
+	for range 4 {
+		page, err := c.ListQuotaRefreshDirty(ctx, time.Now(), 2)
+		if err != nil || len(page) != 2 || page[0].AccountID == page[1].AccountID {
+			t.Fatal(page, err)
+		}
+		for _, item := range page {
+			seen[item.AccountID] = true
+		}
+	}
+	if len(seen) != 7 {
+		t.Fatalf("only %d of 7 dirty accounts reached", len(seen))
+	}
+}

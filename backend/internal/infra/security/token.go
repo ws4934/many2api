@@ -61,8 +61,8 @@ func (s *TokenService) ParseAccessToken(raw string) (AdminTokenIdentity, error) 
 			return nil, fmt.Errorf("不支持的 JWT 签名算法")
 		}
 		return s.secret, nil
-	}, jwt.WithIssuer(s.issuer))
-	if err != nil || !token.Valid || claims.AdminID == 0 || claims.SessionID == 0 {
+	}, jwt.WithIssuer(s.issuer), jwt.WithExpirationRequired())
+	if err != nil || !token.Valid || claims.AdminID == 0 || claims.SessionID == 0 || claims.Subject != fmt.Sprint(claims.AdminID) {
 		return AdminTokenIdentity{}, fmt.Errorf("管理员令牌无效")
 	}
 	return AdminTokenIdentity{AdminID: claims.AdminID, SessionID: claims.SessionID}, nil
@@ -70,6 +70,9 @@ func (s *TokenService) ParseAccessToken(raw string) (AdminTokenIdentity, error) 
 
 // NewOpaqueToken 创建不可预测的 refresh token 或客户端 Key 密钥段。
 func NewOpaqueToken(bytesLength int) (string, error) {
+	if bytesLength <= 0 {
+		return "", fmt.Errorf("令牌字节数必须大于零")
+	}
 	buf := make([]byte, bytesLength)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
@@ -79,6 +82,9 @@ func NewOpaqueToken(bytesLength int) (string, error) {
 
 // NewHexToken 创建只包含十六进制字符的随机标识，适合放在分隔格式中。
 func NewHexToken(bytesLength int) (string, error) {
+	if bytesLength <= 0 {
+		return "", fmt.Errorf("令牌字节数必须大于零")
+	}
 	buf := make([]byte, bytesLength)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err

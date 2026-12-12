@@ -231,8 +231,10 @@ func parseLooseCredentialDocument(data []byte) ([]importedCredentialEntry, bool,
 	return entries, true, nil
 }
 
+var looseJSONWhitespace = strings.NewReplacer(" ", "", "\t", "", "\r", "", "\n", "")
+
 func compactLooseJSONLine(value string) string {
-	return strings.NewReplacer(" ", "", "\t", "", "\r", "", "\n", "").Replace(value)
+	return looseJSONWhitespace.Replace(value)
 }
 
 func isLooseDocumentClosing(value string) bool {

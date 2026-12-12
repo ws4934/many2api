@@ -2,7 +2,7 @@ package egress
 
 import (
 	"context"
-	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -37,7 +37,7 @@ func WithAccount(ctx context.Context, provider string, accountID uint64) context
 	if ctx == nil || strings.TrimSpace(provider) == "" || accountID == 0 {
 		return ctx
 	}
-	return WithAccountIdentity(ctx, strings.TrimSpace(provider)+"_"+fmt.Sprintf("%d", accountID))
+	return WithAccountIdentity(ctx, strings.TrimSpace(provider)+"_"+strconv.FormatUint(accountID, 10))
 }
 
 // WithCredential passes the stable egress identity of a weakly linked account to Build transport;
@@ -63,17 +63,15 @@ func WithEgressNode(ctx context.Context, nodeID uint64) context.Context {
 	return context.WithValue(ctx, egressNodeContextKey{}, nodeID)
 }
 
-func egressNodeFromContext(ctx context.Context) uint64 {
+// EgressNodeFromContext exposes a non-sensitive binding identifier to the
+// Build transport without exposing the context key itself.
+func EgressNodeFromContext(ctx context.Context) uint64 {
 	if ctx == nil {
 		return 0
 	}
 	value, _ := ctx.Value(egressNodeContextKey{}).(uint64)
 	return value
 }
-
-// EgressNodeFromContext exposes a non-sensitive binding identifier to the
-// Build transport without exposing the context key itself.
-func EgressNodeFromContext(ctx context.Context) uint64 { return egressNodeFromContext(ctx) }
 
 // WithQualityProbe marks an administrator-initiated probe. It permits the
 // selected fixed node to be tested while disabled or cooling without making
@@ -83,13 +81,6 @@ func WithQualityProbe(ctx context.Context) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, qualityProbeContextKey{}, true)
-}
-
-// QualityProbeFromContext reports whether the request is an internal
-// administrator quality probe. Gateway retry policy uses this signal to keep
-// ambiguous egress failures from changing credential health.
-func QualityProbeFromContext(ctx context.Context) bool {
-	return qualityProbeFromContext(ctx)
 }
 
 func qualityProbeFromContext(ctx context.Context) bool {
@@ -153,17 +144,15 @@ func userAgentFromContext(ctx context.Context) string {
 	return value
 }
 
-func accountFromContext(ctx context.Context) string {
+// AccountFromContext exposes the non-sensitive sticky account identity to
+// provider transports while keeping the context key private.
+func AccountFromContext(ctx context.Context) string {
 	if ctx == nil {
 		return ""
 	}
 	value, _ := ctx.Value(accountContextKey{}).(string)
 	return strings.TrimSpace(value)
 }
-
-// AccountFromContext exposes the non-sensitive sticky account identity to
-// provider transports while keeping the context key private.
-func AccountFromContext(ctx context.Context) string { return accountFromContext(ctx) }
 
 // WithTrace creates or reuses a concurrency-safe egress selection trace for one gateway request.
 func WithTrace(ctx context.Context) (context.Context, *Trace) {

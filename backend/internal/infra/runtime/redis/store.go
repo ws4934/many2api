@@ -2,9 +2,7 @@ package redis
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/tls"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +12,7 @@ import (
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/infra/security"
 	"github.com/chenyme/grok2api/backend/internal/pkg/perfmetrics"
 	"github.com/chenyme/grok2api/backend/internal/repository"
 	redisclient "github.com/redis/go-redis/v9"
@@ -54,6 +53,8 @@ var releaseLeaseScript = redisclient.NewScript(`return redis.call('ZREM', KEYS[1
 // renewLeaseScript extends a lease that is still held; XX never re-adds a
 // lease that was released or has expired.
 var renewLeaseScript = redisclient.NewScript(`
+local expires = redis.call('ZSCORE', KEYS[1], ARGV[2])
+if not expires or tonumber(expires) <= tonumber(ARGV[4]) then return 0 end
 redis.call('ZADD', KEYS[1], 'XX', ARGV[1], ARGV[2])
 redis.call('PEXPIRE', KEYS[1], ARGV[3])
 return 1
@@ -235,7 +236,20 @@ for _, member in ipairs(expired) do
   redis.call('HDEL', KEYS[1], member)
 end
 redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
-local members = redis.call('ZRANGEBYSCORE', KEYS[2], '(' .. ARGV[1], '+inf', 'LIMIT', 0, limit)
+-- Keep expiry scores untouched. Continue past a page of dirty accounts
+-- even when they are all blocked in backoff and none can be cleared.
+local count = redis.call('ZCARD', KEYS[2])
+if count == 0 then redis.call('DEL', KEYS[4]); return {} end
+local cursor = redis.call('GET', KEYS[4])
+local rank = cursor and redis.call('ZRANK', KEYS[2], cursor)
+local start = rank and (rank + 1) % count or 0
+local size = math.min(limit, count)
+local members = redis.call('ZRANGE', KEYS[2], start, start + size - 1)
+if #members < size then
+  local head = redis.call('ZRANGE', KEYS[2], 0, size - #members - 1)
+  for _, member in ipairs(head) do table.insert(members, member) end
+end
+redis.call('SET', KEYS[4], members[#members], 'PX', 60000)
 local result = {}
 for _, member in ipairs(members) do
   local retentionExpires = redis.call('ZSCORE', KEYS[3], member)
@@ -469,7 +483,7 @@ func (s *Store) acquireConcurrency(ctx context.Context, key string, limit int) (
 	if limit <= 0 {
 		return func() {}, true, nil
 	}
-	token, err := randomToken()
+	token, err := security.NewHexToken(16)
 	if err != nil {
 		return nil, false, err
 	}
@@ -510,8 +524,12 @@ func (s *Store) renewConcurrencyLease(redisKey, token string, stop <-chan struct
 			return
 		case <-ticker.C:
 			ctx, cancel := context.WithTimeout(context.Background(), concurrencyReleaseRetryTimeout)
-			_ = renewLeaseScript.Run(ctx, s.client, []string{redisKey}, time.Now().UTC().Add(s.concurrencyLease).UnixMilli(), token, (s.concurrencyLease + concurrencyLeaseGrace).Milliseconds()).Err()
+			now := time.Now()
+			renewed, err := renewLeaseScript.Run(ctx, s.client, []string{redisKey}, now.Add(s.concurrencyLease).UnixMilli(), token, (s.concurrencyLease + concurrencyLeaseGrace).Milliseconds(), now.UnixMilli()).Int()
 			cancel()
+			if err == nil && renewed == 0 {
+				return
+			}
 		}
 	}
 }
@@ -793,7 +811,7 @@ func (s *Store) ListQuotaRefreshDirty(ctx context.Context, now time.Time, limit 
 		limit = 100
 	}
 	values, err := listQuotaRefreshDirtyScript.Run(ctx, s.client,
-		[]string{s.key("quota-refresh", "generations"), s.key("quota-refresh", "dirty"), s.key("quota-refresh", "expiry")},
+		[]string{s.key("quota-refresh", "generations"), s.key("quota-refresh", "dirty"), s.key("quota-refresh", "expiry"), s.key("quota-refresh", "cursor")},
 		now.UnixMilli(), limit,
 	).StringSlice()
 	if err != nil {
@@ -842,10 +860,14 @@ func (s *Store) CancelQuotaRecovery(ctx context.Context, accountID uint64, mode 
 }
 
 func (s *Store) ClaimDueQuotaRecoveries(ctx context.Context, now time.Time, limit int, lease time.Duration) ([]account.QuotaRecoveryEvent, error) {
+	if lease < time.Millisecond {
+		return nil, fmt.Errorf("额度恢复租期不能小于 1 毫秒")
+	}
+	limit = min(limit, maxQuotaRecoveryEvents)
 	if limit <= 0 {
 		limit = 100
 	}
-	claimToken, err := randomToken()
+	claimToken, err := security.NewHexToken(16)
 	if err != nil {
 		return nil, err
 	}
@@ -956,7 +978,10 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 }
 
 func (s *Store) acquireLock(ctx context.Context, key string, ttl time.Duration) (func(), bool, error) {
-	token, err := randomToken()
+	if ttl <= 0 {
+		return nil, false, errors.New("锁租期必须大于零")
+	}
+	token, err := security.NewHexToken(16)
 	if err != nil {
 		return nil, false, err
 	}
@@ -973,14 +998,6 @@ func (s *Store) acquireLock(ctx context.Context, key string, ttl time.Duration) 
 			_ = releaseLockScript.Run(releaseCtx, s.client, []string{redisKey}, token).Err()
 		})
 	}, true, nil
-}
-
-func randomToken() (string, error) {
-	value := make([]byte, 16)
-	if _, err := rand.Read(value); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(value), nil
 }
 
 // DeviceSessionStore 适配 DeviceSessionRepository，避免与 StickySessionRepository 的 Get 签名冲突。

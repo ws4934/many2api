@@ -141,19 +141,40 @@ func (r *AccountRepository) GetCredentialMaterial(ctx context.Context, accountID
 	return toCredentialMaterialDomain(row, provider), nil
 }
 
-// Do not overwrite a newer import or renew a rejected account. A stale response
-// no longer owns the credential, even if the upstream rotated its cookie.
+func activeCredentialVersion(db *gorm.DB, id uint64, source account.Provider, expectedRefresh string) *gorm.DB {
+	active := db.Model(&accountModel{}).Select("id").Where("provider = ? AND auth_status = ?", source, account.AuthStatusActive)
+	return db.Model(&accountCredentialModel{}).
+		Where("account_id = ? AND account_id IN (?) AND encrypted_refresh = ?", id, active, expectedRefresh)
+}
+
+// UpdateMuseCookieJar retains the refresh-only compare-and-swap contract
+// for callers without a primary version; a stale write is a no-op.
 func (r *AccountRepository) UpdateMuseCookieJar(ctx context.Context, id uint64, expectedRefresh, encryptedJar string) error {
-	db := r.db.db.WithContext(ctx)
-	accounts := db.Model(&accountModel{}).Select("id").Where("provider = ? AND auth_status = ?", account.ProviderMuse, account.AuthStatusActive)
-	result := db.Model(&accountCredentialModel{}).Where("account_id = ? AND account_id IN (?) AND encrypted_refresh = ?", id, accounts, expectedRefresh).Updates(map[string]any{"encrypted_primary": encryptedJar, "encrypted_refresh": encryptedJar})
-	if result.Error != nil {
-		return result.Error
+	write := activeCredentialVersion(r.db.db.WithContext(ctx), id, account.ProviderMuse, expectedRefresh)
+	_, err := r.storeMuseJar(ctx, write, id, encryptedJar)
+	return err
+}
+
+// CommitMuseCookieRotation checks both token columns. A page that lost its
+// version must not advance its local baseline or claim a successful rotation.
+func (r *AccountRepository) CommitMuseCookieRotation(ctx context.Context, expected account.Credential, encryptedJar string) error {
+	write := activeCredentialVersion(r.db.db.WithContext(ctx), expected.ID, account.ProviderMuse, expected.EncryptedRefreshToken).
+		Where("encrypted_primary = ?", expected.EncryptedAccessToken)
+	stored, err := r.storeMuseJar(ctx, write, expected.ID, encryptedJar)
+	if err == nil && !stored {
+		return repository.ErrConflict
 	}
-	if result.RowsAffected > 0 {
-		r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: repository.InvalidationAccountCredentialChanged, Provider: account.ProviderMuse, AccountID: id})
+	return err
+}
+
+func (r *AccountRepository) storeMuseJar(ctx context.Context, write *gorm.DB, id uint64, encryptedJar string) (bool, error) {
+	result := write.Where("NOT (refresh_permanent = ? AND last_refresh_error_status = ? AND last_refresh_error = ?)", true, 401, "refresh_token_invalidated").
+		Updates(map[string]any{"encrypted_primary": encryptedJar, "encrypted_refresh": encryptedJar})
+	if result.Error != nil || result.RowsAffected == 0 {
+		return false, result.Error
 	}
-	return nil
+	r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: repository.InvalidationAccountCredentialChanged, Provider: account.ProviderMuse, AccountID: id})
+	return true, nil
 }
 
 func (r *AccountRepository) UpdateTokens(ctx context.Context, id uint64, accessToken, refreshToken, state string, expiresAt time.Time, buildBotFlagSource int) (account.Credential, error) {
@@ -187,7 +208,11 @@ func (r *AccountRepository) writeTokens(ctx context.Context, id uint64, expected
 		}
 		write := tx.Model(&accountCredentialModel{}).Where("account_id = ?", id)
 		if expected != nil {
-			write = write.Where("encrypted_refresh = ?", expected.EncryptedRefreshToken)
+			write = write.Where("encrypted_primary = ? AND encrypted_refresh = ?", expected.EncryptedAccessToken, expected.EncryptedRefreshToken)
+			if expected.Provider == account.ProviderMuse && !expected.RefreshPermanent {
+				// Don't clear the diagnosis of a concurrent session rejection.
+				write = write.Where("NOT (refresh_permanent = ? AND last_refresh_error_status = ? AND last_refresh_error = ?)", true, 401, "refresh_token_invalidated")
+			}
 		}
 		result := write.Updates(updates)
 		if result.Error != nil {
@@ -262,7 +287,10 @@ func (r *AccountRepository) ListCriticalCredentialRefreshIDs(ctx context.Context
 		Joins("JOIN provider_accounts AS account ON account.id = credential.account_id").
 		Where("account.provider IN ? AND account.enabled = ? AND account.auth_status = ?", providers, true, account.AuthStatusActive).
 		Where("credential.auth_type = ? AND credential.encrypted_refresh <> ''", account.AuthTypeOAuth).
-		Where("credential.encrypted_primary = '' OR credential.expires_at <= ? OR (credential.refresh_failures > 0 AND credential.refresh_due_at IS NOT NULL AND credential.refresh_due_at <= ?)", expiresBefore.UTC(), now.UTC()).
+		Where("credential.encrypted_primary = '' OR credential.expires_at <= ? "+
+			"OR (credential.refresh_failures > 0 AND credential.refresh_due_at IS NOT NULL AND credential.refresh_due_at <= ?) "+
+			"OR (account.provider = ? AND credential.refresh_permanent = ? AND credential.last_refresh_error_status = ? AND credential.last_refresh_error = ?)",
+			expiresBefore.UTC(), now.UTC(), account.ProviderMuse, true, 401, "refresh_token_invalidated").
 		Order(gorm.Expr("CASE WHEN credential.encrypted_primary = '' THEN 0 WHEN credential.expires_at <= ? THEN 1 ELSE 2 END, credential.expires_at ASC, credential.account_id ASC", now.UTC())).
 		Limit(limit).
 		Scan(&ids).Error
@@ -304,15 +332,62 @@ func (r *AccountRepository) NextCredentialRefreshDueAt(ctx context.Context, prov
 }
 
 func (r *AccountRepository) UpdateCredentialRefreshFailure(ctx context.Context, id uint64, failure repository.CredentialRefreshFailure) error {
-	err := r.db.db.WithContext(ctx).Model(&accountCredentialModel{}).Where("account_id = ?", id).Updates(map[string]any{
+	err := r.db.db.WithContext(ctx).Model(&accountCredentialModel{}).Where("account_id = ?", id).Updates(refreshFailureUpdates(failure)).Error
+	if err == nil && failure.Permanent {
+		r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: repository.InvalidationAccountCredentialChanged, AccountID: id})
+	}
+	return err
+}
+
+// CommitCredentialFailure conditionally records a failure and/or retires
+// the exact pair that failed. A later access rejection can reuse the existing
+// permanent renewal diagnosis without incrementing the count a second time.
+func (r *AccountRepository) CommitCredentialFailure(ctx context.Context, expected account.Credential, reason string, failure *repository.CredentialRefreshFailure) error {
+	if expected.ID == 0 || (failure == nil && reason == "") {
+		return repository.ErrConflict
+	}
+	err := r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		write := activeCredentialVersion(tx, expected.ID, expected.Provider, expected.EncryptedRefreshToken).
+			Where("encrypted_primary = ?", expected.EncryptedAccessToken)
+		if failure == nil {
+			write = write.Where("refresh_permanent = ?", expected.RefreshPermanent)
+		} else if !expected.RefreshPermanent {
+			write = write.Where("refresh_permanent = ?", false)
+		}
+		updates := map[string]any{"updated_at": time.Now().UTC()}
+		if failure != nil {
+			updates = refreshFailureUpdates(*failure)
+		}
+		result := write.Updates(updates)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return repository.ErrConflict
+		}
+		if reason == "" {
+			return nil
+		}
+		var row accountModel
+		return markReauthRequiredTx(tx, expected.ID, reason, &row)
+	})
+	if err != nil {
+		return mapError(err)
+	}
+	if reason != "" {
+		r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: repository.InvalidationAccountStateChanged, Provider: expected.Provider, AccountID: expected.ID})
+	} else if failure.Permanent {
+		r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: repository.InvalidationAccountCredentialChanged, Provider: expected.Provider, AccountID: expected.ID})
+	}
+	return nil
+}
+
+func refreshFailureUpdates(failure repository.CredentialRefreshFailure) map[string]any {
+	return map[string]any{
 		"refresh_due_at": failure.RetryAt.UTC(), "refresh_failures": max(0, failure.Count),
 		"refresh_unclassified_auth_failures": max(0, failure.UnclassifiedAuthFailureCount),
 		"last_refresh_error_status":          max(0, failure.Status), "last_refresh_error": truncate(failure.Code, 100),
 		"last_refresh_error_message": truncate(failure.Message, 512), "last_refresh_error_response": truncate(failure.Response, 4096),
 		"refresh_permanent": failure.Permanent, "updated_at": time.Now().UTC(),
-	}).Error
-	if err == nil && failure.Permanent {
-		r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: repository.InvalidationAccountCredentialChanged, AccountID: id})
 	}
-	return err
 }

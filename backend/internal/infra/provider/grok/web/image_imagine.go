@@ -347,7 +347,7 @@ func (a *Adapter) generateWSImageAttempt(ctx context.Context, request provider.I
 		leaseOwned = false
 		connectionOwned = false
 		go a.streamImagineImages(streamCtx, writer, connection, lease, request.Credential, count, request.PartialImages, modelConfig, reqID)
-		return &provider.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: streamHeaders(), Body: &cancelBody{ReadCloser: reader, cancel: cancel}, QuotaUnits: count, UpstreamURL: wsURL}, nil
+		return &provider.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: streamHeaders(), Body: provider.NewReleaseReadCloser(reader, cancel), QuotaUnits: count, UpstreamURL: wsURL}, nil
 	}
 
 	collector := newImagineCollector(reqID)

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	ftrace "github.com/bogdanfinn/fhttp/httptrace"
 	egressdomain "github.com/chenyme/grok2api/backend/internal/domain/egress"
 )
 
@@ -213,5 +214,31 @@ func TestStickyLeaseKeepsNonReplayableResinResponseReadable(t *testing.T) {
 	data, err := io.ReadAll(response.Body)
 	if err != nil || string(data) != "connect failed" {
 		t.Fatalf("body=%q err=%v", data, err)
+	}
+}
+
+func TestProxyPoolCannotReplayAfterHeadersOrBrowserWrite(t *testing.T) {
+	for _, browser := range []bool{false, true} {
+		c := &scriptedRequestClient{do: func(_ int, r *http.Request) (*http.Response, error) {
+			if browser {
+				fr, err := ToFHTTPRequest(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				trace := ftrace.ContextClientTrace(fr.Context())
+				if trace == nil || trace.WroteRequest == nil {
+					t.Fatal("missing browser write signal")
+				}
+				trace.WroteRequest(ftrace.WroteRequestInfo{Err: io.ErrUnexpectedEOF})
+			} else {
+				httptrace.ContextClientTrace(r.Context()).WroteHeaders()
+			}
+			return nil, errors.New("proxyconnect tcp: connection refused")
+		}}
+		l := &Lease{client: c, proxyPool: true}
+		r, _ := http.NewRequest(http.MethodPost, "https://example.com/generate", strings.NewReader("one"))
+		if _, err := l.Do(r); err == nil || c.calls != 1 {
+			t.Fatalf("browser=%v calls=%d err=%v", browser, c.calls, err)
+		}
 	}
 }

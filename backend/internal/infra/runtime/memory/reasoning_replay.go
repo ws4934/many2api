@@ -66,14 +66,15 @@ func (s *ReasoningReplayStore) Get(_ context.Context, model, sessionKey string, 
 	}
 	key := reasoningReplayMapKey(model, sessionKey)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	elem, ok := s.values[key]
 	if !ok {
+		s.mu.Unlock()
 		return nil, false, nil
 	}
 	entry := elem.Value.(*reasoningReplayEntry)
 	if !now.Before(entry.expiresAt) {
 		s.removeLocked(elem)
+		s.mu.Unlock()
 		return nil, false, nil
 	}
 	if s.ttlSlide {
@@ -87,19 +88,28 @@ func (s *ReasoningReplayStore) Get(_ context.Context, model, sessionKey string, 
 		entry.storedAt = now
 		s.order.MoveToBack(elem)
 	}
-	return cloneReplayItems(entry.items), true, nil
+	// Entries are replaced, never mutated. Copying a large payload must
+	// not block unrelated sessions behind the LRU mutex.
+	items := entry.items
+	s.mu.Unlock()
+	return cloneReplayItems(items), true, nil
 }
 
-func (s *ReasoningReplayStore) Set(_ context.Context, model, sessionKey string, items [][]byte, expiresAt time.Time) error {
-	if model == "" || sessionKey == "" || len(items) == 0 || expiresAt.IsZero() {
+func (s *ReasoningReplayStore) Set(ctx context.Context, model, sessionKey string, items [][]byte, expiresAt time.Time) error {
+	now := time.Now()
+	if model == "" || sessionKey == "" || len(items) == 0 || !expiresAt.After(now) {
 		return nil
 	}
 	key := reasoningReplayMapKey(model, sessionKey)
-	now := time.Now()
-	entry := &reasoningReplayEntry{key: key, items: cloneReplayItems(items), size: len(key), expiresAt: expiresAt, storedAt: now}
-	for _, item := range entry.items {
-		entry.size += len(item)
+	size := len(key)
+	for _, item := range items {
+		if len(item) > s.maxBytes-size {
+			// Drop stale state for this session without flushing every other one.
+			return s.Delete(ctx, model, sessionKey)
+		}
+		size += len(item)
 	}
+	entry := &reasoningReplayEntry{key: key, items: cloneReplayItems(items), size: size, expiresAt: expiresAt, storedAt: now}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if elem, exists := s.values[key]; exists {

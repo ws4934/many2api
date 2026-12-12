@@ -80,11 +80,14 @@ func TestReasoningReplayStoreStaysUnderByteBudget(t *testing.T) {
 }
 
 func TestReasoningReplayStoreEvictsExpiredEntries(t *testing.T) {
-	store := NewReasoningReplayStore(8)
+	store := NewReasoningReplayStore(1)
 	ctx := context.Background()
 	now := time.Now()
-	_ = store.Set(ctx, "m", "expired", [][]byte{[]byte("1")}, now.Add(-time.Second))
 	_ = store.Set(ctx, "m", "live", [][]byte{make([]byte, 1000)}, now.Add(time.Hour))
+	_ = store.Set(ctx, "m", "expired", [][]byte{[]byte("1")}, now.Add(-time.Second))
+	if _, ok, _ := store.Get(ctx, "m", "live", now, time.Hour); !ok {
+		t.Fatal("an already expired write evicted the live session")
+	}
 	_ = store.Set(ctx, "m", "live", [][]byte{[]byte("replaced")}, now.Add(time.Hour))
 	if _, ok := store.values[reasoningReplayMapKey("m", "expired")]; ok {
 		t.Fatal("expired entry should be evicted by the next insert")
@@ -117,5 +120,26 @@ func TestReasoningReplayStoreGetRefreshesEvictionOrder(t *testing.T) {
 		if _, ok, _ := store.Get(ctx, "m", key, time.Now(), time.Hour); !ok {
 			t.Fatalf("%s should remain", key)
 		}
+	}
+}
+
+func TestOversizedReplayDoesNotEvictOtherSessions(t *testing.T) {
+	s := NewReasoningReplayStore(3)
+	s.maxBytes = 64
+	ctx := t.Context()
+	now := time.Now()
+	for _, key := range []string{"a", "b"} {
+		if err := s.Set(ctx, "m", key, [][]byte{[]byte("valid")}, now.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Set(ctx, "m", "a", [][]byte{make([]byte, 70)}, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.Get(ctx, "m", "a", now, time.Hour); ok || s.bytes > s.maxBytes {
+		t.Fatal("oversized or stale entry kept")
+	}
+	if _, ok, _ := s.Get(ctx, "m", "b", now, time.Hour); !ok {
+		t.Fatal("unrelated session was evicted")
 	}
 }

@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1389,9 +1388,9 @@ func TestAdapterAppliesIdleTimeoutToConsoleTextResponses(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer response.Body.Close()
-			released, ok := response.Body.(*releaseBody)
+			released, ok := response.Body.(*provider.ReleaseReadCloser)
 			if !ok {
-				t.Fatalf("response body = %T, want *releaseBody", response.Body)
+				t.Fatalf("response body = %T, want *provider.ReleaseReadCloser", response.Body)
 			}
 			_, wrapped := released.ReadCloser.(*providerstreamidle.ReadCloser)
 			if !wrapped {
@@ -2497,11 +2496,10 @@ func verifyTestDPoPProof(t *testing.T, request *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		publicKey := &ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(xBytes), Y: new(big.Int).SetBytes(yBytes)}
-		if !publicKey.Curve.IsOnCurve(publicKey.X, publicKey.Y) {
-			return nil, errors.New("DPoP JWK point is not on P-256")
+		if len(xBytes) != 32 || len(yBytes) != 32 {
+			return nil, errors.New("invalid P-256 coordinate length")
 		}
-		return publicKey, nil
+		return ecdsa.ParseUncompressedPublicKey(elliptic.P256(), bytes.Join([][]byte{{4}, xBytes, yBytes}, nil))
 	}, jwt.WithValidMethods([]string{"ES256"}))
 	if err != nil || !parsed.Valid {
 		t.Fatalf("invalid DPoP proof: valid=%v err=%v", parsed != nil && parsed.Valid, err)

@@ -5,10 +5,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	application "github.com/chenyme/grok2api/backend/internal/application/egress"
@@ -19,7 +17,7 @@ import (
 )
 
 func isolationAccountIdentity(ctx context.Context, scope domain.Scope, affinity string) string {
-	identity := accountFromContext(ctx)
+	identity := AccountFromContext(ctx)
 	if identity != "" {
 		return identity
 	}
@@ -31,7 +29,7 @@ func isolationAccountIdentity(ctx context.Context, scope domain.Scope, affinity 
 }
 
 func (m *Manager) Acquire(ctx context.Context, scope domain.Scope, affinity string) (*Lease, error) {
-	lease, _, err := m.acquire(ctx, scope, affinity, true, "", egressNodeFromContext(ctx))
+	lease, _, err := m.acquire(ctx, scope, affinity, true, "", EgressNodeFromContext(ctx))
 	return lease, err
 }
 
@@ -83,7 +81,7 @@ func (m *Manager) AcquireCredential(ctx context.Context, scope domain.Scope, cre
 }
 
 func (m *Manager) AcquireIfConfigured(ctx context.Context, scope domain.Scope, affinity string) (*Lease, bool, error) {
-	return m.acquire(ctx, scope, affinity, false, "", egressNodeFromContext(ctx))
+	return m.acquire(ctx, scope, affinity, false, "", EgressNodeFromContext(ctx))
 }
 
 func (m *Manager) acquire(ctx context.Context, scope domain.Scope, affinity string, allowDirect bool, encryptedCredentialCookies string, boundNodeID uint64) (*Lease, bool, error) {
@@ -126,8 +124,7 @@ func (m *Manager) acquireScopes(ctx context.Context, scope domain.Scope, affinit
 			if strings.TrimSpace(selected.EncryptedProxyURL) == "" {
 				return m.acquireUnavailableFallback(ctx, scope, affinity, allowDirect, encryptedCredentialCookies, managedClearance, fmt.Errorf("绑定出口节点 %d 未配置代理地址", boundNodeID))
 			}
-			proxyPool := m.isProxyPoolNode(selected)
-			if !qualityProbe && !proxyPool && selected.CooldownUntil != nil && now.Before(*selected.CooldownUntil) {
+			if !qualityProbe && selected.CooldownUntil != nil && now.Before(*selected.CooldownUntil) && !m.isProxyPoolNode(selected) {
 				if !waitedForProbe && selected.LastError == domain.LastErrorTransport {
 					completed, waitErr := m.waitForFailureProbe(ctx, boundNodeID)
 					if waitErr != nil {
@@ -145,7 +142,7 @@ func (m *Manager) acquireScopes(ctx context.Context, scope domain.Scope, affinit
 	}
 	fallbackConfig, fallbackSupported, fallbackConfigErr := m.loadOperationsConfig(ctx, now)
 	fallback := domain.FallbackConfig{Mode: domain.FallbackModeNone}
-	reservedFallbackNodes := make(map[uint64]struct{}, len(allEgressScopes()))
+	reservedFallbackNodes := make(map[uint64]struct{})
 	if fallbackConfigErr == nil && fallbackSupported {
 		fallback = fallbackConfig.FallbackFor(scope)
 		for _, fallbackScope := range allEgressScopes() {
@@ -160,27 +157,28 @@ func (m *Manager) acquireScopes(ctx context.Context, scope domain.Scope, affinit
 		if err != nil {
 			return nil, false, err
 		}
-		candidateAvailable := make([]domain.Node, 0, len(nodes))
-		for _, node := range nodes {
-			if !node.Enabled {
-				continue
-			}
-			// A fixed fallback is a reserved last resort, not another member of
-			// the primary pool. It is validated again immediately before use.
-			if _, reserved := reservedFallbackNodes[node.ID]; reserved {
-				continue
-			}
-			configured = true
-			proxyPool := m.isProxyPoolNode(node)
-			if node.CooldownUntil == nil || !now.Before(*node.CooldownUntil) || proxyPool {
-				if proxyPool {
-					node.Health, node.FailureCount, node.CooldownUntil, node.LastError = 1, 0, nil, ""
+		// Unfiltered requests use the immutable, ID-ordered snapshot directly.
+		// Allocate a private slice only if we must skip a node.
+		var filtered []domain.Node
+		for i := range nodes {
+			node := &nodes[i]
+			_, reserved := reservedFallbackNodes[node.ID]
+			primary := node.Enabled && !reserved
+			configured = configured || primary
+			if !primary || (node.CooldownUntil != nil && now.Before(*node.CooldownUntil)) {
+				if filtered == nil {
+					filtered = make([]domain.Node, i, len(nodes)-1)
+					copy(filtered, nodes[:i])
 				}
-				candidateAvailable = append(candidateAvailable, node)
+			} else if filtered != nil {
+				filtered = append(filtered, *node)
 			}
 		}
-		if len(candidateAvailable) > 0 {
-			available = candidateAvailable
+		available = nodes
+		if filtered != nil {
+			available = filtered
+		}
+		if len(available) > 0 {
 			break
 		}
 	}
@@ -205,7 +203,6 @@ func (m *Manager) acquireScopes(ctx context.Context, scope domain.Scope, affinit
 		}
 		available = []domain.Node{{ID: 0, Name: "direct", Scope: scope, Enabled: true, Health: 1}}
 	}
-	sort.SliceStable(available, func(i, j int) bool { return available[i].ID < available[j].ID })
 	selected := m.selectNode(available, affinity)
 	return m.leaseForNode(ctx, scope, affinity, encryptedCredentialCookies, managedClearance, selected)
 }
@@ -240,7 +237,7 @@ func (m *Manager) leaseForNodeWithOptions(ctx context.Context, scope domain.Scop
 	proxyPool := selected.ProxyPool || sticky
 	freshTunnel := selected.ProxyPool && !sticky
 	if sticky {
-		accountKey := accountFromContext(ctx)
+		accountKey := AccountFromContext(ctx)
 		if accountKey == "" && strings.TrimSpace(affinity) != "" {
 			accountKey = string(scope) + "_" + strings.TrimSpace(affinity)
 		}
@@ -295,25 +292,23 @@ func (m *Manager) leaseForNodeWithOptions(ctx context.Context, scope domain.Scop
 	}
 	// Most extension channels build their own transports from ProxyURL, so an
 	// extension lease builds its browser client only when Do is first called.
+	nodeID := selected.ID
 	var client cachedClient
 	var newClient func() (cachedClient, error)
 	if domain.IsExtensionScope(scope) {
 		newClient = func() (cachedClient, error) {
-			return m.clientForWithOptions(selected.ID, scope, proxyURL, userAgent, accountIdentity, options)
+			return m.clientForWithOptions(nodeID, scope, proxyURL, userAgent, accountIdentity, options)
 		}
 	} else {
-		client, err = m.clientForWithOptions(selected.ID, scope, proxyURL, userAgent, accountIdentity, options)
+		client, err = m.clientForWithOptions(nodeID, scope, proxyURL, userAgent, accountIdentity, options)
 		if err != nil {
 			return nil, false, err
 		}
 	}
 	m.incrementInflight(selected.ID)
 	recordSelection(ctx, Selection{NodeID: selected.ID, NodeName: selected.Name, Scope: scope, Proxied: proxyURL != ""})
-	var once sync.Once
 	return &Lease{NodeID: selected.ID, NodeName: selected.Name, Scope: scope, ProxyURL: proxyURL, UserAgent: userAgent, CFCookies: cookies, client: client.client, browser: client.browser, newClient: newClient, sticky: sticky, proxyPool: proxyPool, freshTunnel: freshTunnel, clearanceKey: clearanceKey, clearanceManager: m, release: func() {
-		once.Do(func() {
-			m.decrementInflight(selected.ID)
-		})
+		m.decrementInflight(nodeID)
 	}}, true, nil
 }
 

@@ -79,3 +79,57 @@ func TestMuseRotationPreservesHealthAndNewerCredentials(t *testing.T) {
 		}
 	})
 }
+
+func TestMuseRejectionAndRotationUseSameVersion(t *testing.T) {
+	accountStateDatabases(t, func(t *testing.T, db *Database) {
+		r := NewAccountRepository(db)
+		ctx := t.Context()
+		original, _, err := r.UpsertByIdentity(ctx, account.Credential{Provider: account.ProviderMuse, SourceKey: uuid.NewString(), EncryptedAccessToken: "original", EncryptedRefreshToken: "original", Enabled: true, AuthStatus: account.AuthStatusActive})
+		if err != nil {
+			t.Fatal(err)
+		}
+		failure := repository.CredentialRefreshFailure{Status: 401, Code: "refresh_token_invalidated", Message: "session invalid", Permanent: true, Count: 1, RetryAt: time.Now()}
+		if err := r.UpdateMuseCookieJar(ctx, original.ID, "original", "current"); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.CommitCredentialFailure(ctx, original, failure.Message, &failure); !errors.Is(err, repository.ErrConflict) {
+			t.Fatal("old rejection accepted", err)
+		}
+		current, err := r.Get(ctx, original.ID)
+		if err != nil || current.RefreshPermanent || current.AuthStatus != account.AuthStatusActive {
+			t.Fatal("stale rejection changed state", err)
+		}
+		if err := r.CommitCredentialFailure(ctx, current, failure.Message, &failure); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.UpdateMuseCookieJar(ctx, current.ID, "current", "late"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.CommitCredentialRenewal(ctx, current, "late", "late", "", time.Now().Add(time.Hour), 0); !errors.Is(err, repository.ErrConflict) {
+			t.Fatal("stale renewal accepted", err)
+		}
+		got, err := r.Get(ctx, current.ID)
+		if err != nil || got.EncryptedRefreshToken != "current" || !got.RefreshPermanent || got.LastRefreshErrorStatus != 401 || got.AuthStatus != account.AuthStatusReauthRequired {
+			t.Fatal("late rotation erased rejection", err)
+		}
+	})
+}
+
+func TestMuseBrowserRotationChecksPrimaryVersion(t *testing.T) {
+	ctx := t.Context()
+	r := NewAccountRepository(openTestDatabase(t))
+	old, _, err := r.UpsertByIdentity(ctx, account.Credential{Provider: account.ProviderMuse, SourceKey: uuid.NewString(), EncryptedAccessToken: "access", EncryptedRefreshToken: "refresh", Enabled: true, AuthStatus: account.AuthStatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer, err := r.UpdateTokens(ctx, old.ID, "new-access", "", "", time.Now().Add(time.Hour), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CommitMuseCookieRotation(ctx, old, "late"); !errors.Is(err, repository.ErrConflict) {
+		t.Fatal("old page replaced new login", err)
+	}
+	if err := r.CommitMuseCookieRotation(ctx, newer, "rotated"); err != nil {
+		t.Fatal("current page could not save a rotation", err)
+	}
+}

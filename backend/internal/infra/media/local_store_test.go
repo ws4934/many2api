@@ -81,3 +81,78 @@ func TestLocalStoreRetriesTemporaryCleanupWithoutDeletingCommittedImage(t *testi
 		t.Fatalf("temporary files were not cleaned: %#v", temporaryFiles)
 	}
 }
+
+func TestVideoUploadCommitAndAbortAreConfined(t *testing.T) {
+	ctx := t.Context()
+	store, err := NewLocalStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	external := filepath.Join(t.TempDir(), ".video-other")
+	if err := os.WriteFile(external, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AbortVideoUpload(ctx, external); err == nil {
+		t.Fatal("accepted foreign temporary file")
+	}
+	if err := store.CommitVideoUpload(ctx, external, "videos/vi/vid.mp4"); err == nil {
+		t.Fatal("committed foreign temporary file")
+	}
+	if _, err := os.Stat(external); err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for i := range 2 {
+		temp, key, err := store.BeginVideoUpload(ctx, "video_test", "video/mp4")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(temp, []byte{byte(i)}, 0600); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, temp, key)
+	}
+	if err := store.CommitVideoUpload(ctx, paths[0], paths[1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CommitVideoUpload(ctx, paths[2], paths[3]); err == nil {
+		t.Fatal("overwrote published video")
+	}
+	if err := store.AbortVideoUpload(ctx, paths[2]); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AbortVideoUpload(ctx, filepath.Join(store.root, paths[1])); err == nil {
+		t.Fatal("removed published video")
+	}
+	f, err := store.Open(ctx, paths[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if content, err := io.ReadAll(f); err != nil || string(content) != "\x00" {
+		t.Fatal(content, err)
+	}
+}
+
+func TestLocalStoreRejectsEscapingSymlink(t *testing.T) {
+	s, err := NewLocalStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(s.root, "images")); err != nil {
+		t.Skip(err)
+	}
+	if _, err := s.SaveImage(t.Context(), "image", "image/png", []byte("data")); err == nil {
+		t.Fatal("saved outside media root")
+	}
+	if err := os.WriteFile(filepath.Join(outside, "existing"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Open(t.Context(), "images/existing"); err == nil {
+		t.Fatal("opened outside media root")
+	}
+	if err := s.Delete(t.Context(), "images/existing"); err == nil {
+		t.Fatal("removed outside media root")
+	}
+}

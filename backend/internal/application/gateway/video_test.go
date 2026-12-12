@@ -1422,6 +1422,27 @@ func TestVideoWebForbiddenRetriesPinnedAccountOnceThenFailsOver(t *testing.T) {
 	}
 	assertSlotFree(third)
 
+	// A media service outage is neither a bad request nor an account failure.
+	adapter.mu.Lock()
+	adapter.failures = map[uint64]int{third.ID: 1}
+	adapter.status, adapter.scoped, adapter.attempts = http.StatusServiceUnavailable, true, nil
+	adapter.mu.Unlock()
+	busy := scopedJob
+	busy.ID, busy.RequestID = "video_busy", "request-video-busy"
+	if err := mediaRepo.CreateMediaJob(ctx, busy); err != nil {
+		t.Fatal(err)
+	}
+	service.runVideoJob(ctx, busy, route)
+	stored, err = mediaRepo.GetMediaJob(ctx, busy.ID, busy.ClientKeyID)
+	if err != nil || stored.Status != media.StatusFailed || stored.ErrorCode != "provider_unavailable" || len(adapter.Attempts()) != 1 {
+		t.Fatalf("outage job = %+v, %v", stored, err)
+	}
+	after, err = accountRepo.Get(ctx, third.ID)
+	if err != nil || after.FailureCount != before.FailureCount {
+		t.Fatal("outage penalized account", err)
+	}
+	assertSlotFree(third)
+
 	// Explicit moderation in a typed upstream error also stops regeneration
 	// when the adapter has no request-scoped marker interface.
 	adapter.mu.Lock()

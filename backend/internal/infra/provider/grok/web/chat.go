@@ -258,40 +258,30 @@ func (a *Adapter) ForwardResponse(ctx context.Context, request provider.Response
 		return nil, openErr
 	}
 	if upstream.StatusCode < 200 || upstream.StatusCode >= 300 {
+		body := upstream.Body
+		release := func() {
+			a.egress.Feedback(ctx, lease.NodeID, upstream.StatusCode, nil)
+			lease.Release()
+		}
 		if upstream.StatusCode == http.StatusForbidden {
-			// A definitive account block must not penalize the egress node or its clearance.
-			body, readErr := io.ReadAll(io.LimitReader(upstream.Body, 4<<20))
-			_ = upstream.Body.Close()
+			data, readErr := io.ReadAll(io.LimitReader(body, 4<<20))
+			_ = body.Close()
 			if readErr != nil {
 				lease.Release()
 				return nil, readErr
 			}
-			if provider.IsDefinitiveAccountBlockBody(body) {
-				return &provider.Response{
-					StatusCode: upstream.StatusCode, Status: upstream.Status, Header: http.Header(upstream.Header),
-					UpstreamURL: responseUpstreamURL(upstream),
-					Body: &releaseBody{ReadCloser: io.NopCloser(bytes.NewReader(body)), release: func() {
-						lease.Release()
-					}},
-				}, nil
+			body = io.NopCloser(bytes.NewReader(data))
+			// An account block must not penalize its egress node or clearance.
+			if provider.IsDefinitiveAccountBlockBody(data) {
+				release = lease.Release
+			} else {
+				lease.InvalidateClearance()
 			}
-			lease.InvalidateClearance()
-			return &provider.Response{
-				StatusCode: upstream.StatusCode, Status: upstream.Status, Header: http.Header(upstream.Header),
-				UpstreamURL: responseUpstreamURL(upstream),
-				Body: &releaseBody{ReadCloser: io.NopCloser(bytes.NewReader(body)), release: func() {
-					a.egress.Feedback(ctx, lease.NodeID, upstream.StatusCode, nil)
-					lease.Release()
-				}},
-			}, nil
 		}
 		return &provider.Response{
 			StatusCode: upstream.StatusCode, Status: upstream.Status, Header: http.Header(upstream.Header),
 			UpstreamURL: responseUpstreamURL(upstream),
-			Body: &releaseBody{ReadCloser: upstream.Body, release: func() {
-				a.egress.Feedback(ctx, lease.NodeID, upstream.StatusCode, nil)
-				lease.Release()
-			}},
+			Body:        provider.NewReleaseReadCloser(body, release),
 		}, nil
 	}
 
@@ -469,37 +459,9 @@ func jsonProviderResponse(status int, value any) *provider.Response {
 	return &provider.Response{StatusCode: status, Status: fmt.Sprintf("%d %s", status, http.StatusText(status)), Header: jsonHeaders(), Body: io.NopCloser(bytes.NewReader(data))}
 }
 
-type releaseBody struct {
-	io.ReadCloser
-	release func()
-}
-
-func (b *releaseBody) Close() error {
-	err := b.ReadCloser.Close()
-	if b.release != nil {
-		b.release()
-		b.release = nil
-	}
-	return err
-}
-
-type cancelBody struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
-
 type readerCloser struct {
 	io.Reader
 	closer io.Closer
 }
 
 func (r *readerCloser) Close() error { return r.closer.Close() }
-
-func (b *cancelBody) Close() error {
-	err := b.ReadCloser.Close()
-	if b.cancel != nil {
-		b.cancel()
-		b.cancel = nil
-	}
-	return err
-}

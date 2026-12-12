@@ -855,3 +855,19 @@ func TestMediaJobSurvivesAFailedRouteLookup(t *testing.T) {
 		t.Fatalf("a failed route lookup ended the job: %#v", stored)
 	}
 }
+
+func TestImageJobInvalidCheckpointDoesNotResubmit(t *testing.T) {
+	f := newImageJobFixture(t, 1)
+	for _, checkpoint := range []string{`{}`, `{"submitted":`, `{"upstream_id":"id"}`, `{"submitted":true,"upstream_id":"  "}`} {
+		job := f.create(t, ImageJobInput{})
+		f.crashAfter(t, job.ID, checkpoint)
+		f.service.processMediaJob(t.Context(), job.ID)
+		stored := f.job(t, job.ID)
+		if stored.Status != media.StatusUncertain || len(f.adapter.Calls()) != 0 {
+			t.Fatalf("checkpoint %q: status=%s calls=%v", checkpoint, stored.Status, f.adapter.Calls())
+		}
+		if billed, reserved := f.billing(t); billed != 0 || reserved != 0 {
+			t.Fatalf("billed=%d reserved=%d", billed, reserved)
+		}
+	}
+}

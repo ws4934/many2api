@@ -3,7 +3,6 @@ package adobe
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -159,9 +158,8 @@ func (a *Adapter) GenerateVideo(ctx context.Context, request provider.VideoReque
 		return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStagePrepare, 0, &requestError{msg: "Adobe 视频不支持 reference_audios"})
 	}
 	var cp videoCheckpoint
-	_ = json.Unmarshal([]byte(request.Checkpoint), &cp)
-	if cp.PollURL == "" && cp.Submitting {
-		return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStageSubmitted, 0, fmt.Errorf("Adobe 视频已提交但未取得任务 ID，无法安全重建"))
+	if err := request.LoadCheckpoint(&cp, &cp.PollURL); err != nil {
+		return provider.VideoResult{}, err
 	}
 	var v *modelVersion
 	if cp.PollURL == "" {

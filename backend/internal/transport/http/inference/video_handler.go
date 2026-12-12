@@ -384,7 +384,13 @@ func writeVideoContent(c *gin.Context, body io.Reader, contentType string, size 
 	c.Header("Referrer-Policy", "no-referrer")
 	if size >= 0 {
 		c.Header("Content-Length", strconv.FormatInt(size, 10))
-	} else {
+	}
+	if c.Request != nil && c.Request.Method == http.MethodHead {
+		c.Header("Content-Type", contentType)
+		c.Status(http.StatusOK)
+		return
+	}
+	if size < 0 {
 		c.Header("Trailer", mediaTransferErrorTrailer)
 	}
 	if err := writeMediaBody(c, body, contentType, http.StatusOK, maxMediaResponseTransferBytes); err != nil && size < 0 {

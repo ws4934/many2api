@@ -4,8 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"time"
-
-	"golang.org/x/net/http2"
 )
 
 const (
@@ -21,15 +19,24 @@ const (
 
 // ConfigureHTTP2Health enables active PING health checks on a Build transport.
 // It must be called after proxy and dialer options have been applied.
-func ConfigureHTTP2Health(transport *http.Transport) (*http2.Transport, error) {
+func ConfigureHTTP2Health(transport *http.Transport) (*http.HTTP2Config, error) {
 	if transport == nil {
-		return nil, errors.New("Build HTTP transport is nil")
+		return nil, errors.New("nil Build HTTP transport")
 	}
-	h2, err := http2.ConfigureTransports(transport)
-	if err != nil {
-		return nil, err
+	var protocols http.Protocols
+	if transport.Protocols != nil {
+		protocols = *transport.Protocols
+	} else {
+		protocols.SetHTTP1(true)
 	}
-	h2.ReadIdleTimeout = HTTP2ReadIdleTimeout
+	protocols.SetHTTP2(true)
+	transport.Protocols = &protocols
+	var h2 http.HTTP2Config
+	if transport.HTTP2 != nil {
+		h2 = *transport.HTTP2
+	}
+	h2.SendPingTimeout = HTTP2ReadIdleTimeout
 	h2.PingTimeout = HTTP2PingTimeout
-	return h2, nil
+	transport.HTTP2 = &h2
+	return transport.HTTP2, nil
 }

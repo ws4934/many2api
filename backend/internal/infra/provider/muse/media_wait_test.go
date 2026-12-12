@@ -1,8 +1,12 @@
 package muse
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
+
+	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 )
 
 func TestMediaTextWaitReportsAndRefusals(t *testing.T) {
@@ -65,5 +69,104 @@ func TestMediaTextWaitActivityAndLaterFailure(t *testing.T) {
 	st.Pending = 0
 	if !wait.textOnly(st, now.Add(105*time.Second)) {
 		t.Fatal("explicit failure was not returned")
+	}
+}
+
+func TestMediaOutageRequiresConfirmedNoOutputForRetry(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	for _, tc := range []struct {
+		text        string
+		busy, retry bool
+	}{
+		{"没能生成出来，视频服务现在过载了，报了 503，不是规格的问题。", true, true},
+		{"这次没生成成功 — 视频生成服务暂时过载（503），没有产出视频文件。", true, true},
+		{"视频生成服务暂时不可用，这次没能生成出来。", true, true},
+		{"Failed to generate an image: backend is overloaded (503).", true, true},
+		{"Sorry, the video service is overloaded right now (503). Please try again later.", true, false},
+		{"The upload failed; the service is temporarily unavailable.", true, false},
+		{"由于地区限制，视频服务暂时不可用，没能生成。", false, false},
+		{"Failed to generate: safety policy (HTTP 503).", false, false},
+		{"额度不足，服务繁忙，未能生成。", false, false},
+		{"Draw bus 503 instead.", false, false},
+		{"The service is overloaded. No video was generated.", true, true},
+		{"Service busy. No video was generated yet.", true, false},
+		{"视频服务暂时不可用，尚未生成。", true, false},
+		{"已生成图片，但下载服务过载，未能生成预览。", true, false},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			var w mediaTextWait
+			st := mediaState{chatState: chatState{MD: tc.text}}
+			start := time.Now()
+			job := mediaJob{Kind: mediaImage}
+			if err := w.failure(ctx, st, start, job, false); err != nil {
+				t.Fatal("no quiet period")
+			}
+			if tc.retry && w.failure(ctx, st, start.Add(25*time.Second), job, false) != nil {
+				t.Fatal("no backoff")
+			}
+			err := w.failure(ctx, st, start.Add(36*time.Second), job, false)
+			var busy *mediaBusyError
+			if err == nil || errors.As(err, &busy) != tc.busy || (busy != nil && busy.retry != tc.retry) {
+				t.Fatalf("failure=%#v", err)
+			}
+			resp, err := mediaFailure(err, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if tc.busy && resp.StatusCode != 503 || !tc.busy && resp.StatusCode != 422 {
+				t.Fatalf("status=%d", resp.StatusCode)
+			}
+		})
+	}
+}
+
+func TestBusyTurnStopsAtOneRetryAndHonorsCheckpoint(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	short, stop := context.WithTimeout(ctx, 2*time.Minute)
+	defer stop()
+	for _, tc := range []struct {
+		name                                         string
+		resume, reported, checkpoint, pending, short bool
+		want                                         int
+	}{
+		{"fresh", false, true, true, false, false, 2},
+		{"resumed", true, true, true, false, false, 1},
+		{"unknown thread", false, false, true, false, false, 1},
+		{"no checkpoint", false, true, false, false, false, 1},
+		{"attachment appeared", false, true, true, true, false, 1},
+		{"short budget", false, true, true, false, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			budget := ctx
+			if tc.short {
+				budget = short
+			}
+			job := mediaJob{Kind: mediaVideo}
+			if tc.resume {
+				job.Thread = "/thread/existing"
+			}
+			if tc.checkpoint {
+				job.BeforeRetry = func() error { return nil }
+			}
+			calls := 0
+			err := runMediaTurns(budget, job, func(turn mediaJob) error {
+				calls++
+				var w mediaTextWait
+				start := time.Now()
+				st := mediaState{chatState: chatState{MD: "视频生成服务暂时过载，未能生成。"}}
+				if tc.pending {
+					st.Pending = 1
+				}
+				w.failure(budget, st, start, turn, tc.reported)
+				st.Pending = 0
+				return w.failure(budget, st, start.Add(time.Minute), turn, tc.reported)
+			})
+			if calls != tc.want || !provider.IsRequestScopedError(classify(err)) || provider.ErrorHTTPStatusOrZero(classify(err)) != 503 {
+				t.Fatalf("calls=%d err=%v", calls, err)
+			}
+		})
 	}
 }

@@ -3,16 +3,20 @@ package account
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 	"github.com/chenyme/grok2api/backend/internal/pkg/batch"
+	"github.com/chenyme/grok2api/backend/internal/pkg/diagnostic"
 	"github.com/chenyme/grok2api/backend/internal/pkg/perfmetrics"
 	"github.com/chenyme/grok2api/backend/internal/repository"
 )
@@ -128,6 +132,10 @@ func (q *quotaRefreshQueue) stats() QuotaRefreshStats {
 }
 
 func (q *quotaRefreshQueue) enqueue(id uint64, mode string) {
+	q.enqueueAfter(id, mode, 0)
+}
+
+func (q *quotaRefreshQueue) enqueueAfter(id uint64, mode string, delay time.Duration) {
 	mode = strings.TrimSpace(mode)
 	if isWebImagineQuotaMode(mode) {
 		mode = accountdomain.QuotaGroupWebImagine
@@ -146,6 +154,9 @@ func (q *quotaRefreshQueue) enqueue(id uint64, mode string) {
 	if state == nil {
 		state = &quotaRefreshState{}
 		q.states[key] = state
+	}
+	if delay > 0 && !state.queued && !state.running && now.Add(delay).After(state.nextAttemptAt) {
+		state.nextAttemptAt = now.Add(delay)
 	}
 	state.generation++
 	state.pending = true
@@ -246,7 +257,14 @@ func (q *quotaRefreshQueue) refresh(parent context.Context, request quotaRefresh
 		state.pending = false
 		q.mu.Unlock()
 
-		ctx, cancel := context.WithTimeout(parent, quotaRefreshTimeout)
+		started := time.Now()
+		timeout := quotaRefreshTimeout
+		if isConsoleUsageQuotaMode(request.mode) {
+			// The Console adapter needs up to 45 s for its dashboard read.
+			// Match the catch-up lock budget instead of cutting it off at 30 s.
+			timeout = 2 * quotaRefreshTimeout
+		}
+		ctx, cancel := context.WithTimeout(parent, timeout)
 		if q.coordinator != nil && publishedGeneration < localGeneration {
 			generation, err := q.coordinator.MarkQuotaRefreshDirty(ctx, request.accountID, request.mode, quotaRefreshDirtyTTL)
 			if err != nil {
@@ -294,10 +312,11 @@ func (q *quotaRefreshQueue) refresh(parent context.Context, request quotaRefresh
 		}
 		// Background refreshes serve accounts the gateway can route to; a
 		// deleted, disabled or reauth-required account would be retried forever.
-		if credential, err := q.accounts.Get(ctx, request.accountID); errors.Is(err, repository.ErrNotFound) || (err == nil && (!credential.Enabled || credential.AuthStatus != accountdomain.AuthStatusActive)) {
+		credential, lookupErr := q.accounts.Get(ctx, request.accountID)
+		if errors.Is(lookupErr, repository.ErrNotFound) || (lookupErr == nil && (!credential.Enabled || credential.AuthStatus != accountdomain.AuthStatusActive)) {
 			cancel()
 			outcome := "account_inactive"
-			if errors.Is(err, repository.ErrNotFound) {
+			if errors.Is(lookupErr, repository.ErrNotFound) {
 				outcome = "account_missing"
 			}
 			q.discard(parent, request, localGeneration, sharedGeneration, outcome)
@@ -355,7 +374,7 @@ func (q *quotaRefreshQueue) refresh(parent context.Context, request quotaRefresh
 			} else if snapshotMode {
 				lockKey = "quota-refresh:" + strconv.FormatUint(request.accountID, 10) + ":snapshot"
 			}
-			release, acquired, refreshErr = q.lock.Acquire(ctx, lockKey, quotaRefreshTimeout)
+			release, acquired, refreshErr = q.lock.Acquire(ctx, lockKey, timeout)
 		}
 		if !skipUpstream && refreshErr == nil && acquired {
 			refreshErr = q.syncMode(ctx, request.accountID, refreshMode)
@@ -371,14 +390,21 @@ func (q *quotaRefreshQueue) refresh(parent context.Context, request quotaRefresh
 				q.discard(parent, request, localGeneration, sharedGeneration, "account_missing")
 				return
 			}
+			if errors.Is(refreshErr, accountdomain.ErrReauthRequired) {
+				q.discard(parent, request, localGeneration, sharedGeneration, "account_inactive")
+				return
+			}
+			minimum := quotaRetryMinimum(refreshErr)
 			if errors.Is(refreshErr, provider.ErrEgressBlocked) {
 				// The adapter already logged the egress block once; every
 				// account behind it waits for the shared cool-down.
 				q.logger.Debug("quota_refresh_egress_blocked", "account_id", request.accountID, "mode", refreshMode, "retry_after", provider.ErrorRetryAfter(refreshErr))
 			} else if refreshErr != nil && !errors.Is(refreshErr, context.Canceled) {
-				q.logger.Warn("quota_refresh_failed", "account_id", request.accountID, "mode", refreshMode, "error", refreshErr)
+				q.logger.Warn("quota_refresh_failed", "account_id", request.accountID, "provider", credential.Provider,
+					"mode", refreshMode, "duration_ms", time.Since(started).Milliseconds(), "upstream_status", provider.ErrorHTTPStatusOrZero(refreshErr),
+					"error", diagnostic.Text(refreshErr.Error(), 2048))
 			}
-			q.deferRetryAfter(request.key, provider.ErrorRetryAfter(refreshErr))
+			q.deferRetryAfter(request.key, minimum)
 			perfmetrics.Default.Add("quota_refresh_events", perfmetrics.Labels{Subsystem: "quota", Stage: "refresh", Outcome: "retry"}, 1)
 			return
 		}
@@ -507,6 +533,18 @@ func (q *quotaRefreshQueue) deferSuccess(key string, pending bool, interval time
 	}
 	q.mu.Unlock()
 	q.wakeRecovery()
+}
+
+// A shared transport outage should not start a second wave of account
+// requests within the same second. Keep Retry-After and exponential backoff.
+func quotaRetryMinimum(err error) time.Duration {
+	delay := provider.ErrorRetryAfter(err)
+	var network net.Error
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network) && network.Timeout() {
+		delay = max(delay, 15*time.Second+time.Duration(rand.Int64N(int64(15*time.Second))))
+	}
+	return delay
 }
 
 func quotaRefreshRetryDelay(failures int) time.Duration {

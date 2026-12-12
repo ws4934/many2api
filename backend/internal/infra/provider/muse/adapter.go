@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	egressdomain "github.com/chenyme/grok2api/backend/internal/domain/egress"
@@ -52,9 +53,11 @@ func NewAdapter(cfg Config, egress *infraegress.Manager, cipher *security.Cipher
 	return a
 }
 
-// CookieStore saves a rotation without changing authorization, expiry or refresh health.
+// CookieStore reads the active account after the page queue and conditionally
+// saves rotations without changing authorization, expiry or refresh health.
 type CookieStore interface {
-	UpdateMuseCookieJar(ctx context.Context, id uint64, expectedRefresh, encryptedJar string) error
+	GetCredentialMaterial(context.Context, uint64, account.Provider) (account.CredentialMaterial, error)
+	CommitMuseCookieRotation(ctx context.Context, expected account.Credential, encryptedJar string) error
 }
 
 func (a *Adapter) SetCookieStore(store CookieStore) { a.cookieStore = store }
@@ -91,10 +94,6 @@ func (a *Adapter) TestBrowser(ctx context.Context, endpoint string) error {
 // egress lease is held for the whole page and its node becomes the browser
 // context's proxy.
 func (a *Adapter) withSession(ctx context.Context, credential account.Credential, fn func(context.Context, session) error) error {
-	jar, err := a.jar(credential.EncryptedAccessToken)
-	if err != nil {
-		return err
-	}
 	lease, err := a.egress.AcquireCredential(ctx, scope, credential)
 	if err != nil {
 		return err
@@ -110,7 +109,39 @@ func (a *Adapter) withSession(ctx context.Context, credential account.Credential
 		}
 		return proxy.ProxyServer, proxy.Release, nil
 	}
-	return fn(ctx, session{Cookies: jar, OpenProxy: openProxy, Identity: a.identityOf(credential), Timezone: usTimezones[credential.ID%uint64(len(usTimezones))]})
+	s := session{AccountID: credential.ID, OpenProxy: openProxy, Timezone: usTimezones[credential.ID%uint64(len(usTimezones))]}
+	if a.cookieStore != nil && credential.ID != 0 {
+		s.Load = a.loadBrowserSession
+	} else {
+		s.Identity = a.identityOf(credential)
+		s.Cookies, err = a.jar(credential.EncryptedAccessToken)
+		if err != nil {
+			return err
+		}
+	}
+	return fn(ctx, s)
+}
+
+// A queued page may start minutes after selection. Each page owns its own
+// expected version, updated after each successful rotation.
+func (a *Adapter) loadBrowserSession(ctx context.Context, s *session) error {
+	material, err := a.cookieStore.GetCredentialMaterial(ctx, s.AccountID, account.ProviderMuse)
+	if err != nil {
+		return err
+	}
+	current, ok := material.ApplyTo(account.Credential{ID: s.AccountID, Provider: account.ProviderMuse})
+	if !ok {
+		return account.ErrReauthRequired
+	}
+	s.Cookies, err = a.jar(current.EncryptedAccessToken)
+	if err != nil {
+		return err
+	}
+	s.Identity = a.identityOf(current)
+	s.Save = func(ctx context.Context, updated []cookie) error {
+		return a.keepRotation(ctx, &current, s.Cookies, updated)
+	}
+	return nil
 }
 
 // identityOf is the browser identity stored with the account. An account
@@ -171,8 +202,9 @@ func cookieValue(jar []cookie, name string) string {
 // cookieHeader renders the jar as a Cookie request header.
 func cookieHeader(jar []cookie) string {
 	parts := make([]string, 0, len(jar))
+	now := float64(time.Now().Unix())
 	for _, value := range jar {
-		if value.Name != "" && value.Value != "" {
+		if value.Name != "" && value.Value != "" && (value.Expires <= 0 || value.Expires > now) {
 			parts = append(parts, value.Name+"="+value.Value)
 		}
 	}

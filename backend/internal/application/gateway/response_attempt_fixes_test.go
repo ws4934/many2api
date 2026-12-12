@@ -197,3 +197,24 @@ func TestTerminalForbiddenIsNotReplacedByTheFailOpenFallback(t *testing.T) {
 		t.Fatalf("status %d, body %s", result.StatusCode, body)
 	}
 }
+
+func TestUnauthorizedReplayDoesNotRetireNewLogin(t *testing.T) {
+	ctx := t.Context()
+	adapter := &replayAdapter{}
+	f := newResponseFixture(t, adapter, 1)
+	repo := f.service.selector.accounts
+	id := f.accounts[0].ID
+	adapter.replay = func() (*provider.Response, error) {
+		if _, err := repo.UpdateTokens(ctx, id, "new-login", "", "", time.Now().Add(time.Hour), 0); err != nil {
+			t.Fatal(err)
+		}
+		return &provider.Response{StatusCode: 401, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"error":"expired"}`))}, nil
+	}
+	if _, err := f.service.CreateResponse(ctx, Input{RequestID: "req-stale-replay", ClientKey: f.key, PublicModel: "grok-4.6", Body: []byte(`{"model":"grok-4.6","input":"test"}`)}); err == nil {
+		t.Fatal("401 replay succeeded")
+	}
+	stored, err := repo.Get(ctx, id)
+	if err != nil || stored.AuthStatus != account.AuthStatusActive || stored.EncryptedAccessToken != "new-login" || stored.ReauthMarkedAt != nil {
+		t.Fatalf("late 401 affected replacement: status=%s err=%v", stored.AuthStatus, err)
+	}
+}

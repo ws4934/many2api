@@ -474,8 +474,8 @@ func TestGenerateImageRejectionsBecomeResponses(t *testing.T) {
 
 	fake, adapter, credential = newFakeAdobe(t)
 	response, err = adapter.GenerateImage(context.Background(), provider.ImageGenerationRequest{Credential: credential, Model: "gpt-image/2", Prompt: "cat"})
-	if err != nil || response.StatusCode != http.StatusOK || response.QuotaUnits != 1 {
-		t.Fatalf("success => response %+v err %v", response, err)
+	if err != nil || response.StatusCode != http.StatusOK || response.QuotaUnits != 1 || fake.submits.Load() != 1 {
+		t.Fatalf("success => response %+v err %v submits %d", response, err, fake.submits.Load())
 	}
 }
 

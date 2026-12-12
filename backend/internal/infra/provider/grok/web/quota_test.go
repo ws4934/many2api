@@ -624,3 +624,36 @@ func TestDecodeImagineQuotaSnapshotRequiresWindowForAvailabilityOnlyProduct(t *t
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestSyncQuotaRejectsIncompleteBasicModes(t *testing.T) {
+	for _, failed := range []string{"auto", "fast"} {
+		t.Run(failed, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/rest/rate-limits" {
+					t.Errorf("unnecessary follow-up read: %s", r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				var payload struct {
+					ModelName string `json:"modelName"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+					t.Error(err)
+					return
+				}
+				if payload.ModelName == failed {
+					http.Error(w, "temporary failure", http.StatusBadGateway)
+					return
+				}
+				total := map[string]int{"auto": 7, "fast": 30}[payload.ModelName]
+				_ = json.NewEncoder(w).Encode(map[string]int{"totalQueries": total, "remainingQueries": total, "windowSizeSeconds": 7200})
+			}))
+			defer server.Close()
+			a, c := testMediaAdapter(t, server.URL)
+			got, err := a.SyncQuota(t.Context(), c)
+			if err == nil || len(got.Windows) != 0 || errors.Is(err, provider.ErrUnauthorized) {
+				t.Fatalf("partial quota returned: %+v %v", got, err)
+			}
+		})
+	}
+}

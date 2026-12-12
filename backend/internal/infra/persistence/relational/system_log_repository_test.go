@@ -170,3 +170,40 @@ func TestSystemLogAccountLabelsAndSeverity(t *testing.T) {
 		}
 	}
 }
+
+func TestSQLiteSystemLogRetentionAndSinceCompareInstants(t *testing.T) {
+	db := openTestDatabase(t)
+	ctx := t.Context()
+	repo := NewSystemLogRepository(db)
+	cutoff := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	plus := time.FixedZone("east", 8*3600)
+	minus := time.FixedZone("west", -8*3600)
+	// Rows from different server time zones can straddle a UTC cutoff.
+	rows := []systemLogModel{
+		{CreatedAt: cutoff.Add(-time.Minute).In(plus), Level: "WARN", Message: "expired", FieldsJSON: "{}"},
+		{CreatedAt: cutoff.In(minus), Level: "WARN", Message: "boundary", FieldsJSON: "{}"},
+		{CreatedAt: cutoff.Add(time.Minute).In(minus), Level: "ERROR", Message: "recent", FieldsJSON: "{}"},
+	}
+	if err := db.db.WithContext(ctx).Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	assertCurrent := func(since time.Time) {
+		t.Helper()
+		got, _, err := repo.ListSystemLogs(ctx, systemlog.Query{Since: since, Limit: 10})
+		if err != nil || len(got) != 2 || got[0].Message != "recent" || got[1].Message != "boundary" {
+			t.Fatalf("entries=%v err=%v", got, err)
+		}
+	}
+	assertCurrent(cutoff.In(plus))
+	if err := repo.PruneSystemLogs(ctx, cutoff, 10); err != nil {
+		t.Fatal(err)
+	}
+	assertCurrent(time.Time{})
+	if err := repo.AppendSystemLogs(ctx, []systemlog.Entry{{CreatedAt: cutoff.In(plus), Level: "WARN", Message: "normalized"}}); err != nil {
+		t.Fatal(err)
+	}
+	var saved string
+	if err := db.db.Raw("SELECT CAST(created_at AS TEXT) FROM system_logs WHERE message = ?", "normalized").Scan(&saved).Error; err != nil || len(saved) < 19 || saved[:19] != cutoff.Format("2006-01-02 15:04:05") {
+		t.Fatalf("stored time = %q, err=%v", saved, err)
+	}
+}

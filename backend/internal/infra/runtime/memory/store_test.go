@@ -39,6 +39,14 @@ func TestRateAndConcurrencyLimits(t *testing.T) {
 }
 
 func BenchmarkConcurrencyLimiterCurrentMany(b *testing.B) {
+	for _, active := range []int{0, 30, 3000} {
+		b.Run(fmt.Sprintf("active_%d", active), func(b *testing.B) {
+			benchmarkCurrentMany(b, active)
+		})
+	}
+}
+
+func benchmarkCurrentMany(b *testing.B, active int) {
 	ctx := context.Background()
 	limiter := NewConcurrencyLimiter()
 	keys := make([]string, 3000)
@@ -46,6 +54,9 @@ func BenchmarkConcurrencyLimiterCurrentMany(b *testing.B) {
 	for index := range keys {
 		key := fmt.Sprintf("account:%d", index+1)
 		keys[index] = key
+		if index >= active {
+			continue
+		}
 		release, acquired, err := limiter.Acquire(ctx, key, 8)
 		if err != nil || !acquired {
 			b.Fatalf("预置并发租约失败: acquired=%v err=%v", acquired, err)
@@ -63,7 +74,7 @@ func BenchmarkConcurrencyLimiterCurrentMany(b *testing.B) {
 	b.RunParallel(func(parallel *testing.PB) {
 		for parallel.Next() {
 			values, err := limiter.CurrentMany(ctx, keys)
-			if err != nil || len(values) != len(keys) {
+			if err != nil || len(values) != active {
 				b.Fatalf("并发快照数量 = %d, err = %v", len(values), err)
 			}
 		}
@@ -149,5 +160,60 @@ func TestDeviceSessionStoreCleansExpiredAndStaysBounded(t *testing.T) {
 	}
 	if len(store.sessions) != maxDeviceSessions {
 		t.Fatalf("device sessions = %d, want %d", len(store.sessions), maxDeviceSessions)
+	}
+}
+
+func TestLockStoreExpiryAndStaleRelease(t *testing.T) {
+	store := NewLockStore()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, ok, err := store.Acquire(ctx, "quota", time.Second); ok || err == nil {
+		t.Fatal("canceled acquire succeeded")
+	}
+	old, ok, err := store.Acquire(t.Context(), "quota", 10*time.Millisecond)
+	if !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	time.Sleep(25 * time.Millisecond)
+	current, ok, err := store.Acquire(t.Context(), "quota", time.Minute)
+	if !ok || err != nil {
+		t.Fatal("expired owner blocked acquisition", err)
+	}
+	defer current()
+	old()
+	if _, ok, err := store.Acquire(t.Context(), "quota", time.Second); ok || err != nil {
+		t.Fatal("stale release removed new lease", err)
+	}
+}
+
+func TestConcurrencySnapshotIsSparseAcrossReuses(t *testing.T) {
+	l := NewConcurrencyLimiter()
+	ctx := t.Context()
+	keys := make([]string, 500)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("account:%d", i)
+	}
+	keys = append(keys, keys[0])
+	for _, active := range []int{500, 1, 0, 30} {
+		var releases []func()
+		for _, key := range keys[:active] {
+			release, ok, err := l.Acquire(ctx, key, 2)
+			if err != nil || !ok {
+				t.Fatal(key, err)
+			}
+			releases = append(releases, release)
+		}
+		values, err := l.CurrentMany(ctx, keys)
+		if err != nil || len(values) != active {
+			t.Fatalf("got %d active, want %d; err=%v", len(values), active, err)
+		}
+		for _, key := range keys[:active] {
+			if values[key] != 1 {
+				t.Fatalf("%s count=%d", key, values[key])
+			}
+		}
+		for _, release := range releases {
+			release()
+		}
 	}
 }

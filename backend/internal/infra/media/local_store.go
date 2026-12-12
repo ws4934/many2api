@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -22,169 +23,186 @@ type LocalStore struct {
 func NewLocalStore(root string) (*LocalStore, error) {
 	absolute, err := filepath.Abs(strings.TrimSpace(root))
 	if err != nil || strings.TrimSpace(root) == "" {
-		return nil, fmt.Errorf("媒体存储目录无效")
+		return nil, errors.New("媒体存储目录无效")
 	}
-	absolute = filepath.Clean(absolute)
-	if err := os.MkdirAll(absolute, 0o700); err != nil {
+	if err := os.MkdirAll(absolute, 0700); err != nil {
 		return nil, fmt.Errorf("创建媒体存储目录: %w", err)
 	}
-	return &LocalStore{root: absolute, removeTemporary: os.Remove}, nil
+	s := &LocalStore{root: absolute}
+	s.removeTemporary = s.remove
+	return s, nil
 }
 
 func (s *LocalStore) SaveImage(ctx context.Context, id, mimeType string, data []byte) (string, error) {
-	return s.saveObject(ctx, "images", ".image-*", id, mimeType, data, imageExtension)
+	ext, _ := imageExtension(mimeType)
+	return s.saveObject(ctx, "images", ".image-", id, ext, data)
 }
 
-// SaveVideo 将视频对象写入 videos/ 子目录，提交语义与图片一致（原子硬链接、no-replace）。
 func (s *LocalStore) SaveVideo(ctx context.Context, id, mimeType string, data []byte) (string, error) {
-	return s.saveObject(ctx, "videos", ".video-*", id, mimeType, data, mediafile.VideoExtension)
+	ext, _ := mediafile.VideoExtension(mimeType)
+	return s.saveObject(ctx, "videos", ".video-", id, ext, data)
 }
 
-// BeginVideoUpload 创建视频临时文件，供流式限长写入后 CommitVideoUpload 提交。
-func (s *LocalStore) BeginVideoUpload(ctx context.Context, id, mimeType string) (tempPath, storageKey string, err error) {
+// stage creates the temp file exclusively beside the final object. Root
+// resolves all components relative to the store, including symbolic links.
+func (s *LocalStore) stage(ctx context.Context, kind, prefix, id, ext string) (*os.File, string, string, error) {
 	if err := ctx.Err(); err != nil {
-		return "", "", err
+		return nil, "", "", err
 	}
-	extension, ok := mediafile.VideoExtension(mimeType)
-	if !ok || len(id) < 2 {
-		return "", "", fmt.Errorf("视频存储参数无效")
+	if ext == "" || len(id) < 2 || !filepath.IsLocal(id) || strings.ContainsAny(id, "/\\") || id[:2] == ".." {
+		return nil, "", "", errors.New("媒体存储参数无效")
 	}
-	storageKey = filepath.ToSlash(filepath.Join("videos", id[:2], id+extension))
-	path, err := s.resolve(storageKey)
+	dir := filepath.Join(kind, id[:2])
+	key := filepath.Join(dir, id+ext)
+	root, err := os.OpenRoot(s.root)
 	if err != nil {
-		return "", "", err
+		return nil, "", "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", "", fmt.Errorf("创建视频目录: %w", err)
+	defer root.Close()
+	if err := root.MkdirAll(dir, 0700); err != nil {
+		return nil, "", "", fmt.Errorf("创建媒体目录: %w", err)
 	}
-	// 禁止覆盖已有文件：目标已存在时拒绝新的上传会话。
-	if _, statErr := os.Stat(path); statErr == nil {
-		return "", "", fmt.Errorf("视频对象已存在")
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return "", "", statErr
+	if _, err := root.Lstat(key); err == nil {
+		return nil, "", "", errors.New("媒体对象已存在")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, "", "", err
 	}
-	temporary, err := os.CreateTemp(filepath.Dir(path), ".video-*")
+	temp := filepath.Join(dir, prefix+rand.Text())
+	f, err := root.OpenFile(temp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return "", "", fmt.Errorf("创建视频临时文件: %w", err)
+		return nil, "", "", fmt.Errorf("创建媒体临时文件: %w", err)
 	}
-	tempPath = temporary.Name()
-	if err := temporary.Chmod(0o600); err != nil {
-		_ = temporary.Close()
-		_ = s.removeTemporary(tempPath)
-		return "", "", err
-	}
-	if err := temporary.Close(); err != nil {
-		_ = s.removeTemporary(tempPath)
-		return "", "", err
-	}
-	return tempPath, storageKey, nil
+	return f, temp, filepath.ToSlash(key), nil
 }
 
-// CommitVideoUpload 将临时文件原子提交到 storageKey（硬链接 no-replace）。
+func (s *LocalStore) BeginVideoUpload(ctx context.Context, id, mimeType string) (string, string, error) {
+	ext, _ := mediafile.VideoExtension(mimeType)
+	f, temp, key, err := s.stage(ctx, "videos", ".video-", id, ext)
+	if err != nil {
+		return "", "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = s.removeTemporary(temp)
+		return "", "", err
+	}
+	// The upload API streams into an absolute path. Keep the internal
+	// commit and abort operations confined to a relative staging name.
+	return filepath.Join(s.root, temp), key, nil
+}
+
+func (s *LocalStore) videoTemp(path string) (string, error) {
+	temp, err := filepath.Rel(s.root, path)
+	if err != nil || !filepath.IsLocal(temp) || filepath.Dir(filepath.Dir(temp)) != "videos" || !strings.HasPrefix(filepath.Base(temp), ".video-") {
+		return "", errors.New("视频临时文件路径无效")
+	}
+	return temp, nil
+}
+
 func (s *LocalStore) CommitVideoUpload(ctx context.Context, tempPath, storageKey string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	path, err := s.resolve(storageKey)
+	temp, err := s.videoTemp(tempPath)
 	if err != nil {
 		return err
 	}
-	// 确保临时文件已落盘。
-	// 必须以 O_RDWR 打开：Windows 的 FlushFileBuffers 要求句柄具有写访问权限，
-	// 对 O_RDONLY 句柄调用 Sync 会返回 Access is denied；
-	// Linux 的 fsync 对只读/读写 fd 行为一致，此举不改变 POSIX 平台语义。
-	// O_RDWR 不含 O_TRUNC，不会改动文件内容。
-	file, err := os.OpenFile(tempPath, os.O_RDWR, 0)
+	key := filepath.FromSlash(storageKey)
+	if filepath.Dir(key) != filepath.Dir(temp) || strings.HasPrefix(filepath.Base(key), ".") {
+		return errors.New("视频提交目标无效")
+	}
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	info, err := root.Lstat(temp)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("视频临时文件无效")
+	}
+	// Windows FlushFileBuffers requires write access. Do not truncate.
+	file, err := root.OpenFile(temp, os.O_RDWR, 0)
 	if err != nil {
 		return fmt.Errorf("打开视频临时文件: %w", err)
 	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		return fmt.Errorf("同步视频文件: %w", err)
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	if err := os.Link(tempPath, path); err != nil {
-		return fmt.Errorf("提交视频文件: %w", err)
-	}
-	if cleanupErr := s.removeTemporary(tempPath); cleanupErr != nil && !errors.Is(cleanupErr, os.ErrNotExist) {
-		slog.Warn("media_temp_cleanup_failed", "path", tempPath, "error", cleanupErr)
-	}
-	return nil
+	return s.commit(ctx, file, temp, key)
 }
 
-// AbortVideoUpload 清理未提交的临时文件。
 func (s *LocalStore) AbortVideoUpload(_ context.Context, tempPath string) error {
 	if strings.TrimSpace(tempPath) == "" {
 		return nil
 	}
-	if err := s.removeTemporary(tempPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+	temp, err := s.videoTemp(tempPath)
+	if err != nil {
+		return err
+	}
+	if err := s.removeTemporary(temp); !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
 }
 
-func (s *LocalStore) saveObject(ctx context.Context, kindDir, tempPattern, id, mimeType string, data []byte, extFn func(string) (string, bool)) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	extension, ok := extFn(mimeType)
-	if !ok || len(id) < 2 {
-		return "", fmt.Errorf("媒体存储参数无效")
-	}
-	storageKey := filepath.ToSlash(filepath.Join(kindDir, id[:2], id+extension))
-	path, err := s.resolve(storageKey)
+func (s *LocalStore) saveObject(ctx context.Context, kind, prefix, id, ext string, data []byte) (string, error) {
+	f, temp, key, err := s.stage(ctx, kind, prefix, id, ext)
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", fmt.Errorf("创建媒体目录: %w", err)
-	}
-	temporary, err := os.CreateTemp(filepath.Dir(path), tempPattern)
-	if err != nil {
-		return "", fmt.Errorf("创建媒体临时文件: %w", err)
-	}
-	temporaryPath := temporary.Name()
-	cleanupPending := true
-	defer func() {
-		_ = temporary.Close()
-		if cleanupPending {
-			if cleanupErr := s.removeTemporary(temporaryPath); cleanupErr != nil && !errors.Is(cleanupErr, os.ErrNotExist) {
-				slog.Warn("media_temp_cleanup_failed", "path", temporaryPath, "error", cleanupErr)
-			}
-		}
-	}()
-	if err := temporary.Chmod(0o600); err != nil {
-		return "", err
-	}
-	if _, err := temporary.Write(data); err != nil {
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		s.cleanup(temp)
 		return "", fmt.Errorf("写入媒体: %w", err)
 	}
-	if err := temporary.Sync(); err != nil {
-		return "", fmt.Errorf("同步媒体文件: %w", err)
+	if err := s.commit(ctx, f, temp, filepath.FromSlash(key)); err != nil {
+		s.cleanup(temp)
+		return "", err
 	}
-	if err := temporary.Close(); err != nil {
-		return "", fmt.Errorf("关闭媒体文件: %w", err)
+	return key, nil
+}
+
+func (s *LocalStore) commit(ctx context.Context, file *os.File, temp, key string) error {
+	syncErr := file.Sync()
+	closeErr := file.Close()
+	if err := errors.Join(syncErr, closeErr); err != nil {
+		return fmt.Errorf("同步媒体文件: %w", err)
 	}
-	// 硬链接提交具有 no-replace 语义，极端 ID 冲突时不会覆盖已有对象。
-	if err := os.Link(temporaryPath, path); err != nil {
-		return "", fmt.Errorf("提交媒体文件: %w", err)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	cleanupErr := s.removeTemporary(temporaryPath)
-	cleanupPending = cleanupErr != nil && !errors.Is(cleanupErr, os.ErrNotExist)
-	return storageKey, nil
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	// Link is the no-replace fence even if another writer won after stage.
+	if err := root.Link(temp, key); err != nil {
+		return fmt.Errorf("提交媒体文件: %w", err)
+	}
+	s.cleanup(temp)
+	return nil
+}
+
+func (s *LocalStore) cleanup(temp string) {
+	var err error
+	for range 2 {
+		err = s.removeTemporary(temp)
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			return
+		}
+	}
+	slog.Warn("media_temp_cleanup_failed", "path", temp, "error", err)
 }
 
 func (s *LocalStore) Open(ctx context.Context, storageKey string) (io.ReadCloser, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	path, err := s.resolve(storageKey)
+	key, err := objectKey(storageKey)
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.Open(path)
+	file, err := os.OpenInRoot(s.root, key)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, os.ErrNotExist
 	}
@@ -198,11 +216,11 @@ func (s *LocalStore) Delete(ctx context.Context, storageKey string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	path, err := s.resolve(storageKey)
+	key, err := objectKey(storageKey)
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(path); err != nil {
+	if err := s.remove(key); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return os.ErrNotExist
 		}
@@ -211,17 +229,21 @@ func (s *LocalStore) Delete(ctx context.Context, storageKey string) error {
 	return nil
 }
 
-func (s *LocalStore) resolve(storageKey string) (string, error) {
-	clean := filepath.Clean(filepath.FromSlash(strings.TrimSpace(storageKey)))
-	if clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("媒体存储路径无效")
+func (s *LocalStore) remove(key string) error {
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		return err
 	}
-	full := filepath.Join(s.root, clean)
-	relative, err := filepath.Rel(s.root, full)
-	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("媒体存储路径越界")
+	defer root.Close()
+	return root.Remove(key)
+}
+
+func objectKey(raw string) (string, error) {
+	key := filepath.Clean(filepath.FromSlash(strings.TrimSpace(raw)))
+	if key == "." || !filepath.IsLocal(key) {
+		return "", errors.New("媒体存储路径无效")
 	}
-	return full, nil
+	return key, nil
 }
 
 func imageExtension(mimeType string) (string, bool) {

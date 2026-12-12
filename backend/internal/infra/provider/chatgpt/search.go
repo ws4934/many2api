@@ -124,6 +124,8 @@ func (s *chatSearch) source(raw, title string) (string, string) {
 	return url, title
 }
 
+var citationLabelCleaner = strings.NewReplacer("[", "", "]", "")
+
 // result records the page a result ref ID names, labelled by its site.
 func (s *chatSearch) result(rawID any, page, title, site string) {
 	id, _ := rawID.(map[string]any)
@@ -133,10 +135,12 @@ func (s *chatSearch) result(rawID any, page, title, site string) {
 	if page == "" || !hasTurn || !hasIndex || kind == "" {
 		return
 	}
-	if parsed, err := url.Parse(page); err == nil && site == "" {
-		site = strings.TrimPrefix(parsed.Hostname(), "www.")
+	if site == "" {
+		if parsed, err := url.Parse(page); err == nil {
+			site = strings.TrimPrefix(parsed.Hostname(), "www.")
+		}
 	}
-	label := strings.NewReplacer("[", "", "]", "").Replace(searchresult.NormalizeTitle(site, title))
+	label := citationLabelCleaner.Replace(searchresult.NormalizeTitle(site, title))
 	if s.results == nil {
 		s.results = map[string]citation{}
 	}
