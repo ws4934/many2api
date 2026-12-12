@@ -23,6 +23,9 @@ import (
 
 var errQuotaRefreshBusy = errors.New("额度同步已由其他实例执行")
 
+// Internal queue key, never sent upstream as a model name.
+const webSnapshotRetry = "web-snapshot-retry"
+
 type quotaRefreshState struct {
 	generation          uint64
 	publishedGeneration uint64
@@ -90,7 +93,9 @@ func (s *Service) RunQuotaRefresh(ctx context.Context) {
 func (s *Service) syncQueuedQuota(ctx context.Context, accountID uint64, mode string) error {
 	var refreshErr error
 	if err := s.syncPool.Do(ctx, func(workCtx context.Context) error {
-		if mode == accountdomain.QuotaGroupWebImagine {
+		if mode == webSnapshotRetry {
+			_, refreshErr = s.refreshFullQuota(workCtx, accountID, false)
+		} else if mode == accountdomain.QuotaGroupWebImagine {
 			var refreshed quotaRefreshResult
 			refreshed, refreshErr = s.refreshQuotaGroup(workCtx, accountID, mode)
 			if refreshErr == nil {
@@ -135,12 +140,26 @@ func (q *quotaRefreshQueue) enqueue(id uint64, mode string) {
 	q.enqueueAfter(id, mode, 0)
 }
 
+func (q *quotaRefreshQueue) scheduleWebRetry(id uint64, delay time.Duration) {
+	// Spread the recovery wave across the existing bounded worker pool.
+	q.enqueueAfter(id, webSnapshotRetry, delay+time.Duration(rand.Int64N(int64(15*time.Second))))
+}
+
+func (q *quotaRefreshQueue) cancelWebRetry(id uint64) {
+	key := strconv.FormatUint(id, 10) + ":" + webSnapshotRetry
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if state := q.states[key]; state != nil && !state.running && !state.queued {
+		delete(q.states, key)
+	}
+}
+
 func (q *quotaRefreshQueue) enqueueAfter(id uint64, mode string, delay time.Duration) {
 	mode = strings.TrimSpace(mode)
 	if isWebImagineQuotaMode(mode) {
 		mode = accountdomain.QuotaGroupWebImagine
 	}
-	if id == 0 || (!isConsoleUsageQuotaMode(mode) && mode != "weekly" && mode != accountdomain.QuotaGroupWebImagine && !isWebChatQuotaMode(mode) && !q.isDeclaredMode(mode)) {
+	if id == 0 || (mode != webSnapshotRetry && !isConsoleUsageQuotaMode(mode) && mode != "weekly" && mode != accountdomain.QuotaGroupWebImagine && !isWebChatQuotaMode(mode) && !q.isDeclaredMode(mode)) {
 		return
 	}
 	key := strconv.FormatUint(id, 10) + ":" + mode
@@ -259,7 +278,11 @@ func (q *quotaRefreshQueue) refresh(parent context.Context, request quotaRefresh
 
 		started := time.Now()
 		timeout := quotaRefreshTimeout
-		if isConsoleUsageQuotaMode(request.mode) {
+		fullWeb := request.mode == webSnapshotRetry
+		if fullWeb {
+			// A full Web snapshot can include four sequential reads.
+			timeout = 4 * quotaRefreshTimeout
+		} else if isConsoleUsageQuotaMode(request.mode) {
 			// The Console adapter needs up to 45 s for its dashboard read.
 			// Match the catch-up lock budget instead of cutting it off at 30 s.
 			timeout = 2 * quotaRefreshTimeout
@@ -335,7 +358,18 @@ func (q *quotaRefreshQueue) refresh(parent context.Context, request quotaRefresh
 			minInterval = snapshotQuotaRefreshMinInterval
 		}
 		skipUpstream := false
-		if windows, err := q.accounts.GetQuotaWindows(ctx, []uint64{request.accountID}); err == nil {
+		if fullWeb {
+			if lookupErr != nil {
+				cancel()
+				q.deferRetry(request.key)
+				return
+			}
+			if credential.Provider != accountdomain.ProviderWeb {
+				cancel()
+				q.discard(parent, request, localGeneration, sharedGeneration, "account_inactive")
+				return
+			}
+		} else if windows, err := q.accounts.GetQuotaWindows(ctx, []uint64{request.accountID}); err == nil {
 			if consoleMode {
 				for _, window := range windows[request.accountID] {
 					if window.Mode == request.mode && window.SyncedAt != nil && q.now().UTC().Sub(window.SyncedAt.UTC()) < consoleQuotaRefreshMinInterval {
@@ -376,13 +410,20 @@ func (q *quotaRefreshQueue) refresh(parent context.Context, request quotaRefresh
 			}
 			release, acquired, refreshErr = q.lock.Acquire(ctx, lockKey, timeout)
 		}
-		if !skipUpstream && refreshErr == nil && acquired {
+		attempted := !skipUpstream && refreshErr == nil && acquired
+		if attempted {
 			refreshErr = q.syncMode(ctx, request.accountID, refreshMode)
 		}
 		if release != nil {
 			release()
 		}
 		cancel()
+		if fullWeb && attempted && refreshErr != nil {
+			// refreshFullQuota already reported the failure. Do not turn a
+			// one-shot recovery into a permanent retry loop.
+			q.discard(parent, request, localGeneration, sharedGeneration, "retry_failed")
+			return
+		}
 		if refreshErr != nil || !acquired {
 			// The account may be deleted after preflight but before a sync
 			// lookup or snapshot write. A missing row cannot recover on retry.
@@ -395,7 +436,7 @@ func (q *quotaRefreshQueue) refresh(parent context.Context, request quotaRefresh
 				return
 			}
 			minimum := quotaRetryMinimum(refreshErr)
-			if errors.Is(refreshErr, provider.ErrEgressBlocked) {
+			if errors.Is(refreshErr, provider.ErrEgressBlocked) && provider.ErrorHTTPStatusOrZero(refreshErr) == 0 {
 				// The adapter already logged the egress block once; every
 				// account behind it waits for the shared cool-down.
 				q.logger.Debug("quota_refresh_egress_blocked", "account_id", request.accountID, "mode", refreshMode, "retry_after", provider.ErrorRetryAfter(refreshErr))
@@ -539,6 +580,9 @@ func (q *quotaRefreshQueue) deferSuccess(key string, pending bool, interval time
 // requests within the same second. Keep Retry-After and exponential backoff.
 func quotaRetryMinimum(err error) time.Duration {
 	delay := provider.ErrorRetryAfter(err)
+	if provider.ErrorHTTPStatusOrZero(err) == 403 {
+		delay = max(delay, time.Minute)
+	}
 	var network net.Error
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network) && network.Timeout() {

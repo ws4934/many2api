@@ -16,7 +16,7 @@ import (
 type LogSink interface{ Enqueue(systemlog.Entry) }
 
 // WithSystemLogs preserves the caller's logger and adds a bounded, redacted
-// operational log stream. The HTTP middleware owns access-log filtering.
+// operational log stream. HTTP access events stay on the original logger.
 func WithSystemLogs(logger *slog.Logger, sink LogSink, instanceID string) *slog.Logger {
 	if logger == nil {
 		logger = slog.Default()
@@ -38,7 +38,7 @@ func (h *logHandler) Handle(ctx context.Context, record slog.Record) error {
 	if h.base.Enabled(ctx, record.Level) {
 		err = h.base.Handle(ctx, record)
 	}
-	if h.stored.Enabled(ctx, record.Level) {
+	if record.Message != systemlog.HTTPRequest && h.stored.Enabled(ctx, record.Level) {
 		_ = h.stored.Handle(ctx, record)
 	}
 	return err

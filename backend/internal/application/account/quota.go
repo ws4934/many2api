@@ -102,6 +102,10 @@ func (s *Service) ExhaustWebQuota(ctx context.Context, id uint64, mode string, r
 }
 
 func (s *Service) RefreshQuota(ctx context.Context, id uint64) ([]accountdomain.QuotaWindow, error) {
+	return s.refreshFullQuota(ctx, id, true)
+}
+
+func (s *Service) refreshFullQuota(ctx context.Context, id uint64, allowRetry bool) ([]accountdomain.QuotaWindow, error) {
 	startedAt := time.Now()
 	result, err, _ := s.quotaSyncs.Do("all:"+strconv.FormatUint(id, 10), func() (any, error) {
 		return s.refreshQuota(ctx, id)
@@ -121,6 +125,18 @@ func (s *Service) RefreshQuota(ctx context.Context, id uint64) ([]accountdomain.
 				source = value.Provider
 			}
 		}
+		if source == accountdomain.ProviderWeb && stage == "upstream" && !errors.Is(err, provider.ErrUnauthorized) {
+			// Only temporary refusals carry a retry delay. Never use a
+			// partial mode refresh to replace a failed whole snapshot.
+			if delay := provider.ErrorRetryAfter(err); allowRetry && delay > 0 && ctx.Err() == nil {
+				s.quotaRefresh.scheduleWebRetry(id, delay)
+			}
+			// The request that actually saw the challenge is logged. Don't
+			// generate one warning per background account gated by that exit.
+			if errors.Is(err, provider.ErrEgressBlocked) && provider.ErrorHTTPStatusOrZero(err) == 0 && requestmeta.RequestID(ctx) == "" {
+				return nil, err
+			}
+		}
 		// Every waiter needs its own correlation event even when singleflight
 		// coalesces this manual call with a background refresh.
 		s.logQuotaFailure(ctx, id, source, stage, startedAt, err)
@@ -128,6 +144,9 @@ func (s *Service) RefreshQuota(ctx context.Context, id uint64) ([]accountdomain.
 	}
 	if !ok {
 		return nil, fmt.Errorf("Provider 额度同步返回类型无效")
+	}
+	if refreshed.Credential.Provider == accountdomain.ProviderWeb && allowRetry {
+		s.quotaRefresh.cancelWebRetry(id)
 	}
 	if err := s.reconcileQuotaRecoveryWindows(ctx, refreshed.Credential.Provider, id, refreshed.Windows); err != nil {
 		s.logQuotaFailure(ctx, id, refreshed.Credential.Provider, "recovery", startedAt, err)

@@ -48,12 +48,15 @@ func TestSystemLogsRedactBoundPreserveContextAndStdout(t *testing.T) {
 		t.Fatalf("fields bytes=%d", len(encoded))
 	}
 }
-func TestFailedStaticAssetRequestsRemainVisible(t *testing.T) {
+func TestHTTPRequestsStayOnAccessStream(t *testing.T) {
+	var output bytes.Buffer
 	sink := &collectingSink{}
-	logger := WithSystemLogs(slog.New(slog.DiscardHandler), sink, "node")
-	logger.Error("http_request", "path", "/assets/missing.js", "status", 404)
-	if len(sink.entries) != 1 {
-		t.Fatalf("entries=%d", len(sink.entries))
+	logger := WithSystemLogs(slog.New(slog.NewJSONHandler(&output, nil)), sink, "node")
+	logger.Warn("http_request", "path", "/404.html", "status", 404)
+	logger.Error("http_request", "path", "/v1/responses", "status", 503)
+	logger.Error("quota_refresh_failed", "status", 403)
+	if strings.Count(output.String(), "http_request") != 2 || len(sink.entries) != 1 || sink.entries[0].Message != "quota_refresh_failed" {
+		t.Fatalf("events=%+v output=%s", sink.entries, output.String())
 	}
 }
 

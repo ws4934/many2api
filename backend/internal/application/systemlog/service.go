@@ -2,6 +2,7 @@ package systemlog
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -28,11 +29,22 @@ type Status struct {
 	MaxEntries    int        `json:"maxEntries"`
 }
 
+type clearResult struct {
+	count int64
+	err   error
+}
+
+type logWork struct {
+	entry logdomain.Entry
+	clear chan clearResult
+	ctx   context.Context
+}
+
 // Service isolates logging IO from inference. Full queues and failed writes are
 // counted rather than blocking the request or recursively logging a sink error.
 type Service struct {
 	repo       repository.SystemLogRepository
-	queue      chan logdomain.Entry
+	queue      chan logWork
 	stop, done chan struct{}
 	mu         sync.Mutex
 	closed     bool
@@ -40,7 +52,7 @@ type Service struct {
 }
 
 func NewService(repo repository.SystemLogRepository) *Service {
-	s := &Service{repo: repo, queue: make(chan logdomain.Entry, queueCapacity), stop: make(chan struct{}), done: make(chan struct{})}
+	s := &Service{repo: repo, queue: make(chan logWork, queueCapacity), stop: make(chan struct{}), done: make(chan struct{})}
 	go s.run()
 	return s
 }
@@ -52,7 +64,7 @@ func (s *Service) Enqueue(entry logdomain.Entry) {
 		return
 	}
 	select {
-	case s.queue <- entry:
+	case s.queue <- logWork{entry: entry}:
 	default:
 		s.status.Dropped++
 	}
@@ -70,6 +82,27 @@ func (s *Service) Status() Status {
 
 func (s *Service) List(ctx context.Context, query logdomain.Query) ([]logdomain.Entry, bool, error) {
 	return s.repo.ListSystemLogs(ctx, query)
+}
+
+// Clear runs on the writer's FIFO so an older buffered batch cannot be
+// inserted after the DELETE. Producers remain non-blocking during the delete.
+func (s *Service) Clear(ctx context.Context) (int64, error) {
+	reply := make(chan clearResult, 1)
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-s.stop:
+		return 0, errors.New("system log writer stopped")
+	case s.queue <- logWork{ctx: ctx, clear: reply}:
+	}
+	select {
+	case result := <-reply:
+		return result.count, result.err
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-s.done:
+		return 0, errors.New("system log writer stopped")
+	}
 }
 
 func (s *Service) Close() {
@@ -109,6 +142,27 @@ func (s *Service) run() {
 		s.mu.Unlock()
 		pending = pending[:0]
 	}
+	handle := func(work logWork) {
+		if work.clear == nil {
+			pending = append(pending, work.entry)
+			if len(pending) >= batchSize {
+				flush()
+			}
+			return
+		}
+		ctx, cancel := context.WithTimeout(work.ctx, 5*time.Second)
+		defer cancel()
+		count, err := s.repo.ClearSystemLogs(ctx)
+		if err == nil {
+			count += int64(len(pending))
+			clear(pending)
+			pending = pending[:0]
+			s.mu.Lock()
+			s.status.LastSavedAt = nil
+			s.mu.Unlock()
+		}
+		work.clear <- clearResult{count, err}
+	}
 	prune := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -125,11 +179,8 @@ func (s *Service) run() {
 	prune()
 	for {
 		select {
-		case entry := <-s.queue:
-			pending = append(pending, entry)
-			if len(pending) >= batchSize {
-				flush()
-			}
+		case work := <-s.queue:
+			handle(work)
 		case <-ticker.C:
 			if len(pending) > 0 {
 				flush()
@@ -139,8 +190,8 @@ func (s *Service) run() {
 		case <-s.stop:
 			for {
 				select {
-				case entry := <-s.queue:
-					pending = append(pending, entry)
+				case work := <-s.queue:
+					handle(work)
 				default:
 					flush()
 					return

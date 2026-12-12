@@ -87,3 +87,51 @@ func TestFailedLogWriteIsVisibleAndDoesNotLeakSecrets(t *testing.T) {
 		t.Fatalf("status=%+v", status)
 	}
 }
+
+func (r *testRepo) ClearSystemLogs(ctx context.Context) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if r.err != nil {
+		return 0, r.err
+	}
+	count := len(r.entries)
+	r.entries = nil
+	return int64(count), nil
+}
+
+func TestClearOrdersBufferedAndStoredEvents(t *testing.T) {
+	repo := &testRepo{}
+	service := NewService(repo)
+	defer service.Close()
+	for range batchSize + 3 {
+		service.Enqueue(logdomain.Entry{Message: "old"})
+	}
+	if n, err := service.Clear(t.Context()); err != nil || n != batchSize+3 {
+		t.Fatalf("clear: %d %v", n, err)
+	}
+	service.Enqueue(logdomain.Entry{Message: "new"})
+	service.Close()
+	if len(repo.entries) != 1 || repo.entries[0].Message != "new" {
+		t.Fatal(repo.entries)
+	}
+}
+
+func TestClearFailurePreservesPendingEvents(t *testing.T) {
+	repo := &testRepo{err: errors.New("busy")}
+	service := NewService(repo)
+	defer service.Close()
+	service.Enqueue(logdomain.Entry{Message: "keep"})
+	if _, err := service.Clear(t.Context()); err == nil {
+		t.Fatal("expected clear error")
+	}
+	repo.mu.Lock()
+	repo.err = nil
+	repo.mu.Unlock()
+	service.Close()
+	if len(repo.entries) != 1 {
+		t.Fatal(repo.entries)
+	}
+}

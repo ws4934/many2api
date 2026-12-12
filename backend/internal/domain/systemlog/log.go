@@ -3,6 +3,8 @@ package systemlog
 import "time"
 
 const (
+	// Access logs have their own output and must not crowd out system events.
+	HTTPRequest   = "http_request"
 	RetentionDays = 7
 	MaxEntries    = 10000
 )

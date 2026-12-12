@@ -12,6 +12,7 @@ import (
 	infraegress "github.com/chenyme/grok2api/backend/internal/infra/egress"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 	"github.com/chenyme/grok2api/backend/internal/infra/security"
+	"github.com/chenyme/grok2api/backend/internal/pkg/resultcache"
 	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
@@ -29,6 +30,8 @@ type Config struct {
 
 type Adapter struct {
 	videoNow        func() time.Time
+	quotaNow        func() time.Time
+	quotaPauses     *resultcache.Cache[quotaExit, time.Time]
 	mu              sync.RWMutex
 	cfg             Config
 	accountsBaseURL string
@@ -41,7 +44,7 @@ type Adapter struct {
 
 func NewAdapter(cfg Config, egress *infraegress.Manager, cipher *security.Cipher, states repository.ResponseRepository, assets provider.ImageAssetStore) *Adapter {
 	cfg = normalizedConfig(cfg)
-	return &Adapter{videoNow: time.Now, cfg: cfg, accountsBaseURL: officialAccountsBaseURL, egress: egress, cipher: cipher, states: states, assets: assets, logger: slog.Default()}
+	return &Adapter{videoNow: time.Now, quotaNow: time.Now, quotaPauses: resultcache.New[quotaExit, time.Time](512, 24*time.Hour), cfg: cfg, accountsBaseURL: officialAccountsBaseURL, egress: egress, cipher: cipher, states: states, assets: assets, logger: slog.Default()}
 }
 
 func (a *Adapter) SetLogger(logger *slog.Logger) {

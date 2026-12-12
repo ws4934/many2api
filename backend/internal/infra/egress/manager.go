@@ -133,6 +133,10 @@ func (l *Lease) InvalidateClearance() {
 	}
 }
 
+// IsProxyPool reports whether different accounts may use different exits
+// behind the same node. A refusal on one must not pause the others.
+func (l *Lease) IsProxyPool() bool { return l.proxyPool }
+
 func (l *Lease) Release() {
 	if l != nil && l.release != nil {
 		l.releaseOnce.Do(l.release)

@@ -36,7 +36,13 @@ export function logProbeNode(entry: SystemLog): string {
 }
 
 export function logReason(entry: SystemLog): string {
-  return typeof entry.fields.error === "string" ? entry.fields.error : "";
+  const error = typeof entry.fields.error === "string" ? entry.fields.error : "";
+  // Earlier Web quota snapshots joined identical auto and fast failures.
+  if (entry.message === "account_quota_sync_failed") {
+    const lines = error.split("\n");
+    if (lines.length === 2 && lines[0] === lines[1]) return lines[0];
+  }
+  return error;
 }
 
 export function logSummary(entry: SystemLog): string {

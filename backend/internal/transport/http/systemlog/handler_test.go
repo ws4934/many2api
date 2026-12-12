@@ -45,8 +45,11 @@ func TestSystemLogsRequireAdminAndExposeRedactedFailure(t *testing.T) {
 	defer service.Close()
 	logger := observability.WithSystemLogs(slog.New(slog.NewJSONHandler(io.Discard, nil)), service, "node")
 	logger.Warn("account_quota_sync_failed", "provider", "console", "account_id", 42, "request_id", "req-42", "error", "CF blocked; Authorization: Bearer secret-value")
-	// Close drains the queue and intentionally leaves reads available during shutdown.
+	// Drain the first writer; use a live writer on the same DB for DELETE.
 	service.Close()
+	service = logapp.NewService(relational.NewSystemLogRepository(db))
+	defer service.Close()
+	logger = observability.WithSystemLogs(slog.New(slog.NewJSONHandler(io.Discard, nil)), service, "node")
 	router := gin.New()
 	router.Use(middleware.RequestID(), middleware.AccessLog(logger))
 	group := router.Group("/api/admin/v1")
@@ -93,5 +96,32 @@ func TestSystemLogsRequireAdminAndExposeRedactedFailure(t *testing.T) {
 	}
 	if rec := request("/api/admin/v1/system/logs?accountId=99"); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"items":[]`) {
 		t.Fatal(rec.Body.String())
+	}
+
+	remove := func(path, token, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodDelete, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	const path = "/api/admin/v1/system/logs"
+	const all = `{"all":true}`
+	if rec := remove(path, "invalid", all); rec.Code != 401 {
+		t.Fatalf("unauthorized clear: %d", rec.Code)
+	}
+	if rec := remove(path, tokens.AccessToken, "{}"); rec.Code != 400 {
+		t.Fatalf("unconfirmed clear: %d", rec.Code)
+	}
+	if rec := remove(path+"?level=WARN", tokens.AccessToken, all); rec.Code != 400 {
+		t.Fatalf("filtered clear: %d", rec.Code)
+	}
+	logger.Error("pending", "error", "synthetic")
+	if rec := remove(path, tokens.AccessToken, all); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"deleted":2`) {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	if rec := request(path); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"items":[]`) {
+		t.Fatal(rec.Code, rec.Body.String())
 	}
 }

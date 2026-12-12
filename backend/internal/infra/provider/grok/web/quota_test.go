@@ -657,3 +657,61 @@ func TestSyncQuotaRejectsIncompleteBasicModes(t *testing.T) {
 		})
 	}
 }
+
+func TestWebQuotaForbiddenModesPreserveStatusWithoutDuplicatingReason(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(403)
+		_, _ = w.Write([]byte(`{"message":"forbidden","token":"never-log"}`))
+	}))
+	defer server.Close()
+	a, c := testMediaAdapter(t, server.URL)
+	nodes := &recordingWebEgressRepository{node: egressdomain.Node{ID: 7, Scope: egressdomain.ScopeWeb, Enabled: true, Health: 1}}
+	a.egress = infraegress.NewManager(nodes, a.cipher)
+	_, err := a.SyncQuota(t.Context(), c)
+	if provider.ErrorHTTPStatusOrZero(err) != 403 || errors.Is(err, provider.ErrUnauthorized) || errors.Is(err, provider.ErrEgressBlocked) {
+		t.Fatalf("wrong quota classification: %v", err)
+	}
+	if strings.Count(err.Error(), "403") != 1 || !strings.Contains(err.Error(), "auto") || !strings.Contains(err.Error(), "fast") || !strings.Contains(err.Error(), "#7") || strings.Contains(err.Error(), "never-log") {
+		t.Fatal(err)
+	}
+	if nodes.UpdateCount() != 0 {
+		t.Fatal("a permission response penalized the shared inference node")
+	}
+}
+
+func TestWebQuotaChallengePausesSharedReadsThenRecovers(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("Cf-Mitigated", "challenge")
+			w.Header().Set("Retry-After", "180")
+			http.Error(w, "<!doctype html><title>Just a moment...</title>", http.StatusForbidden)
+			return
+		}
+		if r.URL.Path == "/rest/media/imagine/quota_info" {
+			writeEmptyImagineQuota(w)
+			return
+		}
+		_, _ = w.Write([]byte(`{"totalQueries":7,"remainingQueries":4}`))
+	}))
+	defer server.Close()
+	a, c := testMediaAdapter(t, server.URL)
+	now := time.Now()
+	a.quotaNow = func() time.Time { return now }
+	_, err := a.SyncQuota(t.Context(), c)
+	if !errors.Is(err, provider.ErrEgressBlocked) || errors.Is(err, provider.ErrUnauthorized) || provider.ErrorHTTPStatusOrZero(err) != 403 || provider.ErrorRetryAfter(err) != 180*time.Second || calls.Load() != 1 {
+		t.Fatalf("first: calls=%d err=%v", calls.Load(), err)
+	}
+	c.ID++
+	for _, mode := range []string{"auto", "weekly", account.QuotaModeWebImagePro} {
+		if _, err := a.SyncQuotaMode(t.Context(), c, mode); !errors.Is(err, provider.ErrEgressBlocked) || calls.Load() != 1 {
+			t.Fatalf("mode %s calls=%d err=%v", mode, calls.Load(), err)
+		}
+	}
+	now = now.Add(181 * time.Second)
+	got, err := a.SyncQuota(t.Context(), c)
+	if err != nil || len(got.Windows) != 2 || calls.Load() != 4 {
+		t.Fatalf("recovery: %+v calls=%d err=%v", got, calls.Load(), err)
+	}
+}

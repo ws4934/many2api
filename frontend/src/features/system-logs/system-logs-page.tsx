@@ -1,10 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ChevronLeft, ChevronRight, Copy, Pause, Play, RefreshCw, Search } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertTriangle, ChevronLeft, ChevronRight, Copy, Pause, Play, RefreshCw, Search, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { useSearchParams } from "react-router-dom";
 
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -17,7 +18,7 @@ import { PageHeader } from "@/shared/components/page-header";
 import { useDebouncedValue } from "@/shared/hooks/use-debounced-value";
 import { cn } from "@/shared/lib/cn";
 import { formatCompactDateTime, formatNumber } from "@/shared/lib/format";
-import { getSystemLogs } from "./system-logs-api";
+import { clearSystemLogs, getSystemLogs } from "./system-logs-api";
 import { logAccountLabel, logProbeNode, logReason, logSummary, type LogFilters, type SystemLog } from "./system-logs-model";
 
 export function SystemLogsPage() {
@@ -32,11 +33,24 @@ export function SystemLogsPage() {
   const cursor = cursors[cursors.length - 1];
   const [live, setLive] = useState(true);
   const [selected, setSelected] = useState<SystemLog | null>(null);
+  const queryClient = useQueryClient();
+  const [clearOpen, setClearOpen] = useState(false);
+  const clearLogs = useMutation({
+    mutationFn: clearSystemLogs,
+    onSuccess: async ({ deleted }) => {
+      setSelected(null);
+      setPagination({ scope, cursors: [""] });
+      setClearOpen(false);
+      toast.success(t("systemLogs.cleared", { count: deleted }));
+      await queryClient.resetQueries({ queryKey: ["system-logs"] });
+    },
+    onError: () => toast.error(t("systemLogs.clearFailed")),
+  });
   const providers = useProviders().data ?? [];
   const query = useQuery({
     queryKey: ["system-logs", scope, cursor],
     queryFn: ({ signal }) => getSystemLogs(debounced, cursor, signal),
-    refetchInterval: live && !cursor && !selected ? 5000 : false,
+    refetchInterval: live && !cursor && !selected && !clearOpen ? 5000 : false,
     gcTime: 60_000,
   });
   const status = query.data?.status;
@@ -60,7 +74,24 @@ export function SystemLogsPage() {
       <Button variant="secondary" size="sm" onClick={() => { if (cursor) setPagination({ scope, cursors: [""] }); else void query.refetch(); }} disabled={query.isFetching}>
         <RefreshCw className={cn(query.isFetching && "animate-spin")} />{t("common.refresh")}
       </Button>
+      <Button variant="secondary" size="sm" className="bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive" onClick={() => setClearOpen(true)} disabled={clearLogs.isPending}>
+        <Trash2 />{t("systemLogs.clear")}
+      </Button>
     </>} />
+    <AlertDialog open={clearOpen} onOpenChange={(open) => { if (!clearLogs.isPending) setClearOpen(open); }}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t("systemLogs.clearTitle")}</AlertDialogTitle>
+          <AlertDialogDescription>{t("systemLogs.clearDescription")}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={clearLogs.isPending}>{t("common.cancel")}</AlertDialogCancel>
+          <AlertDialogAction className="bg-destructive text-white hover:bg-destructive/90" disabled={clearLogs.isPending} onClick={(event) => { event.preventDefault(); clearLogs.mutate(); }}>
+            {t(clearLogs.isPending ? "common.loading" : "systemLogs.clear")}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
     <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
       <p>{t("systemLogs.retention", { days: status?.retentionDays ?? 7, count: formatNumber(status?.maxEntries ?? 10000, i18n.language, 0) })}</p>
       <span className="flex items-center gap-2"><span className={cn("size-1.5 rounded-full", live && !cursor && !selected ? "bg-emerald-500" : "bg-muted-foreground/50")} />

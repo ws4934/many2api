@@ -16,3 +16,9 @@ it("shows the HTTP method, route and status instead of a wall of generic request
   const entry = { id: 2, createdAt: "2026-10-29T17:00:00Z", level: "ERROR", message: "http_request", instanceId: "node", provider: "", accountId: 0, accountName: "", requestId: "request-2", fields: { method: "POST", path: "/api/admin/v1/accounts/:id/refresh-quota", status: 503, duration_ms: 8 } };
   assert.equal(logSummary(entry), "POST /api/admin/v1/accounts/:id/refresh-quota · HTTP 503 · 8 ms");
 });
+
+it("collapses repeated historical Web quota errors without hiding different failures", () => {
+  const entry = { id: 1, createdAt: "2026-12-12T11:00:00Z", level: "WARN", message: "account_quota_sync_failed", instanceId: "", provider: "grok_web", accountId: 12, accountName: "", requestId: "", fields: { error: "HTTP 403\nHTTP 403" } };
+  assert.equal(logReason(entry), "HTTP 403");
+  assert.equal(logReason({ ...entry, fields: { error: "HTTP 403\nHTTP 502" } }), "HTTP 403\nHTTP 502");
+});

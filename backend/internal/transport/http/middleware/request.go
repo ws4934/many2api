@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chenyme/grok2api/backend/internal/domain/systemlog"
 	"github.com/chenyme/grok2api/backend/internal/infra/security"
 	"github.com/chenyme/grok2api/backend/internal/pkg/requestmeta"
 	"github.com/gin-gonic/gin"
@@ -146,8 +147,7 @@ func AccessLog(logger *slog.Logger) gin.HandlerFunc {
 			level = slog.LevelError
 		} else if c.Writer.Status() >= 400 {
 			level = slog.LevelWarn
-			// Keep unknown paths in the access stream without evicting
-			// application failures from the bounded system log.
+			// Random missing paths are routine access traffic, not warnings.
 			if c.Writer.Status() == http.StatusNotFound && c.FullPath() == "" && !applicationPath(path) {
 				level = slog.LevelInfo
 			}
@@ -159,7 +159,7 @@ func AccessLog(logger *slog.Logger) gin.HandlerFunc {
 				attrs = append(attrs, "account_id", id)
 			}
 		}
-		logger.Log(c.Request.Context(), level, "http_request", attrs...)
+		logger.Log(c.Request.Context(), level, systemlog.HTTPRequest, attrs...)
 	}
 }
 

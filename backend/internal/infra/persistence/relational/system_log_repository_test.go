@@ -207,3 +207,31 @@ func TestSQLiteSystemLogRetentionAndSinceCompareInstants(t *testing.T) {
 		t.Fatalf("stored time = %q, err=%v", saved, err)
 	}
 }
+
+func TestSystemLogsExcludeAccessHistoryAndClear(t *testing.T) {
+	dialectDatabases(t, func(t *testing.T, db *Database) {
+		ctx := t.Context()
+		repo := NewSystemLogRepository(db)
+		now := time.Now().UTC()
+		if err := db.db.Create(&systemLogModel{Level: "WARN", Message: "http_request", CreatedAt: now, FieldsJSON: "{}", RequestID: "legacy-404"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.AppendSystemLogs(ctx, []systemlog.Entry{{Level: "ERROR", Message: "http_request", CreatedAt: now, RequestID: "new-http"}, {Level: "WARN", Message: "quota_failed", CreatedAt: now}}); err != nil {
+			t.Fatal(err)
+		}
+		logs, more, err := repo.ListSystemLogs(ctx, systemlog.Query{Limit: 1, RequestID: "legacy-404"})
+		if err != nil || more || len(logs) != 0 {
+			t.Fatal(logs, more, err)
+		}
+		var count int64
+		if err := db.db.Model(&systemLogModel{}).Where("request_id = ?", "new-http").Count(&count).Error; err != nil || count != 0 {
+			t.Fatal(count, err)
+		}
+		if n, err := repo.ClearSystemLogs(ctx); err != nil || n < 2 {
+			t.Fatal(n, err)
+		}
+		if n, err := repo.ClearSystemLogs(ctx); err != nil || n != 0 {
+			t.Fatal(n, err)
+		}
+	})
+}

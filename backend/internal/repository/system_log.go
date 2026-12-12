@@ -10,5 +10,6 @@ import (
 type SystemLogRepository interface {
 	AppendSystemLogs(context.Context, []systemlog.Entry) error
 	ListSystemLogs(context.Context, systemlog.Query) ([]systemlog.Entry, bool, error)
+	ClearSystemLogs(context.Context) (int64, error)
 	PruneSystemLogs(context.Context, time.Time, int) error
 }

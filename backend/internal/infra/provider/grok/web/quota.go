@@ -5,15 +5,11 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"math"
-	"net/http"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
-	domainegress "github.com/chenyme/grok2api/backend/internal/domain/egress"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 	"google.golang.org/protobuf/encoding/protowire"
 )
@@ -23,14 +19,14 @@ const weeklyQuotaMode = "weekly"
 func (a *Adapter) SyncQuota(ctx context.Context, credential account.Credential) (provider.QuotaSnapshot, error) {
 	chatWindows := make([]account.QuotaWindow, 0, 2)
 	autoWindow, autoErr := a.SyncQuotaMode(ctx, credential, "auto")
-	if errors.Is(autoErr, provider.ErrUnauthorized) {
+	if stopQuotaSync(autoErr) {
 		return provider.QuotaSnapshot{}, autoErr
 	}
 	if autoErr == nil {
 		chatWindows = append(chatWindows, autoWindow)
 	}
 	fastWindow, fastErr := a.SyncQuotaMode(ctx, credential, "fast")
-	if errors.Is(fastErr, provider.ErrUnauthorized) {
+	if stopQuotaSync(fastErr) {
 		return provider.QuotaSnapshot{}, fastErr
 	}
 	if fastErr == nil {
@@ -43,7 +39,7 @@ func (a *Adapter) SyncQuota(ctx context.Context, credential account.Credential) 
 	tier, _ := resolveWebTierFromQuota(credential.WebTier, chatWindows, false)
 	paid := tier == account.WebTierSuper || tier == account.WebTierHeavy
 	if !paid && (autoErr != nil || fastErr != nil) {
-		return provider.QuotaSnapshot{}, errors.Join(autoErr, fastErr)
+		return provider.QuotaSnapshot{}, joinQuotaErrors(autoErr, fastErr)
 	}
 	imagineSnapshot, err := a.SyncQuotaGroup(ctx, credential, account.QuotaGroupWebImagine)
 	if err != nil {
@@ -69,46 +65,10 @@ func (a *Adapter) SyncQuotaGroup(ctx context.Context, credential account.Credent
 	if group != account.QuotaGroupWebImagine {
 		return provider.QuotaGroupSnapshot{}, fmt.Errorf("unsupported Web quota group %q", group)
 	}
-	cfg := a.config()
-	token, err := a.cipher.Decrypt(credential.EncryptedAccessToken)
+	body, err := a.readQuota(ctx, credential, group, "/rest/media/imagine/quota_info", []byte("{}"))
 	if err != nil {
 		return provider.QuotaGroupSnapshot{}, err
 	}
-	lease, err := a.egress.AcquireCredential(ctx, domainegress.ScopeWeb, credential)
-	if err != nil {
-		return provider.QuotaGroupSnapshot{}, err
-	}
-	defer lease.Release()
-	endpoint := cfg.BaseURL + "/rest/media/imagine/quota_info"
-	requestCtx, cancel := context.WithTimeout(ctx, time.Duration(cfg.QuotaTimeoutSeconds)*time.Second)
-	defer cancel()
-	request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, endpoint, bytes.NewReader([]byte("{}")))
-	if err != nil {
-		return provider.QuotaGroupSnapshot{}, err
-	}
-	request.Header = buildHeaders(token, lease, "application/json")
-	applyAppHeaders(request.Header, cfg.BaseURL, cfg.BaseURL+"/imagine")
-	response, err := lease.DoDeferredForbidden(request)
-	if err != nil {
-		a.egress.Feedback(ctx, lease.NodeID, 0, err)
-		return provider.QuotaGroupSnapshot{}, err
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
-	_ = response.Body.Close()
-	if err != nil {
-		return provider.QuotaGroupSnapshot{}, err
-	}
-	if response.StatusCode == http.StatusUnauthorized {
-		return provider.QuotaGroupSnapshot{}, provider.ErrUnauthorized
-	}
-	if response.StatusCode == http.StatusForbidden && provider.IsDefinitiveAccountBlockBody(body) {
-		return provider.QuotaGroupSnapshot{}, fmt.Errorf("%w: account blocked", provider.ErrUnauthorized)
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		a.egress.Feedback(ctx, lease.NodeID, response.StatusCode, nil)
-		return provider.QuotaGroupSnapshot{}, fmt.Errorf("Grok Web Imagine 配额接口返回 %d", response.StatusCode)
-	}
-	a.egress.Feedback(ctx, lease.NodeID, response.StatusCode, nil)
 	now := time.Now().UTC()
 	windows, err := decodeImagineQuotaSnapshot(body, credential.ID, now)
 	if err != nil {
@@ -293,51 +253,11 @@ func (a *Adapter) SyncQuotaMode(ctx context.Context, credential account.Credenti
 		}
 		return account.QuotaWindow{}, fmt.Errorf("imagine 配额响应缺少 %s", mode)
 	}
-	cfg := a.config()
-	token, err := a.cipher.Decrypt(credential.EncryptedAccessToken)
-	if err != nil {
-		return account.QuotaWindow{}, err
-	}
-	lease, err := a.egress.AcquireCredential(ctx, domainegress.ScopeWeb, credential)
-	if err != nil {
-		return account.QuotaWindow{}, err
-	}
-	defer lease.Release()
 	payload, _ := json.Marshal(map[string]string{"modelName": mode})
-	requestCtx, cancel := context.WithTimeout(ctx, time.Duration(cfg.QuotaTimeoutSeconds)*time.Second)
-	defer cancel()
-	endpoint := cfg.BaseURL + "/rest/rate-limits"
-	request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	body, err := a.readQuota(ctx, credential, mode, "/rest/rate-limits", payload)
 	if err != nil {
 		return account.QuotaWindow{}, err
 	}
-	request.Header = buildHeaders(token, lease, "application/json")
-	applyAppHeaders(request.Header, cfg.BaseURL, cfg.BaseURL+"/")
-	response, err := lease.DoDeferredForbidden(request)
-	if err != nil {
-		a.egress.Feedback(ctx, lease.NodeID, 0, err)
-		return account.QuotaWindow{}, err
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
-	_ = response.Body.Close()
-	if err != nil {
-		return account.QuotaWindow{}, err
-	}
-	if response.StatusCode == http.StatusForbidden && !provider.IsDefinitiveAccountBlockBody(body) {
-		lease.InvalidateClearance()
-	}
-
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		if response.StatusCode == http.StatusUnauthorized {
-			return account.QuotaWindow{}, provider.ErrUnauthorized
-		}
-		if response.StatusCode == http.StatusForbidden && provider.IsDefinitiveAccountBlockBody(body) {
-			return account.QuotaWindow{}, fmt.Errorf("%w: account blocked", provider.ErrUnauthorized)
-		}
-		a.egress.Feedback(ctx, lease.NodeID, response.StatusCode, nil)
-		return account.QuotaWindow{}, fmt.Errorf("Grok Web 额度接口返回 %d", response.StatusCode)
-	}
-	a.egress.Feedback(ctx, lease.NodeID, response.StatusCode, nil)
 	var value struct {
 		WindowSizeSeconds int `json:"windowSizeSeconds"`
 		RemainingQueries  int `json:"remainingQueries"`
@@ -361,59 +281,11 @@ func (a *Adapter) SyncQuotaMode(ctx context.Context, credential account.Credenti
 }
 
 func (a *Adapter) syncWeeklyCredits(ctx context.Context, credential account.Credential) (account.QuotaWindow, error) {
-	cfg := a.config()
-	token, err := a.cipher.Decrypt(credential.EncryptedAccessToken)
+	body, err := a.readQuota(ctx, credential, weeklyQuotaMode, "/grok_api_v2.GrokBuildBilling/GetGrokCreditsConfig", []byte{0, 0, 0, 0, 0})
 	if err != nil {
 		return account.QuotaWindow{}, err
 	}
-	lease, err := a.egress.AcquireCredential(ctx, domainegress.ScopeWeb, credential)
-	if err != nil {
-		return account.QuotaWindow{}, err
-	}
-	defer lease.Release()
-
-	requestCtx, cancel := context.WithTimeout(ctx, time.Duration(cfg.QuotaTimeoutSeconds)*time.Second)
-	defer cancel()
-	endpoint := cfg.BaseURL + "/grok_api_v2.GrokBuildBilling/GetGrokCreditsConfig"
-	request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, endpoint, bytes.NewReader([]byte{0, 0, 0, 0, 0}))
-	if err != nil {
-		return account.QuotaWindow{}, err
-	}
-	request.Header = buildHeaders(token, lease, "application/grpc-web+proto")
-	applyAppHeaders(request.Header, cfg.BaseURL, cfg.BaseURL+"/")
-	request.Header.Del("x-xai-request-id")
-	request.Header.Set("x-grpc-web", "1")
-	request.Header.Set("x-user-agent", "connect-es/2.1.1")
-
-	response, err := lease.DoDeferredForbidden(request)
-	if err != nil {
-		a.egress.Feedback(ctx, lease.NodeID, 0, err)
-		return account.QuotaWindow{}, err
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
-	if err != nil {
-		return account.QuotaWindow{}, err
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		if response.StatusCode == http.StatusUnauthorized {
-			return account.QuotaWindow{}, provider.ErrUnauthorized
-		}
-		if response.StatusCode == http.StatusForbidden && provider.IsDefinitiveAccountBlockBody(body) {
-			return account.QuotaWindow{}, fmt.Errorf("%w: account blocked", provider.ErrUnauthorized)
-		}
-		if response.StatusCode == http.StatusForbidden {
-			lease.InvalidateClearance()
-		}
-		a.egress.Feedback(ctx, lease.NodeID, response.StatusCode, nil)
-		return account.QuotaWindow{}, fmt.Errorf("Grok Web 周额度接口返回 %d", response.StatusCode)
-	}
-	window, err := parseWeeklyCreditsResponse(body, credential.ID, time.Now().UTC())
-	if err != nil {
-		return account.QuotaWindow{}, err
-	}
-	a.egress.Feedback(ctx, lease.NodeID, response.StatusCode, nil)
-	return window, nil
+	return parseWeeklyCreditsResponse(body, credential.ID, time.Now().UTC())
 }
 
 func parseWeeklyCreditsResponse(body []byte, accountID uint64, syncedAt time.Time) (account.QuotaWindow, error) {

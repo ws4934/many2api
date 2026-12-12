@@ -15,8 +15,33 @@ import (
 
 type Handler struct{ service *logapp.Service }
 
-func NewHandler(service *logapp.Service) *Handler   { return &Handler{service: service} }
-func (h *Handler) Register(router *gin.RouterGroup) { router.GET("/system/logs", h.list) }
+func NewHandler(service *logapp.Service) *Handler { return &Handler{service: service} }
+func (h *Handler) Register(router *gin.RouterGroup) {
+	router.GET("/system/logs", h.list)
+	router.DELETE("/system/logs", h.clear)
+}
+
+func (h *Handler) clear(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	if h.service == nil {
+		response.Error(c, http.StatusServiceUnavailable, "systemLogsUnavailable", "系统日志暂不可用")
+		return
+	}
+	var input struct {
+		All bool `json:"all"`
+	}
+	if c.Request.URL.RawQuery != "" || c.ShouldBindJSON(&input) != nil || !input.All {
+		response.Error(c, http.StatusBadRequest, "invalidSystemLogClear", "请确认清空全部系统日志")
+		return
+	}
+	deleted, err := h.service.Clear(c.Request.Context())
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "systemLogsClearFailed", "清空系统日志失败")
+		return
+	}
+	response.Success(c, http.StatusOK, gin.H{"deleted": deleted})
+}
+
 func (h *Handler) list(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	if h.service == nil {

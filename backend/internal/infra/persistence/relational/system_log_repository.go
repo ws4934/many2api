@@ -39,7 +39,7 @@ func (r *SystemLogRepository) AppendSystemLogs(ctx context.Context, entries []sy
 	rows := make([]systemLogModel, 0, len(entries))
 	var accountIDs []uint64
 	for _, entry := range entries {
-		if entry.Level != "WARN" && entry.Level != "ERROR" {
+		if entry.Message == systemlog.HTTPRequest || (entry.Level != "WARN" && entry.Level != "ERROR") {
 			continue
 		}
 		if entry.AccountID != 0 {
@@ -74,7 +74,7 @@ func (r *SystemLogRepository) AppendSystemLogs(ctx context.Context, entries []sy
 
 func (r *SystemLogRepository) ListSystemLogs(ctx context.Context, input systemlog.Query) ([]systemlog.Entry, bool, error) {
 	limit := min(max(input.Limit, 1), 200)
-	query := r.db.db.WithContext(ctx).Model(&systemLogModel{}).Where("level IN ?", []string{"WARN", "ERROR"})
+	query := r.db.db.WithContext(ctx).Model(&systemLogModel{}).Where("level IN ? AND message <> ?", []string{"WARN", "ERROR"}, systemlog.HTTPRequest)
 	if input.BeforeID > 0 {
 		query = query.Where("id < ?", input.BeforeID)
 	}
@@ -131,6 +131,11 @@ func (r *SystemLogRepository) ListSystemLogs(ctx context.Context, input systemlo
 		values = append(values, systemlog.Entry{ID: row.ID, CreatedAt: row.CreatedAt, Level: row.Level, Message: row.Message, InstanceID: row.InstanceID, Provider: row.Provider, AccountID: row.AccountID, AccountName: row.AccountName, RequestID: row.RequestID, Fields: fields})
 	}
 	return values, hasMore, nil
+}
+
+func (r *SystemLogRepository) ClearSystemLogs(ctx context.Context) (int64, error) {
+	result := r.db.db.WithContext(ctx).Exec("DELETE FROM system_logs")
+	return result.RowsAffected, result.Error
 }
 
 // Keep the newest rows globally across instances. No inference/audit tables are touched.
