@@ -11,6 +11,7 @@ import (
 var mediaReport = regexp.MustCompile(`(?i)\.(?:webp|png|jpe?g|mp4|webm|mov)\b|imagine_media|deliverable|artifact|verified\s+generated|` +
 	`(?:视频|影片|短片|图片|图像)[^。！？!?\n]{0,40}(?:已(?:经)?(?:成功)?生成|生成(?:成功|好了|完毕|完成)|已(?:经)?完成|做好了|正在|处理中|加载)|` +
 	`(?:已(?:经)?(?:成功)?生成|生成好了|生成完毕|已完成|做好了|正在生成|正在制作|正在渲染|等待附件|正在上传)|` +
+	`(?:^|[。.!！\n])\s*我?已经?按照?[^，,。.!！？?；;\n]{1,48}(?:作为|用作)(?:第一帧|首帧)(?:参考图)?生成了?(?:视频)?\s*(?:[，,。.!！；;]|$)|` +
 	`\b(?:video|clip|image|picture|animation)\b[^.\n]{0,60}\b(?:generated|created|rendered|completed|ready|processing|loading)\b|` +
 	`\b(?:generating|creating|rendering|uploading|generated|created|rendered|completed)\b[^.\n]{0,32}\b(?:video|clip|image|picture|animation)\b`)
 

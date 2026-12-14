@@ -219,3 +219,69 @@ func TestViewerOriginalValidatesBytesAndSkipsEchoes(t *testing.T) {
 		})
 	}
 }
+
+// Neither a mislabeled placeholder nor an uploaded video under a new URL
+// is a deliverable. The next result belongs to the same submission.
+func TestViewerVideoWaitsForRealResult(t *testing.T) {
+	original := referenceMP4(1000, "isom")
+	result := referenceMP4(6000, "isom")
+	var selected []byte
+	var polls int
+	var closed atomic.Int32
+	p := runtimePage(t, func(fn string, args []json.RawMessage) any {
+		switch fn {
+		case "media":
+			var baseline []string
+			_ = json.Unmarshal(args[1], &baseline)
+			poster := "blob:first"
+			if slices.Contains(baseline, poster) {
+				poster = "blob:second"
+			}
+			return map[string]any{"poster": poster, "pending": 1, "path": "/thread/00000000-0000-0000-0000-000000000001"}
+		case "openViewer":
+			if len(args) != 3 || string(args[2]) != `"video"` {
+				t.Errorf("wrong viewer: %s", args)
+			}
+			return true
+		case "viewerVideo":
+			polls++
+			if polls <= 2 {
+				return foundMedia{Src: "blob:placeholder"}
+			}
+			if closed.Load() == 0 {
+				return foundMedia{Src: "blob:echo"}
+			}
+			return foundMedia{Src: "blob:result"}
+		case "grab":
+			switch string(args[0]) {
+			case `"blob:placeholder"`:
+				selected = []byte("<html>loading</html>")
+			case `"blob:echo"`:
+				selected = original
+			case `"blob:result"`:
+				selected = result
+			default:
+				t.Errorf("unexpected download: %s", args[0])
+			}
+			return map[string]any{"size": len(selected), "type": "video/mp4"}
+		case "chunk":
+			return base64.StdEncoding.EncodeToString(selected)
+		case "drop":
+			return true
+		case "closeViewer":
+			closed.Add(1)
+			return nil
+		default:
+			t.Errorf("unexpected helper %s", fn)
+			return nil
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	reports := 0
+	job := mediaJob{Kind: mediaVideo, InputDigests: []string{mediaDigest(original)}, OnThread: func(string) error { reports++; return nil }}
+	file, err := p.waitGeneratedMedia(ctx, job, nil, time.Now())
+	if err != nil || !bytes.Equal(file.Data, result) || reports != 1 || closed.Load() != 2 {
+		t.Fatalf("bytes=%d reports=%d closed=%d err=%v", len(file.Data), reports, closed.Load(), err)
+	}
+}

@@ -1,6 +1,6 @@
 // Page helpers for the muse.ai web app. Every CDP call evaluates
 // (<this file>).<name>(...args), so nothing lives in the page between calls
-// except buffers parked on window under a random key (putChunk, grab).
+// except buffers and viewer state parked on window under random keys.
 ({
   bubbles() { return [...document.querySelectorAll('div[class*="hatch-chat-groupable-bubble"]')]; },
   isUser(b) { return /chat-user-bubble/.test(b.className || ''); },
@@ -266,20 +266,32 @@
     return '';
   },
 
-  // sources lists every result attachment source already on the page.
+  videoSrc(v) {
+    return v.currentSrc || v.src || v.querySelector('source[src]')?.src || '';
+  },
   sources() {
     return [...document.querySelectorAll('[data-testid^="hatch-chat-attachment-presentation-"] :is(img,video)')]
-      .map((m) => m.currentSrc || m.src).filter(Boolean);
+      .map(m => m.tagName === 'VIDEO' ? this.videoSrc(m) : m.currentSrc || m.src).filter(Boolean);
   },
-  // media finds the newest loaded result attachment of kind after the latest
-  // user bubble, skipping baseline sources, plus the chat state.
-  media(kind, baseline) {
+  resultCards(kind) {
     const ref = this.lastUser();
-    const all = [...document.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-' + kind + '"]')]
-      .filter((a) => !a.closest('[class*="chat-user-bubble"]') && this.after(a, ref));
-    // Videos mount their <video> only when scrolled into view.
+    return [...document.querySelectorAll('[data-testid^="hatch-chat-attachment-presentation-"]')].filter(a => {
+      if (!this.after(a, ref) || a.closest('form,aside,[data-testid="hatch-side-chats-panel-shell"],[class*="chat-user-bubble"],[role=dialog],[aria-modal=true],dialog')) return false;
+      const video = a.matches('[data-hatch-video-wrapper]') || a.querySelector('[data-hatch-video-wrapper],video');
+      return video ? kind === 'video' : a.dataset.testid === 'hatch-chat-attachment-presentation-' + kind;
+    });
+  },
+  videoPoster(card) {
+    const wrapper = card.querySelector('[data-hatch-video-wrapper]') || card;
+    return wrapper.matches('img') ? wrapper : wrapper.querySelector('img');
+  },
+  // Look only at results of the latest turn. Some videos mount on scroll;
+  // others never mount in chat, even after generation finishes.
+  media(kind, baseline) {
+    const all = this.resultCards(kind);
     if (all.length) all[all.length - 1].scrollIntoView({ block: 'center' });
     let ready = null;
+    let poster = '';
     let pending = 0;
     for (const a of all) {
       let src = '';
@@ -291,36 +303,62 @@
       } else {
         // Never wait for metadata: the headless shell cannot decode H.264.
         const v = a.querySelector('video');
-        if (v) { src = v.currentSrc || v.src || (v.querySelector('source[src]') || {}).src || ''; w = v.videoWidth; h = v.videoHeight; }
+        if (v) { src = this.videoSrc(v); w = v.videoWidth; h = v.videoHeight; }
+        if (!src) {
+          const img = this.videoPoster(a);
+          const preview = img && (img.currentSrc || img.src);
+          if (preview && baseline.includes(preview)) continue;
+          if (preview) { poster = preview; ready = null; }
+        }
       }
       if (src && baseline.includes(src)) continue;
-      if (src) ready = { src, w, h };
+      if (src) { ready = { src, w, h }; poster = ''; }
       else pending++;
     }
-    return Object.assign(this.chat(), { ready, pending });
+    return Object.assign(this.chat(), { ready, pending, poster });
   },
   // Only a new viewer opened by the exact result may supply the original.
-  openViewer(src, key) {
-    const ref = this.lastUser();
-    const card = '[data-testid="hatch-chat-attachment-presentation-image"]';
-    const img = [...document.querySelectorAll(card + ' img')].findLast((i) =>
-      (i.currentSrc || i.src) === src && this.after(i, ref) && !i.closest('div[class*="chat-user-bubble"]'));
+  openViewer(src, key, kind = 'image') {
+    const img = this.resultCards(kind).flatMap(a => kind === 'video' ? [this.videoPoster(a)] : [...a.querySelectorAll('img')])
+      .findLast(i => i && (i.currentSrc || i.src) === src && this.visible(i));
     const button = img?.closest('button,[role=button]');
-    if (!button || !img.closest(card).contains(button) || button.matches(':disabled,[aria-disabled=true]') || button.closest('[inert]')) return false;
-    const selector = '[role=dialog],[aria-modal=true],dialog[open],[data-testid*="image-viewer"]';
+    if (!button || !img.closest('[data-testid^="hatch-chat-attachment-presentation-"]').contains(button)
+      || button.matches(':disabled,[aria-disabled=true]') || button.closest('[inert]') || getComputedStyle(button).visibility !== 'visible') return false;
+    const selector = '[role=dialog],[aria-modal=true],dialog[open],[data-testid*="' + kind + '-viewer"]';
+    const existing = kind === 'video' ? [...document.querySelectorAll('video')].map(v => this.videoSrc(v))
+      : [...document.images].map(i => i.currentSrc || i.src);
     window[key] = {
       selector,
       previous: new Set([...document.querySelectorAll(selector)].filter(e => this.visible(e))),
-      existing: new Set([...document.images].map(i => i.currentSrc || i.src)),
+      existing: new Set([...existing, src]),
     };
     button.click();
     return true;
   },
+  currentViewer(state) {
+    if (!state.viewer?.isConnected) {
+      state.viewer = [...document.querySelectorAll(state.selector)].find(e => this.visible(e) && !state.previous.has(e));
+    }
+    return state.viewer;
+  },
+  viewerVideo(key, baseline) {
+    const state = window[key];
+    const viewer = this.currentViewer(state);
+    if (!viewer) return null;
+    let best = null;
+    for (const v of viewer.querySelectorAll('video')) {
+      const src = this.videoSrc(v);
+      if (!src || state.existing.has(src) || baseline.includes(src) || !this.visible(v)
+        || getComputedStyle(v).visibility !== 'visible' || v.closest('aside,[data-testid^="hatch-chat-attachment-presentation-"]')) continue;
+      if (best && best.src !== src) return null;
+      best = { src, w: v.videoWidth, h: v.videoHeight };
+    }
+    return best;
+  },
   viewerImage(key, w, h) {
     const state = window[key];
-    const viewer = [...document.querySelectorAll(state.selector)].find(e => this.visible(e) && !state.previous.has(e));
+    const viewer = this.currentViewer(state);
     if (!viewer) return null;
-    state.viewer = viewer;
     let best = null;
     for (const img of viewer.querySelectorAll('img')) {
       const url = img.currentSrc || img.src;

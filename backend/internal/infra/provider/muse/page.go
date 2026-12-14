@@ -334,17 +334,15 @@ func (p *page) waitReply(ctx context.Context, sentAt time.Time, onText func(stri
 
 type mediaState struct {
 	chatState
-	Ready *struct {
-		Src string `json:"src"`
-		W   int    `json:"w"`
-		H   int    `json:"h"`
-	} `json:"ready"`
-	Pending int `json:"pending"`
+	Ready   *foundMedia `json:"ready"`
+	Pending int         `json:"pending"`
+	Poster  string      `json:"poster"`
 }
 
 type foundMedia struct {
-	Src  string
-	W, H int
+	Src        string
+	W, H       int
+	downloaded *mediaFile // viewer blobs can be revoked on close
 }
 
 // waitMedia waits for a new result attachment of job.Kind. A zero sentAt
@@ -357,6 +355,8 @@ func (p *page) waitMedia(ctx context.Context, job mediaJob, baseline []string, s
 	reported := resumed
 	var trace string
 	var textWait mediaTextWait
+	var lastPoster string
+	var nextViewer time.Time
 	started := time.Now()
 	for {
 		var st mediaState
@@ -387,10 +387,22 @@ func (p *page) waitMedia(ctx context.Context, job mediaJob, baseline []string, s
 			} else if st.MD != "" && !st.Stuck {
 				job.reportProgress(40)
 			}
-			if st.Ready != nil {
-				return foundMedia{Src: st.Ready.Src, W: st.Ready.W, H: st.Ready.H}, nil
+			if st.Ready != nil && st.Ready.Src != "" {
+				return *st.Ready, nil
 			}
-			if !resumed && st.MD == "" && st.Stuck && time.Since(sentAt) > 30*time.Second {
+			if job.Kind == mediaVideo && st.Poster != "" && (lastPoster != st.Poster || !time.Now().Before(nextViewer)) {
+				file, err := p.viewerVideo(ctx, st.Poster, baseline)
+				if err != nil && fatal(ctx, err) {
+					return foundMedia{}, err
+				}
+				if file != nil {
+					return foundMedia{Src: st.Poster, downloaded: file}, nil
+				}
+				p.log.Debug("muse video viewer not ready", "path", st.Path, "since_start", time.Since(started).Round(time.Millisecond))
+				// Keep checking for inline video while the viewer cools down.
+				lastPoster, nextViewer = st.Poster, time.Now().Add(20*time.Second)
+			}
+			if !resumed && st.Pending == 0 && st.MD == "" && st.Stuck && time.Since(sentAt) > 30*time.Second {
 				return foundMedia{}, fmt.Errorf("%w: page still shows the message as sending", errNotDelivered)
 			}
 			if err := textWait.failure(ctx, st, time.Now(), job, reported); err != nil {

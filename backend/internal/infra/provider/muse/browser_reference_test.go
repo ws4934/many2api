@@ -230,3 +230,61 @@ func TestLiveComposerSendInterruptedAfterClick(t *testing.T) {
 		t.Fatalf("sent %d times: %v", counter.Result.Value, err)
 	}
 }
+
+// Muse now mounts a poster in chat and creates the video blob only while
+// the result viewer is open. This fixture intentionally has no decodable
+// frames: headless-shell cannot supply H.264 playback metadata.
+func TestLiveLazyVideoViewer(t *testing.T) {
+	p := blankPage(t, liveEngine(t))
+	for _, resume := range []bool{false, true} {
+		t.Run(fmt.Sprint("resume=", resume), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			want := referenceMP4(6000, "isom")
+			expr := fmt.Sprintf(`(()=>{
+				const url=(base64)=>URL.createObjectURL(new Blob([Uint8Array.from(atob(base64),c=>c.charCodeAt(0))],{type:"application/octet-stream"}));
+				const card=(id)=>'<div data-testid="hatch-chat-attachment-presentation-video"><button id="'+id+'" data-hatch-video-wrapper data-hatch-video-ready="false"><img src="data:image/png;base64,AA=="></button></div>';
+				document.body.innerHTML='<div role="dialog" id="old"><video></video></div>'+card('history')+
+					'<div class="hatch-chat-groupable-bubble chat-user-bubble">make a video'+card('upload')+'</div>'+
+					'<div class="hatch-chat-groupable-bubble hatch-agent-bubble-bg"><p>视频已生成。</p>'+card('result')+'</div>'+
+					'<aside>'+card('sidebar')+'</aside><button id="send" aria-label="Send">Send</button>';
+				if (%t) document.getElementById("result").parentElement.dataset.testid="hatch-chat-attachment-presentation-file";
+				window.clicks=[];
+				document.body.onclick=e=>window.clicks.push(e.target.id);
+				const stale=url(%q);
+				document.getElementById('old').firstChild.src=stale;
+				document.getElementById('result').onclick=()=>{
+					const d=document.createElement("div");d.setAttribute("role","dialog");d.id="viewer";
+					d.innerHTML='<button id="download">Download</button><video><source></video>';
+					document.body.append(d);
+					const video=d.querySelector("video");
+					video.firstChild.src=stale;
+					const fresh=url(%q);
+					setTimeout(()=>{ video.firstChild.src=fresh; video.load() },250);
+					d.onkeydown=e=>{if(e.key==='Escape'){URL.revokeObjectURL(fresh);d.remove()}};
+				};
+			})()`, resume, base64.StdEncoding.EncodeToString(referenceMP4(1000, "isom")), base64.StdEncoding.EncodeToString(want))
+			if err := p.cmd(ctx, "Runtime.evaluate", map[string]any{"expression": expr}, nil); err != nil {
+				t.Fatal(err)
+			}
+			var progress []int
+			job := mediaJob{Kind: mediaVideo, OnProgress: func(v int) { progress = append(progress, v) }}
+			var file mediaFile
+			var err error
+			if resume {
+				job.Thread = "/thread/00000000-0000-0000-0000-000000000001"
+				file, err = p.generateTurn(ctx, job)
+			} else {
+				file, err = p.waitGeneratedMedia(ctx, job, nil, time.Now())
+			}
+			if err != nil || !bytes.Equal(file.Data, want) || file.MIME != "video/mp4" {
+				t.Fatalf("video bytes=%d type=%q progress=%v err=%v", len(file.Data), file.MIME, progress, err)
+			}
+			var result struct{ Result struct{ Value bool } }
+			check := `JSON.stringify(window.clicks)==='["result"]' && !!document.getElementById('old') && !document.getElementById('viewer')`
+			if err := p.cmd(ctx, "Runtime.evaluate", map[string]any{"expression": check, "returnByValue": true}, &result); err != nil || !result.Result.Value {
+				t.Fatalf("unexpected click or viewer leaked: %v", err)
+			}
+		})
+	}
+}

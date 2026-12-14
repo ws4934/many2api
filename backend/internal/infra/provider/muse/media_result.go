@@ -13,6 +13,8 @@ import (
 	"time"
 
 	_ "golang.org/x/image/webp"
+
+	"github.com/chenyme/grok2api/backend/internal/pkg/mediafile"
 )
 
 // Content identity is needed because Muse may echo an uploaded reference under
@@ -52,11 +54,16 @@ func (p *page) waitGeneratedMedia(ctx context.Context, job mediaJob, baseline []
 		if err != nil {
 			return mediaFile{}, err
 		}
-		file, err := p.download(ctx, found.Src)
-		if err != nil {
-			return mediaFile{}, err
+		var file mediaFile
+		if found.downloaded != nil {
+			file = *found.downloaded
+		} else {
+			file, err = p.download(ctx, found.Src)
+			if err != nil {
+				return mediaFile{}, err
+			}
+			file.Width, file.Height = found.W, found.H
 		}
-		file.Width, file.Height = found.W, found.H
 		if job.Kind == mediaImage && found.W > 0 && found.H > 0 && max(found.W, found.H) < 1000 {
 			if original, ok := p.viewerOriginal(ctx, found); ok {
 				file = original
@@ -68,6 +75,7 @@ func (p *page) waitGeneratedMedia(ctx context.Context, job mediaJob, baseline []
 		}
 		if len(digests) > 0 && slices.Contains(digests, mediaDigest(file.Data)) {
 			baseline = append(baseline, found.Src)
+			job.BeforeRetry = nil // A video turn with an attachment is not confirmed empty.
 			// Keep the original context/deadline and submission. Finding an
 			// echoed original never starts another generation or timeout.
 			continue
@@ -91,11 +99,7 @@ func (p *page) viewerOriginal(parent context.Context, thumb foundMedia) (mediaFi
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	key := randomKey()
-	defer func() {
-		cleanup, stop := context.WithTimeout(context.WithoutCancel(parent), time.Second)
-		defer stop()
-		_ = p.js(cleanup, "closeViewer", nil, key)
-	}()
+	defer p.closeViewer(parent, key)
 	var opened bool
 	if err := p.js(ctx, "openViewer", &opened, thumb.Src, key); err != nil || !opened {
 		return mediaFile{}, false
@@ -121,6 +125,49 @@ func (p *page) viewerOriginal(parent context.Context, thumb foundMedia) (mediaFi
 		last = current
 		if sleep(ctx, 500*time.Millisecond) != nil {
 			return mediaFile{}, false
+		}
+	}
+}
+
+func (p *page) closeViewer(parent context.Context, key string) {
+	cleanup, stop := context.WithTimeout(context.WithoutCancel(parent), time.Second)
+	defer stop()
+	_ = p.js(cleanup, "closeViewer", nil, key)
+}
+
+// The chat attachment may be only a poster. Wait for a stable video source
+// inside its viewer and copy the bytes before Escape can revoke the blob.
+// A missing or unready viewer is not a reason to submit another generation.
+func (p *page) viewerVideo(parent context.Context, poster string, baseline []string) (*mediaFile, error) {
+	ctx, cancel := context.WithTimeout(parent, 25*time.Second)
+	defer cancel()
+	key := randomKey()
+	defer p.closeViewer(parent, key)
+	var opened bool
+	if err := p.js(ctx, "openViewer", &opened, poster, key, "video"); err != nil || !opened {
+		return nil, err
+	}
+	var last, rejected string
+	for {
+		var current foundMedia
+		if err := p.js(ctx, "viewerVideo", &current, key, baseline); err != nil {
+			return nil, err
+		}
+		if current.Src != "" && current.Src == last && current.Src != rejected {
+			// Bound the wait for the player, not the transfer of a large file.
+			file, err := p.download(parent, current.Src)
+			if err != nil {
+				return nil, err
+			}
+			if mime := mediafile.VideoType(file.Data); mime != "" {
+				file.MIME, file.Width, file.Height = mime, current.W, current.H
+				return &file, nil
+			}
+			rejected = current.Src
+		}
+		last = current.Src
+		if err := sleep(ctx, 500*time.Millisecond); err != nil {
+			return nil, err
 		}
 	}
 }
