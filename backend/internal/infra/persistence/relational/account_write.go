@@ -14,15 +14,11 @@ import (
 )
 
 func (r *AccountRepository) UpsertByIdentity(ctx context.Context, value account.Credential) (account.Credential, bool, error) {
-	var result repository.AccountUpsertResult
-	err := r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var err error
-		result, err = upsertAccountByIdentity(tx, value)
-		return err
-	})
+	results, err := r.upsertIdentities(ctx, []account.Credential{value})
 	if err != nil {
-		return account.Credential{}, false, mapError(err)
+		return account.Credential{}, false, err
 	}
+	result := results[0]
 	r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: repository.InvalidationAccountStateChanged, Provider: value.Provider, AccountID: result.ID})
 	stored, err := r.Get(ctx, result.ID)
 	return stored, result.Created, err
@@ -32,44 +28,85 @@ func (r *AccountRepository) UpsertManyByIdentity(ctx context.Context, values []a
 	if len(values) == 0 {
 		return []repository.AccountUpsertResult{}, nil
 	}
+	results, err := r.upsertIdentities(ctx, values)
+	if err != nil {
+		return nil, err
+	}
+	providers := make(map[account.Provider]struct{})
+	for _, value := range values {
+		providers[value.Provider] = struct{}{}
+	}
+	for providerValue := range providers {
+		r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: repository.InvalidationAccountStateChanged, Provider: providerValue})
+	}
+	return results, nil
+}
+
+func (r *AccountRepository) upsertIdentities(ctx context.Context, values []account.Credential) ([]repository.AccountUpsertResult, error) {
 	results := make([]repository.AccountUpsertResult, len(values))
 	err := r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		identityKeys := make([]string, 0, len(values))
+		identityKeys := make([]string, len(values))
+		requested := make(map[string]bool, len(values))
+		var users, emails []string
 		sourceKeysByProvider := make(map[account.Provider][]string)
-		for _, value := range values {
-			identityKeys = append(identityKeys, fromAccountDomain(value).IdentityKey)
+		requestedSources := make(map[string]bool, len(values))
+		for i, value := range values {
+			identityKeys[i] = accountIdentity(value)
+			requested[identityKeys[i]] = true
+			if value.Provider == account.ProviderChatGPT {
+				if uid := strings.TrimSpace(value.UserID); uid != "" {
+					users = append(users, uid)
+				} else if email := strings.TrimSpace(value.Email); email != "" {
+					emails = append(emails, strings.ToLower(email))
+				}
+			}
 			if strings.TrimSpace(value.SourceKey) != "" {
+				requestedSources[providerSourceLookupKey(string(value.Provider), value.SourceKey)] = true
 				sourceKeysByProvider[value.Provider] = append(sourceKeysByProvider[value.Provider], value.SourceKey)
 			}
 		}
 		var existingRows []accountModel
-		if err := tx.Where("identity_key IN ?", identityKeys).Find(&existingRows).Error; err != nil {
+		// Prior versions filled workspace metadata without refreshing identity_key.
+		// Match the actual tuple and repair the key on the next successful import.
+		q := tx.Where("identity_key IN ?", identityKeys)
+		if len(users) > 0 {
+			q = q.Or("provider = ? AND user_id IN ?", account.ProviderChatGPT, users)
+		}
+		if len(emails) > 0 {
+			q = q.Or("provider = ? AND COALESCE(user_id,'') = '' AND LOWER(email) IN ?", account.ProviderChatGPT, emails)
+		}
+		for providerValue, sourceKeys := range sourceKeysByProvider {
+			q = q.Or("provider = ? AND source_key IN ?", providerValue, sourceKeys)
+		}
+		// Lock each candidate once, in a consistent order for overlapping batches.
+		if err := q.Order("id").Clauses(clause.Locking{Strength: "UPDATE"}).Find(&existingRows).Error; err != nil {
 			return err
 		}
 		existingByIdentity := make(map[string]accountModel, len(values))
-		for _, row := range existingRows {
-			existingByIdentity[row.IdentityKey] = row
-		}
 		existingBySource := make(map[string]accountModel, len(values))
-		for providerValue, sourceKeys := range sourceKeysByProvider {
-			var sourceRows []accountModel
-			if err := tx.Where("provider = ? AND source_key IN ?", providerValue, sourceKeys).Find(&sourceRows).Error; err != nil {
-				return err
-			}
-			for _, row := range sourceRows {
-				key := providerSourceLookupKey(row.Provider, row.SourceKey)
-				if existing, duplicate := existingBySource[key]; duplicate && existing.ID != row.ID {
-					return fmt.Errorf("Provider %s 的来源凭据匹配多个账号", row.Provider)
+		for _, row := range existingRows {
+			key := storedAccountIdentity(row)
+			if requested[key] {
+				if _, exists := existingByIdentity[key]; exists {
+					return fmt.Errorf("%w: 账号身份匹配多个账号", repository.ErrConflict)
 				}
-				existingBySource[key] = row
+				existingByIdentity[key] = row
+			}
+			source := providerSourceLookupKey(row.Provider, row.SourceKey)
+			if requestedSources[source] {
+				if _, exists := existingBySource[source]; exists {
+					return fmt.Errorf("%w: Provider %s 的来源凭据匹配多个账号", repository.ErrConflict, row.Provider)
+				}
+				existingBySource[source] = row
 			}
 		}
 		for index, value := range values {
-			identityKey := fromAccountDomain(value).IdentityKey
+			identityKey := identityKeys[index]
 			existing, foundByIdentity := existingByIdentity[identityKey]
 			bySource, foundBySource := existingBySource[providerSourceLookupKey(string(value.Provider), value.SourceKey)]
+			foundBySource = foundBySource && strings.TrimSpace(value.SourceKey) != ""
 			if foundByIdentity && foundBySource && existing.ID != bySource.ID {
-				return fmt.Errorf("账号身份与来源凭据指向不同账号")
+				return fmt.Errorf("%w: 账号身份与来源凭据指向不同账号", repository.ErrConflict)
 			}
 			if !foundByIdentity && foundBySource {
 				existing = bySource
@@ -83,6 +120,10 @@ func (r *AccountRepository) UpsertManyByIdentity(ctx context.Context, values []a
 				return err
 			}
 			results[index] = result
+			if current != nil {
+				delete(existingBySource, providerSourceLookupKey(current.Provider, current.SourceKey))
+				delete(existingByIdentity, storedAccountIdentity(*current))
+			}
 			existingByIdentity[stored.IdentityKey] = stored
 			existingBySource[providerSourceLookupKey(stored.Provider, stored.SourceKey)] = stored
 		}
@@ -91,52 +132,44 @@ func (r *AccountRepository) UpsertManyByIdentity(ctx context.Context, values []a
 	if err != nil {
 		return nil, mapError(err)
 	}
-	providers := make(map[account.Provider]struct{})
-	for _, value := range values {
-		providers[value.Provider] = struct{}{}
-	}
-	for providerValue := range providers {
-		r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: repository.InvalidationAccountStateChanged, Provider: providerValue})
-	}
 	return results, nil
-}
-
-func upsertAccountByIdentity(tx *gorm.DB, value account.Credential) (repository.AccountUpsertResult, error) {
-	row := fromAccountDomain(value)
-	var byIdentity accountModel
-	identityErr := tx.Where("identity_key = ?", row.IdentityKey).First(&byIdentity).Error
-	if identityErr != nil && !errors.Is(identityErr, gorm.ErrRecordNotFound) {
-		return repository.AccountUpsertResult{}, identityErr
-	}
-	var sourceRows []accountModel
-	if strings.TrimSpace(row.SourceKey) != "" {
-		if err := tx.Where("provider = ? AND source_key = ?", row.Provider, row.SourceKey).Limit(2).Find(&sourceRows).Error; err != nil {
-			return repository.AccountUpsertResult{}, err
-		}
-		if len(sourceRows) > 1 {
-			return repository.AccountUpsertResult{}, fmt.Errorf("Provider %s 的来源凭据匹配多个账号", row.Provider)
-		}
-	}
-	if identityErr == nil && len(sourceRows) == 1 && byIdentity.ID != sourceRows[0].ID {
-		return repository.AccountUpsertResult{}, fmt.Errorf("账号身份与来源凭据指向不同账号")
-	}
-	if identityErr == nil {
-		result, _, err := upsertKnownAccountByIdentity(tx, value, &byIdentity)
-		return result, err
-	}
-	if len(sourceRows) == 1 {
-		result, _, err := upsertKnownAccountByIdentity(tx, value, &sourceRows[0])
-		return result, err
-	}
-	result, _, err := upsertKnownAccountByIdentity(tx, value, nil)
-	return result, err
 }
 
 func providerSourceLookupKey(providerValue, sourceKey string) string {
 	return providerValue + "\x00" + sourceKey
 }
 
+func storedAccountIdentity(row accountModel) string {
+	if row.Provider != string(account.ProviderChatGPT) {
+		return row.IdentityKey
+	}
+	return accountIdentity(account.Credential{Provider: account.ProviderChatGPT, UserID: row.UserID, TeamID: row.TeamID, Email: row.Email, SourceKey: row.SourceKey})
+}
+
+// A source match can fill missing fields but must never move a credential to
+// another user or workspace, including when the stored key is stale.
+func mergeChatGPTIdentity(value *account.Credential, stored accountModel) error {
+	if value.UserID != "" && stored.UserID != "" && value.UserID != stored.UserID || value.TeamID != "" && stored.TeamID != "" && value.TeamID != stored.TeamID {
+		return fmt.Errorf("%w: ChatGPT 用户或工作区不匹配", repository.ErrConflict)
+	}
+	if value.UserID == "" {
+		value.UserID = stored.UserID
+	}
+	if value.TeamID == "" {
+		value.TeamID = stored.TeamID
+	}
+	if value.Email == "" {
+		value.Email = stored.Email
+	}
+	return nil
+}
+
 func upsertKnownAccountByIdentity(tx *gorm.DB, value account.Credential, existing *accountModel) (repository.AccountUpsertResult, accountModel, error) {
+	if existing != nil && value.Provider == account.ProviderChatGPT {
+		if err := mergeChatGPTIdentity(&value, *existing); err != nil {
+			return repository.AccountUpsertResult{}, accountModel{}, err
+		}
+	}
 	row := fromAccountDomain(value)
 	// An import without a name keeps the stored one, or names a new account.
 	if strings.TrimSpace(row.Name) == "" {
@@ -166,6 +199,9 @@ func upsertKnownAccountByIdentity(tx *gorm.DB, value account.Credential, existin
 			if value.EncryptedConsoleWorkOSSession == "" {
 				value.EncryptedConsoleWorkOSSession = storedCredential.EncryptedConsoleWorkOSSession
 			}
+		}
+		if row.AuthStatus == "" {
+			row.AuthStatus = existing.AuthStatus
 		}
 		if row.Plan == "" {
 			row.Plan = existing.Plan

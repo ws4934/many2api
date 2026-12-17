@@ -82,7 +82,7 @@ func Routes() []modeldomain.Route {
 
 // Only the Web image window counts images; Codex windows count usage percentages.
 func (*Adapter) ImageQuotaUnits(mode string, o provider.ImageRequestOptions) (int, bool) {
-	return max(0, o.Count), mode == quotaModeImage
+	return max(0, o.Count), mode == quotaModeImage || (mode == quotaModeReason && o.OutputFormat == "svg")
 }
 
 // QuotaMode follows the Web limits: every chat consumes "reason", every image

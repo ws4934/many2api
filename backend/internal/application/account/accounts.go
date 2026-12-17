@@ -53,6 +53,7 @@ type ListFilter struct {
 	Risk      string
 	// Agreement applies only to grok_web accounts.
 	Agreement string
+	Memory    string
 	// Association values are provider-specific: Web supports build, console, and combined filters;
 	// Build and Console support only webLinked and webUnlinked.
 	Association string
@@ -162,6 +163,8 @@ func (s *Service) List(ctx context.Context, page, pageSize int, search string, f
 		(filter.Risk != "" && filter.Provider != string(accountdomain.ProviderBuild)) ||
 		!oneOf(filter.Agreement, "", "nsfwEnabled", "nsfwDisabled", "termsAccepted", "termsNotAccepted", "allAccepted", "allNotAccepted") ||
 		(filter.Agreement != "" && filter.Provider != string(accountdomain.ProviderWeb)) ||
+		!oneOf(filter.Memory, "", "enabled", "disabled", "unknown") ||
+		(filter.Memory != "" && filter.Provider != string(accountdomain.ProviderChatGPT)) ||
 		!validAssociationFilter(filter.Provider, filter.Association) ||
 		!repository.IsValidSort(filter.Sort, "name", "type", "status", "createdAt") {
 		return nil, 0, ErrInvalidFilter
@@ -174,7 +177,7 @@ func (s *Service) List(ctx context.Context, page, pageSize int, search string, f
 	repositoryFilter := repository.AccountListFilter{
 		Provider: filter.Provider, QuotaType: filter.QuotaType, Status: filter.Status, Egress: egressMode,
 		EgressNodeID: egressNodeID, EgressSourceID: egressSourceID,
-		Refreshable: refreshable, Agreement: filter.Agreement, Association: filter.Association, Now: s.now(),
+		Refreshable: refreshable, Agreement: filter.Agreement, Memory: filter.Memory, Association: filter.Association, Now: s.now(),
 	}
 	if filter.Risk != "" {
 		if _, ok := s.accounts.(buildBotFlagIndexRepository); ok {

@@ -354,6 +354,8 @@ Generation and editing capabilities for the same Console image model are grouped
 
 ### ChatGPT
 
+Use **Account memory** on selected ChatGPT accounts to check, enable, disable or clear saved memories. Disabling memory keeps saved entries. Clearing them requires separate confirmation and cannot be undone.
+
 ChatGPT is reached through the ChatGPT Web protocol, and its usage is estimated locally. Setup, settings, and limits are described in [PROVIDERS.md](./PROVIDERS.md) (Chinese).
 
 | Model | Type | Availability | Gateway endpoint capabilities |
@@ -420,9 +422,11 @@ Authorization: Bearer g2a_xxx_xxx
 
 ### Image requests
 
+Set the batch limit under **Settings → Media jobs** (1–10, default 10). Studio offers output formats supported by the selected model, including frame count and interval for GIFs. Static SVG is available only for synchronous ChatGPT Web text-to-image requests. It uses chat quota and the selected image route’s price.
+
 - **Text to image:** Send JSON to `POST /v1/images/generations`. Reference images and masks return 400 rather than being silently ignored.
 - **Edits:** `POST /v1/images/edits` accepts JSON or multipart. Use an `images` array for ordered JSON references. Multipart files and HTTPS URLs keep their submission order. Only the first `mask` is used. See [model capabilities](./MODEL_CAPABILITIES.md) for input limits and mask support.
-- **Background jobs:** Resumable ChatGPT and Adobe models support one image per `POST /v1/responses` with the `image_generation` tool and `background: true`. Use the synchronous Images endpoints for Codex image models.
+- **Background jobs:** Resumable ChatGPT and Adobe models support one image per `POST /v1/responses` with the `image_generation` tool and `background: true`. Use the synchronous Images endpoints for Codex image models. For image jobs, `GET /v1/responses/{id}?view=status` returns the status and an `asset_id` or error without image bytes. Omit `view` for the standard response with Base64 output.
 
 ### Video task formats
 

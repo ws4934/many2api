@@ -82,11 +82,17 @@ func (a *Adapter) EditImage(ctx context.Context, request provider.ImageEditReque
 // their format and animation constraints; partial_images is otherwise accepted
 // and ignored because the Web tool sends no intermediate previews.
 func (*Adapter) NormalizeImageRequest(o provider.ImageRequestOptions) (provider.ImageRequestOptions, error) {
+	if strings.EqualFold(o.OutputFormat, "svg") {
+		o.QuotaMode = quotaModeReason
+	}
 	o.InputImages = min(o.InputImages, 8)
 	return o, nil
 }
 
 func (a *Adapter) ValidateImageRequest(o provider.ImageRequestOptions) error {
+	if strings.EqualFold(o.OutputFormat, "svg") && (len(a.imageCandidates(o.UpstreamModel)) == 0 || o.Edit || o.InputImages != 0 || o.HasMask || o.Streaming || o.PartialImages != 0 || o.OutputCompression != nil) {
+		return invalidRequest("静态 SVG 仅支持 ChatGPT Web 同步文生图，不接受参考图、流式预览或压缩参数")
+	}
 	if err := validateImageOutputRequest(o); err != nil {
 		return err
 	}
@@ -152,7 +158,7 @@ func (j imageJob) adapted() imageJob {
 	if j.outputFormat == "jpg" {
 		j.outputFormat = "jpeg"
 	}
-	if !slices.Contains([]string{"", "png", "jpeg", "webp", "gif"}, j.outputFormat) {
+	if !slices.Contains([]string{"", "png", "jpeg", "webp", "gif", "svg"}, j.outputFormat) {
 		j.outputFormat = ""
 	}
 	if !slices.Contains([]string{"", "auto", "transparent", "opaque"}, j.background) || j.background == "transparent" && j.outputFormat == "jpeg" {
@@ -192,9 +198,13 @@ func (a *Adapter) images(ctx context.Context, credential account.Credential, job
 	if err := a.ValidateImageRequest(job.options()); err != nil {
 		return errorResponse("", http.StatusBadRequest, "invalid_request", err.Error()), nil
 	}
-	model, err := a.resolveImageModel(ctx, credential, job.model)
-	if err != nil {
-		return failureResponse("", err)
+	model := "auto"
+	if job.outputFormat != "svg" {
+		var err error
+		model, err = a.resolveImageModel(ctx, credential, job.model)
+		if err != nil {
+			return failureResponse("", err)
+		}
 	}
 	if a.assets == nil {
 		return nil, provider.NewMediaPostProcessingError(provider.MediaPostProcessingStorage, errors.New("image storage is not configured"))
@@ -291,6 +301,9 @@ func (a *Adapter) streamImages(ctx context.Context, credential account.Credentia
 // are reused; the generation request itself is sent at most once. onAccepted
 // starts downstream keepalives only after the upstream acknowledges the draw.
 func (a *Adapter) generateImage(ctx context.Context, credential account.Credential, c credentials, job imageJob, model string, onAccepted func()) (imageOutput, bool, error) {
+	if job.outputFormat == "svg" {
+		return a.generateSVG(ctx, credential, c, job)
+	}
 	if _, ok := codexImageEngine(job.model); ok {
 		return a.generateCodexImage(ctx, credential, c, job, model, onAccepted)
 	}

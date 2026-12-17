@@ -181,6 +181,9 @@ func TestResponsesImageToolBackgroundGetCancelAndSync(t *testing.T) {
 	if code != 200 || queued["status"] != "queued" || queued["background"] != true || !strings.HasPrefix(id, gateway.ImageJobIDPrefix) {
 		t.Fatalf("background create: %d %v", code, queued)
 	}
+	if code, view := f.call(t, "GET", "/v1/responses/"+id+"?view=status", ""); code != 200 || view["status"] != "queued" || view["asset_id"] != nil || view["output"] != nil {
+		t.Fatalf("queued status: %d %v", code, view)
+	}
 	if code, canceled := f.call(t, "POST", "/v1/responses/"+id+"/cancel", ""); code != 200 || canceled["status"] != "cancelled" {
 		t.Fatalf("cancel queued: %d %v", code, canceled)
 	}
@@ -211,6 +214,9 @@ func TestResponsesImageToolBackgroundGetCancelAndSync(t *testing.T) {
 	}
 	if usage, _ := final["usage"].(map[string]any); usage == nil || usage["output_tokens"] != float64(2) {
 		t.Fatalf("usage: %v", final["usage"])
+	}
+	if code, view := f.call(t, "GET", "/v1/responses/"+id+"?view=status", ""); code != 200 || view["id"] != id || view["status"] != "completed" || view["asset_id"] == nil || view["asset_id"] == "" || view["output"] != nil || len(view) != 3 {
+		t.Fatalf("compact status: %d %v", code, view)
 	}
 	// Cancelling a finished response is idempotent and returns the final object.
 	if code, again := f.call(t, "POST", "/v1/responses/"+id+"/cancel", ""); code != 200 || again["status"] != "completed" {

@@ -114,6 +114,12 @@ func (r *AccountRepository) List(ctx context.Context, input repository.AccountLi
 		query = query.Where("NOT EXISTS (SELECT 1 FROM account_credentials credential WHERE credential.account_id = provider_accounts.id AND credential.build_bot_flag_source IN (1,2))")
 	}
 	query = applyWebAgreementFilter(query, input.Filter.Agreement)
+	switch input.Filter.Memory {
+	case "enabled", "disabled":
+		query = query.Where("memory_enabled = ?", input.Filter.Memory == "enabled")
+	case "unknown":
+		query = query.Where("memory_enabled IS NULL")
+	}
 	query = applyAssociationFilter(query, input.Filter.Provider, input.Filter.Association)
 	if input.Filter.RestrictIDs {
 		if len(input.Filter.AccountIDs) == 0 {

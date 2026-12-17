@@ -56,3 +56,26 @@ func (d *Database) updateMediaJobInputImageConstraint(ctx context.Context) error
 	}
 	return nil
 }
+
+// Extend the existing CHECK on both upgraded and newly initialized stores.
+func (d *Database) updateImageMIMEConstraint(ctx context.Context) error {
+	const name = "chk_media_assets_mime"
+	db := d.db.WithContext(ctx)
+	var ddl string
+	if d.dialect == "postgres" {
+		if err := db.Raw("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid=to_regclass('media_assets') AND conname=?", name).Scan(&ddl).Error; err != nil {
+			return err
+		}
+	} else if err := db.Raw("SELECT sql FROM sqlite_master WHERE type='table' AND name='media_assets'").Scan(&ddl).Error; err != nil {
+		return err
+	}
+	if strings.Contains(ddl, "image/svg+xml") {
+		return nil
+	}
+	if d.dialect == "postgres" {
+		if err := db.Migrator().DropConstraint(&mediaAssetModel{}, name); err != nil {
+			return err
+		}
+	}
+	return db.Migrator().CreateConstraint(&mediaAssetModel{}, name)
+}

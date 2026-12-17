@@ -16,37 +16,38 @@ type dashboardQuotaResponse struct {
 }
 
 type accountResponse struct {
-	ID                       uint64     `json:"id,string"`
-	Provider                 string     `json:"provider"`
-	AuthType                 string     `json:"authType"`
-	Plan                     string     `json:"plan"`
-	WebTier                  string     `json:"webTier,omitempty"`
-	WebTierSyncedAt          *time.Time `json:"webTierSyncedAt,omitempty"`
-	QuotaSyncedAt            *time.Time `json:"quotaSyncedAt,omitempty"`
-	WebNSFWEnabledAt         *time.Time `json:"nsfwEnabledAt,omitempty"`
-	WebTermsAcceptedAt       *time.Time `json:"termsAcceptedAt,omitempty"`
-	Name                     string     `json:"name"`
-	Email                    string     `json:"email,omitempty"`
-	UserID                   string     `json:"userId,omitempty"`
-	TeamID                   string     `json:"teamId,omitempty"`
-	Enabled                  bool       `json:"enabled"`
-	AuthStatus               string     `json:"authStatus"`
-	ExpiresAt                *time.Time `json:"expiresAt,omitempty"`
-	Refreshable              bool       `json:"refreshable"`
-	CredentialKind           string     `json:"credentialKind,omitempty"`
-	RefreshDueAt             *time.Time `json:"refreshDueAt,omitempty"`
-	LastRefreshAt            *time.Time `json:"lastRefreshAt,omitempty"`
-	RefreshFailures          int        `json:"refreshFailureCount"`
-	LastRefreshErrorStatus   int        `json:"lastRefreshErrorStatus,omitempty"`
-	LastRefreshError         string     `json:"lastRefreshErrorCode,omitempty"`
-	LastRefreshErrorMessage  string     `json:"lastRefreshErrorMessage,omitempty"`
-	LastRefreshErrorResponse string     `json:"lastRefreshErrorResponse,omitempty"`
-	Priority                 int        `json:"priority"`
-	MaxConcurrent            int        `json:"maxConcurrent"`
-	MinimumRemaining         float64    `json:"minimumRemaining"`
-	FailureCount             int        `json:"failureCount"`
-	CooldownUntil            *time.Time `json:"cooldownUntil,omitempty"`
-	LastError                string     `json:"lastError,omitempty"`
+	Memory                   *accountdomain.MemoryState `json:"memory,omitempty"`
+	ID                       uint64                     `json:"id,string"`
+	Provider                 string                     `json:"provider"`
+	AuthType                 string                     `json:"authType"`
+	Plan                     string                     `json:"plan"`
+	WebTier                  string                     `json:"webTier,omitempty"`
+	WebTierSyncedAt          *time.Time                 `json:"webTierSyncedAt,omitempty"`
+	QuotaSyncedAt            *time.Time                 `json:"quotaSyncedAt,omitempty"`
+	WebNSFWEnabledAt         *time.Time                 `json:"nsfwEnabledAt,omitempty"`
+	WebTermsAcceptedAt       *time.Time                 `json:"termsAcceptedAt,omitempty"`
+	Name                     string                     `json:"name"`
+	Email                    string                     `json:"email,omitempty"`
+	UserID                   string                     `json:"userId,omitempty"`
+	TeamID                   string                     `json:"teamId,omitempty"`
+	Enabled                  bool                       `json:"enabled"`
+	AuthStatus               string                     `json:"authStatus"`
+	ExpiresAt                *time.Time                 `json:"expiresAt,omitempty"`
+	Refreshable              bool                       `json:"refreshable"`
+	CredentialKind           string                     `json:"credentialKind,omitempty"`
+	RefreshDueAt             *time.Time                 `json:"refreshDueAt,omitempty"`
+	LastRefreshAt            *time.Time                 `json:"lastRefreshAt,omitempty"`
+	RefreshFailures          int                        `json:"refreshFailureCount"`
+	LastRefreshErrorStatus   int                        `json:"lastRefreshErrorStatus,omitempty"`
+	LastRefreshError         string                     `json:"lastRefreshErrorCode,omitempty"`
+	LastRefreshErrorMessage  string                     `json:"lastRefreshErrorMessage,omitempty"`
+	LastRefreshErrorResponse string                     `json:"lastRefreshErrorResponse,omitempty"`
+	Priority                 int                        `json:"priority"`
+	MaxConcurrent            int                        `json:"maxConcurrent"`
+	MinimumRemaining         float64                    `json:"minimumRemaining"`
+	FailureCount             int                        `json:"failureCount"`
+	CooldownUntil            *time.Time                 `json:"cooldownUntil,omitempty"`
+	LastError                string                     `json:"lastError,omitempty"`
 	// EnabledDoesNotClearCooldown is set on PATCH when enabled was changed
 	// while the account is still cooling. Toggling enabled is not a health reset.
 	EnabledDoesNotClearCooldown bool                    `json:"enabledDoesNotClearCooldown,omitempty"`
@@ -204,6 +205,9 @@ func newAccountResponse(value accountapp.View) accountResponse {
 	if value.Billing != nil {
 		billing := newBillingResponse(*value.Billing)
 		result.Billing = &billing
+	}
+	if c.Provider == accountdomain.ProviderChatGPT {
+		result.Memory = &c.Memory
 	}
 	return result
 }

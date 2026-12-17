@@ -270,6 +270,7 @@ func swaggerCompactResponse() {}
 // @Security BearerAuth
 // @Produce json
 // @Param response_id path string true "Response ID"
+// @Param view query string false "图片任务可选 status：仅返回 id、status 和可用的 asset_id 或 error，不返回图片内容" Enums(status)
 // @Success 200 {object} map[string]any
 // @Failure 404 {object} map[string]any
 // @Router /v1/responses/{response_id} [get]
@@ -334,6 +335,7 @@ func swaggerMessages() {}
 // swaggerGenerateImage godoc
 // @Summary 生成图片
 // @Description 仅接受 JSON 文本生成。带参考图或蒙版请用 /v1/images/edits。response_format 可选 url 或 b64_json。
+// @Description ChatGPT Web 同步文生图支持 output_format=svg（文字模型生成静态矢量图）；GIF 可用 frame_count 和 frame_duration_ms 控制动画。GIF 和 SVG 不支持流式传输。单次出图上限由管理员设置，默认 10。
 // @Tags Images
 // @Security BearerAuth
 // @Accept json
@@ -360,7 +362,7 @@ func swaggerEditImage() {}
 // swaggerGetImage godoc
 // @Summary 获取归档图片
 // @Tags Images
-// @Produce image/png
+// @Produce image/png,image/jpeg,image/webp,image/gif,image/svg+xml
 // @Param asset_id path string true "Asset ID"
 // @Success 200 {file} binary
 // @Failure 404

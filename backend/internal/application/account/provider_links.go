@@ -46,7 +46,7 @@ func (s *Service) syncAccountIdentity(ctx context.Context, id uint64) error {
 		return nil
 	}
 	// Web Gateway 要求 uid 为 UUID，因此旧账号即使已经保存 email，也必须用
-	// SSO Session 补齐或纠正 user_id。其他 Provider 沿用任一稳定身份字段
+	// SSO Session 补齐或纠正 user_id。ChatGPT 记忆操作还需要工作区 ID。其他 Provider 沿用任一稳定身份字段
 	// 已存在即不重复访问上游的行为。
 	if accountIdentityComplete(value) {
 		return mapRepositoryError(links.ReconcileProviderLinks(ctx, id))
@@ -80,6 +80,9 @@ func (s *Service) syncAccountIdentity(ctx context.Context, id uint64) error {
 }
 
 func accountIdentityComplete(value accountdomain.Credential) bool {
+	if value.Provider == accountdomain.ProviderChatGPT && strings.TrimSpace(value.TeamID) == "" {
+		return false
+	}
 	if value.Provider == accountdomain.ProviderWeb {
 		identityID, err := uuid.Parse(strings.TrimSpace(value.UserID))
 		return err == nil && identityID != uuid.Nil

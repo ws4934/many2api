@@ -65,7 +65,8 @@ import {
   type VideoHistoryRecord,
 } from "@/features/creative-console/creative-console-history";
 import { resolveVoice } from "@/features/creative-console/creative-console-voice";
-import { imageGenerationParams, imageGenerationPolicy, imageReferencePolicy, parseImageReferenceURLs, usesImageJobs } from "@/features/creative-console/creative-console-image";
+import { getSettings } from "@/features/settings/settings-api";
+import { imageFormats, imageGenerationParams, imageGenerationPolicy, imageReferencePolicy, parseImageReferenceURLs, usesImageJobs } from "@/features/creative-console/creative-console-image";
 import { museVideoDurations, museVideoRatios, onlyMuseVideo, parseVideoReferenceURL, snapshotVideoFrame, videoFrameIssue, videoInputPolicy, videoReferenceLabel, type VideoFrameInput, type VideoKeyframeInput, type VideoReferenceImage } from "@/features/creative-console/creative-console-video";
 import { VideoFrameControls } from "@/features/creative-console/creative-console-video-frames";
 import { getClientKeySecret, listClientKeys, type ClientKeyDTO } from "@/features/client-keys/client-keys-api";
@@ -930,6 +931,10 @@ function ImagePanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
   const { t, i18n } = useTranslation();
   const [prompt, setPrompt] = useState("");
   const [count, setCount] = useState("1");
+  const { data: limit = 10 } = useQuery({ queryKey: ["settings"], queryFn: getSettings, select: (data) => data.config.media.maxImageCount });
+  const [outputFormat, setOutputFormat] = useState("png");
+  const [frames, setFrames] = useState("8");
+  const [delay, setDelay] = useState("150");
   const [aspectRatio, setAspectRatio] = useState("1:1");
   const [resolution, setResolution] = useState("1k");
   const [quality, setQuality] = useState("medium");
@@ -949,10 +954,20 @@ function ImagePanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
     : references.urls.length > 0 && referencePolicy.limit === 0 ? t("creativeConsole.imageReferencesUnsupported")
     : references.urls.length > referencePolicy.limit ? t("creativeConsole.imageReferencesLimit", { count: referencePolicy.limit })
     : editing && references.urls.length === 0 ? t("creativeConsole.imageReferenceRequired") : "";
-  const policy = imageGenerationPolicy(editing ? editRoutes : generationRoutes);
+  const routes = editing ? editRoutes : generationRoutes;
+  const policy = imageGenerationPolicy(routes);
+  const formats = imageFormats(routes, editing);
+  const format = formats.includes(outputFormat) ? outputFormat : formats[0];
+  const imageCount = Math.min(limit, Math.max(1, Math.floor(Number(count) || 1)));
   const { basicProtocol } = policy;
-  const effectiveParams = imageGenerationParams(policy, { count: Number(count), aspectRatio, resolution, quality: basicProtocol ? basicQuality : quality, size });
-  const [submittingJobs, setSubmittingJobs] = useState(false);
+  const effectiveParams = imageGenerationParams(policy, { count: imageCount, outputFormat: format, frameCount: Number(frames), frameDurationMS: Number(delay), aspectRatio, resolution, quality: basicProtocol ? basicQuality : quality, size });
+  const [submittingRecordId, setSubmittingRecordId] = useState<string>();
+  const recordsRef = useRef(records);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const mutation = useMutation({
     mutationFn: ({ record, key }: { record: ImageHistoryRecord; key: string }) => generateImage({ apiKey: key, accountId, basicProtocol: record.basicProtocol, model: record.model, prompt: record.prompt, params: record.params, requestId: record.id, imageURLs: record.imageURLs }),
@@ -964,14 +979,14 @@ function ImagePanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
     },
   });
 
-  const busy = mutation.isPending || submittingJobs;
+  const busy = mutation.isPending || submittingRecordId !== undefined;
 
   function updateRecords(update: (current: ImageHistoryRecord[]) => ImageHistoryRecord[]): void {
-    setRecords((current) => {
-      const next = update(current);
-      persistImageHistory(storageScope, next);
-      return next;
-    });
+    // Save acknowledgements synchronously, before submitting the next paid job.
+    const next = update(mounted.current ? recordsRef.current : loadImageHistory(storageScope));
+    recordsRef.current = next;
+    persistImageHistory(storageScope, next);
+    if (mounted.current) setRecords(next);
   }
 
   function patchRecord(id: string, patch: Partial<ImageHistoryRecord>): void {
@@ -979,24 +994,24 @@ function ImagePanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
   }
 
   async function startImageJobs(record: ImageHistoryRecord, key: string): Promise<void> {
-    setSubmittingJobs(true);
+    setSubmittingRecordId(record.id);
     const jobIds: string[] = [];
-    let failure: ApiErrorDetail | undefined;
     try {
-      for (let index = 0; index < record.params.count; index += 1) {
+      for (let index = 0; index < record.params.count && mounted.current; index += 1) {
         const requestId = imageJobRequestId(record.id, index);
         try {
           jobIds.push(await submitImageJob({ apiKey: key, accountId, model: record.model, prompt: record.prompt, params: record.params, requestId, imageURLs: record.imageURLs }));
         } catch (error) {
           const detail = describeError(error);
-          failure = { ...detail, requestId: detail.requestId ?? requestId };
+          const errorDetail = { ...detail, requestId: detail.requestId ?? requestId };
+          patchRecord(record.id, jobIds.length ? { error: errorDetail } : { status: "failed", error: errorDetail });
           break;
         }
+        patchRecord(record.id, { status: "generating", jobIds: [...jobIds] });
       }
     } finally {
-      setSubmittingJobs(false);
+      if (mounted.current) setSubmittingRecordId(undefined);
     }
-    patchRecord(record.id, jobIds.length > 0 ? { jobIds, ...(failure ? { error: failure } : {}) } : { status: "failed", error: failure });
   }
 
   function generate(request: Pick<ImageHistoryRecord, "prompt" | "model" | "basicProtocol" | "params" | "imageURLs">): void {
@@ -1007,6 +1022,13 @@ function ImagePanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
     // A historical model may no longer be listed; keep that existing request
     // contract and let the server report its availability.
     const record = newImageRecord(routes.length > 0 ? { ...request, basicProtocol: targetPolicy.basicProtocol, params: imageGenerationParams(targetPolicy, request.params) } : request);
+    const unsupported = request.params.outputFormat && routes.length > 0 && !imageFormats(routes, Boolean(request.imageURLs?.length)).includes(request.params.outputFormat);
+    if (request.params.count > limit || unsupported) {
+      record.status = "failed";
+      record.error = { message: unsupported ? t("creativeConsole.imageFormatUnavailable") : t("creativeConsole.imageMax", { count: limit }), requestId: record.id };
+      updateRecords((current) => [record, ...current]);
+      return;
+    }
     if (request.imageURLs?.length && routes.length > 0 && request.imageURLs.length > targetReferences.limit) {
       record.status = "failed";
       record.error = { message: t("creativeConsole.imageReferencesLimit", { count: targetReferences.limit }), requestId: record.id };
@@ -1014,7 +1036,7 @@ function ImagePanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
       return;
     }
     updateRecords((current) => [record, ...current]);
-    if (usesImageJobs(routes)) {
+    if (record.params.outputFormat !== "svg" && usesImageJobs(routes)) {
       void startImageJobs(record, apiKey);
       return;
     }
@@ -1031,7 +1053,10 @@ function ImagePanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
   function reuse(record: ImageHistoryRecord): void {
     const { params } = record;
     setPrompt(record.prompt);
-    setCount(String(params.count));
+    setCount(String(Math.min(limit, params.count)));
+    setOutputFormat(params.outputFormat ?? "png");
+    setFrames(String(params.frameCount ?? 8));
+    setDelay(String(params.frameDurationMS ?? 150));
     setReferenceURLs(record.imageURLs?.join("\n") ?? "");
     if (record.basicProtocol) {
       setSize(params.size ?? "auto");
@@ -1062,7 +1087,7 @@ function ImagePanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
                     actions={<>
                       <HistoryAction label={t("creativeConsole.reusePrompt")} icon={<CornerDownLeft />} onClick={() => reuse(record)} />
                       <HistoryAction label={t("creativeConsole.regenerate")} icon={<RefreshCw />} onClick={() => generate(record)} disabled={!apiKey || busy} />
-                      <HistoryAction label={t("creativeConsole.deleteRecord")} icon={<Trash2 />} destructive onClick={() => updateRecords((current) => current.filter((item) => item.id !== record.id))} />
+                      <HistoryAction label={t("creativeConsole.deleteRecord")} icon={<Trash2 />} destructive disabled={record.id === submittingRecordId} onClick={() => updateRecords((current) => current.filter((item) => item.id !== record.id))} />
                     </>}
                   >
                     {record.status === "completed" && record.images.length < record.params.count ? (
@@ -1084,7 +1109,7 @@ function ImagePanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
                           ))}
                       </div>
                     ) : null}
-                    {record.status === "generating" && record.jobIds?.length ? <ImageJobPoller record={record} apiKey={apiKey} onSettle={(patch) => patchRecord(record.id, patch)} /> : null}
+                    {record.status === "generating" && record.id !== submittingRecordId && record.jobIds?.length ? <ImageJobPoller record={record} apiKey={apiKey} onSettle={(patch) => patchRecord(record.id, patch)} /> : null}
                   </HistoryRecordItem>
                 </MessageScrollerItem>
               ))}
@@ -1097,11 +1122,27 @@ function ImagePanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
       <form className="w-full shrink-0 px-3 pb-2 sm:px-6 sm:pb-3" onSubmit={submit}>
         <div className={composerClassName}>
           <Textarea id="image-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder={t("creativeConsole.imagePlaceholder")} className="min-h-24 resize-none border-0 bg-transparent px-4 py-3 text-sm focus-visible:ring-0" />
+          {format === "svg" && <p className="px-4 pb-2 text-xs text-muted-foreground">{t("creativeConsole.svgHint")}</p>}
+          {format === "gif" && <div className="flex flex-wrap gap-4 px-4 pb-2 text-xs text-muted-foreground">
+            <label className="flex items-center gap-2">{t("creativeConsole.gifFrames")}
+              <Input type="number" className="h-8 w-20" required min={2} max={16} value={frames} onChange={(e) => setFrames(e.target.value)} />
+            </label>
+            <label className="flex items-center gap-2">{t("creativeConsole.frameDelay")}
+              <Input type="number" className="h-8 w-24" required min={20} max={60000} value={delay} onChange={(e) => setDelay(e.target.value)} />
+            </label>
+          </div>}
           {referenceError ? <p role="alert" className="px-4 pb-2 text-sm text-destructive">{referenceError}</p> : null}
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-3">
             <div className="flex min-w-0 flex-wrap items-center gap-1">
               <CompactModelSelect value={model} models={uniqueModelsByPublicID(modelOptions)} onChange={onModelChange} />
-              <CompactSelect value={String(effectiveParams.count)} options={["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]} onChange={setCount} ariaLabel={t("creativeConsole.count")} suffix="×" icon={<Images />} />
+              <Popover>
+                <PopoverTrigger asChild><Button type="button" variant="ghost" size="sm" className="h-8 gap-1.5 px-2" aria-label={t("creativeConsole.count")}><Images className="size-3.5" />{imageCount}×</Button></PopoverTrigger>
+                <PopoverContent align="start" className="w-56 space-y-2">
+                  <label htmlFor="image-count" className="text-sm">{t("creativeConsole.imageMax", { count: limit })}</label>
+                  <Input id="image-count" type="number" min={1} max={limit} value={count} onChange={(e) => setCount(e.target.value)} onBlur={() => setCount(String(imageCount))} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+                </PopoverContent>
+              </Popover>
+              {format && <CompactSelect value={format.toUpperCase()} options={formats.map((value) => value.toUpperCase())} onChange={(value) => setOutputFormat(value.toLowerCase())} ariaLabel={t("creativeConsole.imageFormat")} />}
               {referencePolicy.limit > 0 || referenceURLs ? (
                 <Popover>
                   <PopoverTrigger asChild>
@@ -1136,9 +1177,8 @@ function newImageRecord(request: Pick<ImageHistoryRecord, "prompt" | "model" | "
   return { id: createCreativeMessageId(), createdAt: Date.now(), prompt: request.prompt, model: request.model, basicProtocol: request.basicProtocol, params: request.params, ...(request.imageURLs?.length ? { imageURLs: request.imageURLs } : {}), status: "generating", images: [] };
 }
 
-// ImageJobPoller follows a record's durable image jobs until all of them end,
-// then loads the finished images from the gallery by job ID. A failed poll is
-// shown with a retry instead of polling on.
+// Poll only acknowledged jobs. Older servers return no asset ID, so retain
+// gallery lookup for those responses during rolling upgrades.
 function ImageJobPoller({ record, apiKey, onSettle }: { record: ImageHistoryRecord; apiKey: string; onSettle: (patch: Partial<ImageHistoryRecord>) => void }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -1160,6 +1200,10 @@ function ImageJobPoller({ record, apiKey, onSettle }: { record: ImageHistoryReco
       const images: ImageResult[] = [];
       for (const [index, state] of states.entries()) {
         if (!state.succeeded) continue;
+        if (state.assetId) {
+          images.push({ url: mediaAssetPath("image", state.assetId) });
+          continue;
+        }
         try {
           const page = await listMediaAssets({ page: 1, pageSize: 20, kind: "image", jobId: jobIds[index] });
           images.push(...page.items.map((asset) => ({ url: mediaAssetPath("image", asset.id) })));
@@ -2390,7 +2434,7 @@ function formatChatSessionTime(value: number, language: string): string {
 
 // "auto" is the default for size and quality, so it is left out of the summary.
 function imageParamsLabel(params: ImageParams): string {
-  return [`${params.count}×`, params.aspectRatio, params.resolution, params.size, params.quality].filter((value) => value && value !== "auto").join(" · ");
+  return [`${params.count}×`, params.aspectRatio, params.resolution, params.size, params.quality, params.outputFormat?.toUpperCase(), params.outputFormat === "gif" ? `${params.frameCount}f · ${params.frameDurationMS}ms` : ""].filter((value) => value && value !== "auto").join(" · ");
 }
 
 function videoParamsLabel(record: VideoHistoryRecord, actionLabel: string): string {

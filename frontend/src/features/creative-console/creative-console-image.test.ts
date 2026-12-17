@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { imageGenerationParams, imageGenerationPolicy, imageReferencePolicy, parseImageReferenceURLs, usesImageJobs } from "./creative-console-image.ts";
+import { imageFormats, imageGenerationParams, imageGenerationPolicy, imageReferencePolicy, parseImageReferenceURLs, usesImageJobs } from "./creative-console-image.ts";
 
 describe("creative image controls and effective request parameters", () => {
   const web20 = { provider: "grok_web", upstreamModel: "grok-imagine-image-2.0" };
@@ -102,5 +102,19 @@ describe("image route protocol", () => {
     assert.deepEqual(imageGenerationPolicy([{ provider: "grok_console", upstreamModel: "Console/grok-imagine-image-2.0" }]).qualities, ["auto", "low", "medium"]);
     assert.equal(imageReferencePolicy([{ provider: "adobe", upstreamModel: "adobe/gpt-image/2" }]).limit, 16);
     assert.equal(imageReferencePolicy([{ provider: "adobe", upstreamModel: "adobe/gemini-flash/3" }]).limit, 14);
+  });
+});
+
+describe("image output controls", () => {
+  it("restricts vector and animation controls to supported targets", () => {
+    const web = { provider: "chatgpt", upstreamModel: "chatgpt/gpt-image-2.5" };
+    const native = { ...web, upstreamModel: "chatgpt/codex-gpt-image-2.6-flare" };
+    assert.deepEqual(imageFormats([web], false), ["png", "jpeg", "webp", "gif", "svg"]);
+    assert.deepEqual(imageFormats([web], true), ["png", "jpeg", "webp", "gif"]);
+    assert.deepEqual(imageFormats([web, native], false), ["png", "jpeg", "webp", "gif"]);
+    assert.deepEqual(imageFormats([{ ...native, upstreamModel: "codex-gpt-image-2" }], false), ["png", "jpeg", "webp"]);
+    assert.deepEqual(imageFormats([web, { ...web, provider: "muse" }], false), []);
+    const policy = imageGenerationPolicy([web]);
+    assert.deepEqual(imageGenerationParams(policy, { count: 1, outputFormat: "webp", frameCount: 8, frameDurationMS: 150 }), { count: 1, size: "auto", quality: "auto", outputFormat: "webp" });
   });
 });

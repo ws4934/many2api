@@ -56,6 +56,18 @@ func TestPublicImageSupportsGetHeadAndETag(t *testing.T) {
 	if get.Code != http.StatusOK || get.Header().Get("Content-Type") != "image/png" || get.Body.Len() != len(raw) || get.Header().Get("ETag") == "" {
 		t.Fatalf("GET status=%d headers=%#v size=%d", get.Code, get.Header(), get.Body.Len())
 	}
+	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 50"><path d="M0 0L10 10"/></svg>`)
+	vector, err := service.SaveImage(ctx, svg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"GET", "HEAD"} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(method, "/v1/media/images/"+vector.ID, nil))
+		if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/svg+xml" || rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Content-Security-Policy") != "default-src 'none'; sandbox; frame-ancestors 'none'; base-uri 'none'" || method == "GET" && !bytes.Equal(rec.Body.Bytes(), svg) || method == "HEAD" && rec.Body.Len() != 0 {
+			t.Fatalf("unsafe SVG: %s, %v", method, rec.Header())
+		}
+	}
 	var animation bytes.Buffer
 	frame := image.NewPaletted(image.Rect(0, 0, 16, 16), color.Palette{color.Black, color.White})
 	if err := gif.EncodeAll(&animation, &gif.GIF{Image: []*image.Paletted{frame, frame}, Delay: []int{20, 30}, LoopCount: 2}); err != nil {

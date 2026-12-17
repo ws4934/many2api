@@ -220,6 +220,9 @@ func (s *Service) CreateImageJob(ctx context.Context, input ImageJobInput) (medi
 	if s.mediaJobs == nil || s.mediaQueue == nil {
 		return media.Job{}, errors.New("图片任务服务未配置")
 	}
+	if strings.EqualFold(input.OutputFormat, "svg") {
+		return media.Job{}, &ImageRequestRejectedError{Err: errors.New("静态 SVG 请使用 /v1/images/generations 同步生成")}
+	}
 	edit := len(input.ImageURLs) > 0
 	operation, capability := media.VideoOperationGenerate, modeldomain.CapabilityImage
 	if edit {
@@ -1062,6 +1065,26 @@ func (s *Service) resumeImageJob(ctx context.Context, job media.Job, key clientk
 		s.logger.Warn("image_job_queue_full", "job_id", resumed.ID)
 	}
 	return resumed, nil
+}
+
+// ImageJobAssetID checks availability without reading, decoding or encoding
+// the image. An empty ID means the completed job has no remaining result.
+func (s *Service) ImageJobAssetID(ctx context.Context, job media.Job) (string, error) {
+	if job.Status != media.StatusCompleted || job.ResultAssetID == "" {
+		return "", nil
+	}
+	if s.mediaAssets == nil {
+		return "", errors.New("媒体存储未配置")
+	}
+	asset, body, err := s.mediaAssets.OpenImage(ctx, job.ResultAssetID)
+	if errors.Is(err, mediaapp.ErrAssetNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer body.Close()
+	return asset.ID, nil
 }
 
 // ImageJobOutput reads the delivered image (nil before delivery) and the

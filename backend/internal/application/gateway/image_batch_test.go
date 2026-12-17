@@ -392,3 +392,13 @@ func TestNativeImageQuotaHoldPreventsConcurrentOversubscription(t *testing.T) {
 	}
 	f.checkBilling(t, 8)
 }
+
+func TestImageCountLimitPrecedesScheduling(t *testing.T) {
+	service := &Service{}
+	service.UpdateMaxImageCount(2)
+	for _, draw := range []func(context.Context, ImageInput) (*Result, error){service.GenerateImage, service.EditImage} {
+		if _, err := draw(t.Context(), ImageInput{Count: 3}); err == nil {
+			t.Fatal("oversized batch accepted")
+		}
+	}
+}

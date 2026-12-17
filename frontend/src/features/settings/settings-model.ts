@@ -124,6 +124,7 @@ export const settingsSchema = z.object({
     randomDelay: z.number().int().min(0).max(5_000),
   }),
   media: z.object({
+    maxImageCount: positiveInteger.max(10),
     maxImageSize: byteSizeSchema.refine((value) => byteSizeBytes(value) >= 1 << 20 && byteSizeBytes(value) <= 32 << 20),
     maxTotalSize: byteSizeSchema.refine((value) => byteSizeBytes(value) <= 2 ** 40),
     cleanupThresholdPercent: z.number().int().min(50).max(95),
@@ -202,7 +203,7 @@ export function toSettingsForm(config: SettingsConfigDTO): SettingsForm {
     providerMuse: { ...config.providerMuse, maxPages: config.providerMuse.maxPages || 2 },
     batch: { ...config.batch, randomDelay: parseDurationMilliseconds(config.batch.randomDelay) },
     media: {
-      maxImageSize: parseByteSize(config.media.maxImageBytes), maxTotalSize: parseByteSize(config.media.maxTotalBytes),
+      maxImageCount: config.media.maxImageCount, maxImageSize: parseByteSize(config.media.maxImageBytes), maxTotalSize: parseByteSize(config.media.maxTotalBytes),
       cleanupThresholdPercent: config.media.cleanupThresholdPercent,
       cleanupInterval: parseDuration(config.media.cleanupInterval),
     },
@@ -255,7 +256,7 @@ export function toSettingsDTO(config: SettingsForm): SettingsConfigDTO {
     providerMuse: config.providerMuse,
     batch: { ...config.batch, randomDelay: `${config.batch.randomDelay}ms` },
     media: {
-      maxImageBytes: byteSizeBytes(config.media.maxImageSize), maxTotalBytes: byteSizeBytes(config.media.maxTotalSize),
+      maxImageCount: config.media.maxImageCount, maxImageBytes: byteSizeBytes(config.media.maxImageSize), maxTotalBytes: byteSizeBytes(config.media.maxTotalSize),
       cleanupThresholdPercent: config.media.cleanupThresholdPercent,
       cleanupInterval: formatDuration(config.media.cleanupInterval),
     },

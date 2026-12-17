@@ -111,20 +111,26 @@ Provider 的能力由 `Definition` 声明，再由可选接口实现：对话、
    - **sub2api / CPA**：直接上传 sub2api 导出的账号文件（只取其中的 OpenAI OAuth 账号，其他平台跳过），或 CLIProxyAPI 的 `codex-*.json` 凭据文件（可多选）。这些 token 由 Codex CLI 的 OAuth 客户端签发，账号同样走 ChatGPT 网页接口。refresh token 只交回签发它的客户端续期：客户端以 access token 的 `client_id`（或 ID token 的 `aud`）为准，文件里写的标记与之不符时以 token 为准；读不到时按这两个工具的默认值视为 Codex 客户端。CPA 文件夹里其他服务（Claude、Gemini、Kimi 等）的文件和没有 token 的记录会被跳过。
    - **同一份凭据不要两处同时使用**：refresh token 每次续期都会换新、旧的立即失效。在本服务续期后，留在 sub2api 或 CPA 里的那份就不能再续期了，反之亦然。
 2. **设置**（设置 → ChatGPT）：
-   - **图片会话模型**：留空即可。留空时按账号自动选择 ChatGPT 会话模型：`gpt-image-2` 用 `gpt-5-3`；`gpt-image-2.5` 系列优先用 `gpt-6`，不可用时用 `auto`。只有在 `/backend-api/models` 里开启了生图工具（`image_gen_tool_enabled`）的模型才会被选用。填写后所有图片模型都改用该模型。
+   - **图片会话模型**：留空即可。留空时按账号自动选择 ChatGPT 会话模型：`gpt-image-2` 用 `gpt-5-3`；`gpt-image-2.5` 系列优先用 `gpt-6`，不可用时用 `auto`。只有在 `/backend-api/models` 里开启了生图工具（`image_gen_tool_enabled`）的模型才会被选用。填写后 Web 位图生成改用该模型。静态 SVG 走文字模型，Codex 走原生 Images API。
    - **输出上限**：默认 16,384。
    - **单图 Token**：默认 256。
    - **默认图片模型**：Responses 图片工具没写模型时使用，留空为 `gpt-image-2.5`。
    - **Cloudflare Clearance**：默认关闭。
-3. **模型**：账号模型同步后，聊天模型自动出现为路由（来自 ChatGPT 的 `/backend-api/models`）。图片路由在启动时注册：`gpt-image-2`、`gpt-image-2.5`、`gpt-image-2.5-flare`、`gpt-image-2.5-sunburst`，各有生图和编辑两条。ChatGPT 网页端没有图片模型列表，这几个名字是兼容官方 API 的别名。账号里有可用的会话模型时，对应的图片模型才可用：`gpt-image-2` 需要 `gpt-5-3`，2.5 系列需要 `gpt-6` 或 `auto`。Free 账号通常没有 `gpt-5-3`，所以只能用 2.5 系列。
-
-   ChatGPT 网页端自己决定用哪个图片引擎（目前为 Images 2.5），请求里无法指定 Flare 或 Sunburst。所以 `-flare`、`-sunburst` 只是兼容官方 API 的名称，出图效果与 `gpt-image-2.5` 相同；`quality` 只支持 `auto/low/medium/high`，不支持官方 API 的 `xhigh`、`max`。
+3. **模型**：账号同步后，聊天路由来自 ChatGPT 的 `/backend-api/models`。Web 图片路由由网关注册，`gpt-image-2` 需要有图片工具的 `gpt-5-3`，2.5 和 2.6 系列优先使用 `gpt-6`，其次使用 `auto`。Web 的 Flare 和 Sunburst 为兼容别名，不能指定上游引擎。各模型的输入限制、GIF 和原生 Codex 支持见[模型能力表](./MODEL_CAPABILITIES.md)。
 4. **价格**（模型页 → 设置价格）：ChatGPT 没有官方价。未设置价格时按 0 计费，模型页会标"未定价"。
 5. **密钥**：范围为"全部"的密钥自动包含 ChatGPT 和以后新增的 Provider。ChatGPT 不受密钥的档位限制。
 
 新账号每个默认并发为 1。额度按 `reason`、`image_gen`、`file_upload` 三个窗口显示，带上游返回的重置时间（`reset_after`）：每次请求后刷新对应窗口，用完的窗口到重置时间自动恢复，空闲账号每 6 小时同步一次（其他渠道仍为 30 分钟）。
 
 网关通常在 ChatGPT 访问令牌到期前 1 天续期，剩余有效期不足 2 天时取剩余时间的一半。额度接口返回 401 时，网关会尝试续期，拿到新凭据后只重读一次额度。仅续期失败不影响仍可用的访问令牌；若访问令牌也被拒绝且续期凭据已永久失效，账号立即转为需要重新授权，停止后台同步。
+
+### ChatGPT 账号记忆
+
+在账号页选择 ChatGPT，点击行菜单的「账号记忆」，或勾选多个账号后点击「账号记忆」。先刷新状态，再按已开、已关或未知筛选。没有返回明确开关值时显示未知。已失效的账号不会发起记忆请求。
+
+- 开启、关闭和清空都影响所选的上游账号，不是当前客户端密钥的个人设置。关闭不会删除已有内容，清空也不会切换开关。
+- 清空需再次确认，且不可撤销。仅当上游返回空列表和零记忆 Token 时标记已确认；待验证时点「刷新状态」只回查，不会重复清空。
+- 只保存开关状态、验证结果和时间，不保存记忆正文。单次批量操作同时处理最多 3 个账号，不对整个号池隐式执行。
 
 ## 出口代理与 FlareSolverr
 
@@ -203,6 +209,7 @@ agent 客户端每一步都带上完整历史。网关不再每次都把整份�
 
   `file_id` 会被明确拒绝。
 - **返回格式**：默认返回 `b64_json`；需要链接时传 `response_format: "url"`。
+- **静态 SVG**：ChatGPT Web 的 `/v1/images/generations` 可传 `output_format: "svg"`。网关使用 `auto` 的文字回复生成矢量图，消耗对话额度，客户端按所选图片路由计费。只支持同步文生图，不支持编辑、流式、压缩或后台任务。
 - **参数**：支持 `background`（含 `transparent`）和 `output_format`（`jpg` 按 `jpeg`）。透明背景与 jpeg 同时给出时输出 jpeg、放弃透明。
 - **透明背景**：网页端没有背景字段，网关在提示词里要求透明，出图后逐像素检查。图里没有透明像素（常见于满画面的场景）时返回 502 `media_postprocessing_failed`，消息写明原因；这张图已在 ChatGPT 生成，次数照样消耗。场景图请用 `background: "auto"`。
 - **参数适配**：为其他接口写的参数不报错：`aspect_ratio` 配合 `resolution` 换成 `size`（如 16:9 + 2k → `2048x1152`，只给比例时按 1k），`size` 写成比例时按 `aspect_ratio` 处理，超出 256–4096 的尺寸按比例缩放到范围内；`quality` 的 `hd` / `standard` 对应 `high` / `medium`，`1k` / `2k` 等档位按分辨率处理；认不出的值忽略。`n` 超出 1–10 时取最近的值（流式固定为 1），`partial_images` 限在 0–3、只在流式时生效；编辑的输入图超过 8 张、蒙版超过 1 张时保留前面的；`storage_options` 等用不到的字段忽略。仍会拒绝的只有做不到的请求（没有输入图的编辑、Provider 不支持的蒙版或流式、`response_format` 写错），被拒绝的路由会换同名的其他 Provider 路由。
@@ -215,7 +222,7 @@ agent 客户端每一步都带上完整历史。网关不再每次都把整份�
 
 ### Codex 生图
 
-- **模型**：`codex-gpt-image-2`、`codex-gpt-image-2.5`、`codex-gpt-image-2.5-flare`、`codex-gpt-image-2.5-sunburst`，各有生图和编辑两条。请求走 Codex 后端的 Images API（`chatgpt.com/backend-api/codex/images/generations`、`/images/edits`），上游模型名是去掉 `codex-` 前缀后的名字，计费也按它。
+- **模型**：`codex-gpt-image-2`、`codex-gpt-image-2.5`、`codex-gpt-image-2.5-flare`、`codex-gpt-image-2.5-sunburst`、`codex-gpt-image-2.6-flare`、`codex-gpt-image-2.6-sunburst`，各有生图和编辑两条。请求走 Codex 后端的 Images API（`chatgpt.com/backend-api/codex/images/generations`、`/images/edits`），上游模型名是去掉 `codex-` 前缀后的名字，计费也按它。
 - **账号**：只调度到 Plus、Pro、Team、Business、Enterprise、Edu 套餐的账号，Free 账号会被上游拒绝（403）。套餐优先取 access token 里的声明（续期后会更新），否则用导入时查到的套餐。凭据类型不限，浏览器 OAuth 登录的 Platform 账号也可以。
 - **额度**：不占网页的"生图"次数，按 Codex 的 5 小时和每周用量计算（百分比）。账号页显示为一格"Codex"，悬停可看两个窗口；两者中剩余较少的那个决定账号能否接 Codex 生图请求，用满后等到重置。
   - Codex 用量读取失败（网络、5xx、429）时，本次额度同步整体失败、保留原有窗口，稍后重试；Codex 拒绝该账号（其他 4xx）或返回的套餐已不是付费版时，账号不再接 Codex 生图请求，直到下次同步。

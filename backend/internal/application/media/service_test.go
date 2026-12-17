@@ -691,3 +691,36 @@ func TestPublicImageURLUsesHotReloadedBase(t *testing.T) {
 		t.Fatalf("hot-reloaded URL = %q", got)
 	}
 }
+
+func TestStaticSVGIsOutputOnly(t *testing.T) {
+	db, objects, _, cleanup := openUploadTestDeps(t)
+	defer cleanup()
+	s := NewService(relational.NewMediaAssetRepository(db), relational.NewMediaJobRepository(db), objects, nil, Config{MaxImageBytes: 1 << 20, MaxTotalBytes: 1 << 30, CleanupThresholdPercent: 90, CleanupInterval: time.Hour})
+	doc := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="10" height="12"/></svg>`)
+	if _, err := s.SaveInputImage(t.Context(), doc); !errors.Is(err, ErrInvalidImage) {
+		t.Fatalf("input: %v", err)
+	}
+	bad := bytes.Replace(doc, []byte("</svg>"), []byte("<script/></svg>"), 1)
+	if _, err := s.SaveImage(t.Context(), bad); !errors.Is(err, ErrInvalidImage) {
+		t.Fatalf("active content: %v", err)
+	}
+	if _, _, _, err := s.SaveSVG(t.Context(), bad); err == nil {
+		t.Fatal("unsafe SVG stored")
+	}
+	asset, w, h, err := s.SaveSVG(t.Context(), doc)
+	if w != 32 || h != 32 {
+		t.Fatal("wrong SVG dimensions", w, h)
+	}
+	if err != nil || asset.MIMEType != "image/svg+xml" || !strings.HasSuffix(asset.StorageKey, ".svg") {
+		t.Fatalf("svg: %v %s", err, asset.StorageKey)
+	}
+	_, reader, err := s.OpenImage(t.Context(), asset.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	data, err := io.ReadAll(reader)
+	if err != nil || !bytes.Equal(data, doc) {
+		t.Fatal("SVG changed", err)
+	}
+}

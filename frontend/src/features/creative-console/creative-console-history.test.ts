@@ -56,6 +56,15 @@ describe("image history", () => {
     assert.deepEqual(records[1]?.error, { message: "上游服务暂不可用", code: "upstream_unavailable", requestId: "req_1" });
   });
 
+  it("recovers only acknowledged jobs from an interrupted batch", () => {
+    const storage = memoryStorage();
+    persistImageHistory("k", [{ id: "batch", createdAt: 1, prompt: "fox", model: "m", basicProtocol: true, params: { count: 3 }, status: "generating", images: [], jobIds: ["resp_img_first"] }], storage);
+    const [record] = loadImageHistory("k", storage);
+    assert.equal(record?.status, "generating");
+    assert.equal(record?.params.count, 3);
+    assert.deepEqual(record?.jobIds, ["resp_img_first"]);
+  });
+
   it("keeps polling generations that run as durable jobs", () => {
     const storage = memoryStorage();
     storage.setItem(historyStorageKey("image", "k"), JSON.stringify([
@@ -77,11 +86,13 @@ describe("image history", () => {
   it("stores image URLs but never inline base64 data", () => {
     const storage = memoryStorage();
     const record: ImageHistoryRecord = {
-      id: "r", createdAt: 1, prompt: "cat", model: "m", basicProtocol: true, params: { count: 3 }, status: "completed",
+      id: "r", createdAt: 1, prompt: "cat", model: "m", basicProtocol: true, params: { count: 3, outputFormat: "gif", frameCount: 5, frameDurationMS: 200 }, status: "completed",
       images: [{ url: "/v1/media/images/abc" }, { url: "data:image/png;base64,AAAA" }, { url: "blob:http://localhost/1" }],
     };
     persistImageHistory("k", [record], storage);
     assert.ok(!storage.values.get(historyStorageKey("image", "k"))?.includes("base64"));
+    assert.equal(loadImageHistory("k", storage)[0]?.params.frameCount, 5);
+    assert.equal(loadImageHistory("k", storage)[0]?.params.frameDurationMS, 200);
     assert.deepEqual(loadImageHistory("k", storage)[0]?.images, [{ url: "/v1/media/images/abc", revisedPrompt: undefined }]);
     assert.equal(record.images.length, 3, "the in-memory record keeps every image");
   });

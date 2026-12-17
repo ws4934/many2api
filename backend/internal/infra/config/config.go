@@ -238,6 +238,7 @@ type BatchConfig struct {
 
 type MediaConfig struct {
 	Driver                  string           `yaml:"driver"`
+	MaxImageCount           int              `yaml:"-"`
 	MaxImageBytes           int64            `yaml:"-"`
 	MaxTotalBytes           int64            `yaml:"-"`
 	CleanupThresholdPercent int              `yaml:"-"`
@@ -601,6 +602,9 @@ func (c Config) Validate() error {
 	}
 	if strings.TrimSpace(c.Media.Local.Path) == "" {
 		return errors.New("media.local.path 不能为空")
+	}
+	if c.Media.MaxImageCount < 1 || c.Media.MaxImageCount > 10 {
+		return errors.New("media.maxImageCount 必须在 1 到 10 之间")
 	}
 	if c.Media.MaxImageBytes < 1<<20 || c.Media.MaxImageBytes > 32<<20 {
 		return errors.New("media.maxImageBytes 必须在 1 MiB 到 32 MiB 之间")
@@ -977,7 +981,7 @@ func defaultConfig() Config {
 			RefreshConcurrency: 25, RandomDelay: Duration(500 * time.Millisecond),
 		},
 		Media: MediaConfig{
-			Driver: "local", MaxImageBytes: 32 << 20, MaxTotalBytes: 1 << 30,
+			Driver: "local", MaxImageCount: 10, MaxImageBytes: 32 << 20, MaxTotalBytes: 1 << 30,
 			CleanupThresholdPercent: 80, CleanupInterval: Duration(10 * time.Minute),
 			Local: LocalMediaConfig{Path: "./data/media"},
 		},

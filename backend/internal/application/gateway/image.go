@@ -66,6 +66,8 @@ type imageProviderSupport func(accountdomain.Provider) bool
 
 type imageExecution func(context.Context, accountdomain.Provider, accountdomain.Credential, string, provider.ImageRequestOptions) (*provider.Response, error)
 
+func (s *Service) UpdateMaxImageCount(limit int) { s.maxImageCount.Store(int32(limit)) }
+
 func (s *Service) GenerateImage(ctx context.Context, input ImageInput) (*Result, error) {
 	if len(input.ImageURLs) > 0 || input.MaskURL != "" {
 		return nil, &ImageRequestRejectedError{Err: errors.New("参考图和蒙版请使用 /v1/images/edits")}
@@ -121,6 +123,9 @@ func (s *Service) runImages(ctx context.Context, in ImageInput, operation audit.
 		params["images"], params["mask"] = in.ImageURLs, in.MaskURL
 	}
 	ctx = requestparams.WithClient(ctx, params)
+	if limit := int(s.maxImageCount.Load()); limit > 0 && in.Count > limit {
+		return nil, &ImageRequestRejectedError{Err: fmt.Errorf("单次最多生成 %d 张图片", limit)}
+	}
 	draw := func(ctx context.Context, count int, extra bool) (*Result, error) {
 		batch := options
 		batch.Count = count
@@ -186,6 +191,9 @@ func (s *Service) executeImage(
 	}
 	routes = eligible
 	route, preselectedSession, err := s.selectSchedulableMediaRouteWithQuotaMode(ctx, routes, key, capability, true, supports, func(route modeldomain.Route) string {
+		if mode := effectiveOptions[route.ID].QuotaMode; mode != "" {
+			return mode
+		}
 		return s.providers.ImageQuotaMode(route.Provider, route.UpstreamModel, options.Edit)
 	})
 	if err != nil && extra {
@@ -281,7 +289,10 @@ func (s *Service) executeImage(
 			s.cancelBillingReservation(eventID)
 		}
 	}()
-	quotaMode := s.providers.ImageQuotaMode(route.Provider, route.UpstreamModel, options.Edit)
+	quotaMode := options.QuotaMode
+	if quotaMode == "" {
+		quotaMode = s.providers.ImageQuotaMode(route.Provider, route.UpstreamModel, options.Edit)
+	}
 	quotaRefreshGroup := s.providers.QuotaRefreshGroup(route.Provider, route.UpstreamModel)
 	attemptPolicy := newRequestRoutingAttemptPolicy(int(s.maxAttempts.Load()), creativeAccountID(ctx) != 0)
 	excluded := make(map[uint64]bool)

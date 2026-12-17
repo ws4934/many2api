@@ -191,6 +191,14 @@ describe("api errors", () => {
 });
 
 describe("image job state", () => {
+  it("polls the compact status view and uses its asset ID", async (t) => {
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      assert.equal(url, "/v1/responses/resp_img_1?view=status");
+      return Response.json({ id: "resp_img_1", status: "completed", asset_id: "img_result" });
+    });
+    assert.deepEqual(await getImageJob({ apiKey: "k", id: "resp_img_1", requestId: "rec" }), { done: true, succeeded: true, assetId: "img_result" });
+  });
+
   it("maps Responses statuses to settled outcomes", () => {
     assert.deepEqual(imageJobState({ status: "queued" }, "rec_1"), { done: false, succeeded: false });
     assert.deepEqual(imageJobState({ status: "in_progress" }, "rec_1"), { done: false, succeeded: false });
@@ -269,5 +277,19 @@ describe("image output compatibility", () => {
     t.mock.method(globalThis, "fetch", async () => Response.json({ output_format: "webp", data: [{ b64_json: "AAAA" }, { b64_json: "BBBB", mime_type: "image/gif" }] }));
     const results = await generateImage({ apiKey: "qa", model: "m", basicProtocol: true, prompt: "test", params: { count: 2 } });
     assert.deepEqual(results.map((item) => item.url), ["data:image/webp;base64,AAAA", "data:image/gif;base64,BBBB"]);
+  });
+});
+
+describe("Studio image formats", () => {
+  it("uses the same GIF controls on synchronous and resumable routes", async (t) => {
+    const input = { model: "art", prompt: "loop", params: { count: 1, outputFormat: "gif", frameCount: 5, frameDurationMS: 120 } };
+    const expected = { output_format: "gif", frame_count: 5, frame_duration_ms: 120, size: "auto", quality: "auto" };
+    assert.deepEqual(imageGenerationBody({ ...input, basicProtocol: true }), { ...expected, n: 1, model: "art", prompt: "loop", response_format: "url" });
+    t.mock.method(globalThis, "fetch", async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      assert.deepEqual(body.tools, [{ type: "image_generation", ...expected }]);
+      return Response.json({ id: "resp_img_gif" });
+    });
+    assert.equal(await submitImageJob({ ...input, apiKey: "qa" }), "resp_img_gif");
   });
 });

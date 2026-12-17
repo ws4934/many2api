@@ -2,7 +2,9 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"image"
+	"strings"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/media"
@@ -128,6 +130,8 @@ type AsyncImageAdapter interface {
 // ImageRequestOptions are the client image parameters checked against a
 // provider before routing; empty strings mean "not specified".
 type ImageRequestOptions struct {
+	// QuotaMode overrides the model window when rendering uses a different upstream product.
+	QuotaMode         string
 	Complexity        string
 	FrameCount        *int
 	FrameDurationMS   *int
@@ -176,6 +180,9 @@ type ImageQuotaEstimator interface {
 }
 
 func (r *Registry) NormalizeImageRequest(value account.Provider, options ImageRequestOptions) (ImageRequestOptions, error) {
+	if strings.EqualFold(options.OutputFormat, "svg") && value != account.ProviderChatGPT {
+		return options, errors.New("静态 SVG 仅支持 ChatGPT Web 文生图")
+	}
 	if options.Count <= 0 {
 		options.Count = 1
 	}

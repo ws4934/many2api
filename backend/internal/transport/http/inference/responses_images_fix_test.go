@@ -60,6 +60,11 @@ func TestResponsesImageToolRendersARemovedResultAsAFailedCall(t *testing.T) {
 		t.Fatalf("poll: %d %v", code, polled)
 	}
 
+	code, view := f.call(t, "GET", "/v1/responses/"+created["id"].(string)+"?view=status", "")
+	problem, _ := view["error"].(map[string]any)
+	if code != 200 || view["status"] != "failed" || view["asset_id"] != nil || problem["code"] != "result_unavailable" {
+		t.Fatalf("removed status: %d %v", code, view)
+	}
 	recorder := httptest.NewRecorder()
 	stream := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(strings.Replace(request, `"input"`, `"stream":true,"input"`, 1)))
 	stream.Header.Set("Content-Type", "application/json")

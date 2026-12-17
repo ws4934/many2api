@@ -67,6 +67,13 @@ type accountModel struct {
 	// QuotaSyncedAt is the last upstream quota sync, also of an empty snapshot.
 	// Only saveQuotaWindows writes it; read-only keeps account saves from clearing it.
 	QuotaSyncedAt *time.Time `gorm:"->"`
+	// Only SaveMemoryState updates the last observed upstream settings.
+	MemoryRevision       uint64     `gorm:"->;not null;default:0"`
+	MemoryEnabled        *bool      `gorm:"->"`
+	MemoryCheckedAt      *time.Time `gorm:"->"`
+	MemoryClearStatus    string     `gorm:"->"`
+	MemoryClearAttemptAt *time.Time `gorm:"->"`
+	MemoryClearedAt      *time.Time `gorm:"->"`
 }
 
 func (accountModel) TableName() string { return "provider_accounts" }
@@ -503,7 +510,7 @@ type mediaAssetModel struct {
 	ID         string `gorm:"size:64;primaryKey;check:chk_media_assets_id,length(trim(id)) BETWEEN 16 AND 64"`
 	Kind       string `gorm:"size:16;not null;check:chk_media_assets_kind,kind IN ('image','video')"`
 	StorageKey string `gorm:"size:512;not null;uniqueIndex;check:chk_media_assets_storage_key,length(trim(storage_key)) BETWEEN 1 AND 512"`
-	MIMEType   string `gorm:"size:64;not null;check:chk_media_assets_mime,mime_type IN ('image/jpeg','image/png','image/webp','image/gif','video/mp4','video/webm','video/quicktime')"`
+	MIMEType   string `gorm:"size:64;not null;check:chk_media_assets_mime,mime_type IN ('image/jpeg','image/png','image/webp','image/gif','image/svg+xml','video/mp4','video/webm','video/quicktime')"`
 	SizeBytes  int64  `gorm:"not null;check:chk_media_assets_size,size_bytes > 0 AND size_bytes <= 268435456"`
 	SHA256     string `gorm:"size:64;not null;check:chk_media_assets_sha,length(sha256) = 64"`
 	ExpiresAt  *time.Time

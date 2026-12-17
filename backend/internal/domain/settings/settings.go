@@ -84,6 +84,7 @@ type ProviderChatGPTConfig struct {
 }
 
 type MediaConfig struct {
+	MaxImageCount           int
 	MaxImageBytes           int64
 	MaxTotalBytes           int64
 	CleanupThresholdPercent int

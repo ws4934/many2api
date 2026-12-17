@@ -193,7 +193,8 @@ type Credential struct {
 	// EncryptedState is the provider-owned credential state (encrypted JSON); empty when unused.
 	EncryptedState string
 	// Plan is the provider subscription label shown to administrators; empty when unknown.
-	Plan string
+	Plan   string
+	Memory MemoryState
 	// ConsoleAPIKeyID caches the Console team apiKeyId sent as x-apikey.
 	// EncryptedConsoleWorkOSSession caches the WorkOS cookie triple used only
 	// by the Console usage panel. Both are grok_console-only acceleration

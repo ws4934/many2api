@@ -28,8 +28,8 @@ func (a *Adapter) forwardImageChatCompletion(ctx context.Context, request provid
 			format = strings.ToLower(strings.TrimSpace(input.ImageConfig.ResponseFormat))
 		}
 	}
-	if count < 1 || count > maxGeneratedImages {
-		return invalidImageRequest("image_config.n 必须在 1 到 10 之间")
+	if limit := a.config().MaxImageCount; count < 1 || count > limit {
+		return invalidImageRequest(fmt.Sprintf("image_config.n 必须在 1 到 %d 之间", limit))
 	}
 	if format != "url" && format != "b64_json" {
 		return invalidImageRequest("image_config.response_format 必须是 url 或 b64_json")

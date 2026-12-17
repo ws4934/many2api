@@ -642,7 +642,11 @@ func (a *Adapter) SyncAccountIdentity(ctx context.Context, credential account.Cr
 	if err != nil {
 		return provider.AccountIdentity{}, err
 	}
-	return a.identity(ctx, credential, c)
+	identity, err := a.identity(ctx, credential, c)
+	if err == nil && identity.TeamID == "" {
+		identity.TeamID = claimsIdentity(c.AccessToken, c.IDToken).TeamID
+	}
+	return identity, err
 }
 
 func (a *Adapter) ListModels(ctx context.Context, credential account.Credential) ([]string, error) {

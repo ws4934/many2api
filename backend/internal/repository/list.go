@@ -82,6 +82,7 @@ type AccountListFilter struct {
 	Risk string
 	// Agreement filters grok_web accounts by NSFW and current terms acceptance.
 	Agreement string
+	Memory    string
 	// Association filters accounts by link-table bindings: grok_web supports
 	// build/console/all values; grok_build and grok_console support webLinked/webUnlinked.
 	Association string

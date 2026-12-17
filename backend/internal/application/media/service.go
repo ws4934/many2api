@@ -18,6 +18,7 @@ import (
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 	mediadomain "github.com/chenyme/grok2api/backend/internal/domain/media"
+	"github.com/chenyme/grok2api/backend/internal/pkg/mediafile"
 	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
@@ -151,8 +152,36 @@ func (s *Service) saveImage(ctx context.Context, data []byte, expiresAt *time.Ti
 	}
 	mimeType := http.DetectContentType(data)
 	if !supportedImageMIME(mimeType) {
-		return mediadomain.Asset{}, ErrInvalidImage
+		if expiresAt != nil {
+			return mediadomain.Asset{}, ErrInvalidImage
+		}
+		asset, _, _, err := s.saveSVG(ctx, data, cfg)
+		if errors.Is(err, mediafile.ErrInvalidSVG) {
+			return mediadomain.Asset{}, ErrInvalidImage
+		}
+		return asset, err
 	}
+	return s.storeImage(ctx, data, mimeType, expiresAt, idPrefix, cfg)
+}
+
+// SaveSVG validates the drawing and returns its dimensions in one pass.
+func (s *Service) SaveSVG(ctx context.Context, data []byte) (mediadomain.Asset, int, int, error) {
+	return s.saveSVG(ctx, data, s.runtimeConfig())
+}
+
+func (s *Service) saveSVG(ctx context.Context, data []byte, cfg Config) (mediadomain.Asset, int, int, error) {
+	if int64(len(data)) > cfg.MaxImageBytes {
+		return mediadomain.Asset{}, 0, 0, ErrInvalidImage
+	}
+	width, height, ok := mediafile.StaticSVG(data)
+	if !ok {
+		return mediadomain.Asset{}, 0, 0, mediafile.ErrInvalidSVG
+	}
+	asset, err := s.storeImage(ctx, data, mediafile.SVGType, nil, "img_", cfg)
+	return asset, width, height, err
+}
+
+func (s *Service) storeImage(ctx context.Context, data []byte, mimeType string, expiresAt *time.Time, idPrefix string, cfg Config) (mediadomain.Asset, error) {
 	id, err := newAssetID(idPrefix)
 	if err != nil {
 		return mediadomain.Asset{}, err

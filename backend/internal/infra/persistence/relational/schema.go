@@ -59,6 +59,7 @@ var schemaIndexes = []string{
 	// SQLite 通过重建表修改 CHECK 约束，重建会删除独立存储的 GORM 唯一索引；
 	// 在统一索引阶段显式恢复这些数据完整性约束。
 	"CREATE UNIQUE INDEX IF NOT EXISTS idx_provider_accounts_identity_key ON provider_accounts(identity_key)",
+	"CREATE INDEX IF NOT EXISTS idx_accounts_user_workspace ON provider_accounts(provider, user_id, team_id)",
 	"CREATE INDEX IF NOT EXISTS idx_accounts_routing ON provider_accounts(provider, enabled, auth_status, priority DESC, id ASC)",
 	"CREATE INDEX IF NOT EXISTS idx_accounts_created_id ON provider_accounts(created_at DESC, id DESC)",
 	"CREATE INDEX IF NOT EXISTS idx_accounts_auto_clean_reauth ON provider_accounts(auth_status, reauth_marked_at, id)",
@@ -146,7 +147,10 @@ func (d *Database) initializeSchema(ctx context.Context) error {
 		if err := db.AutoMigrate(schemaModels...); err != nil {
 			return err
 		}
-		return d.updateMediaJobInputImageConstraint(ctx)
+		if err := d.updateMediaJobInputImageConstraint(ctx); err != nil {
+			return err
+		}
+		return d.updateImageMIMEConstraint(ctx)
 	}
 	var migrateErr error
 	if d.dialect == "sqlite" {

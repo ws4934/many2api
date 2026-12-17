@@ -95,6 +95,8 @@ Build 从上游 `/v1/models` 同步模型。以下条目是代码的已知模型
 
 ## 3. 图片模型：参考图数与出图数分开看
 
+下表的 `n` 是模型及网关的默认上限。管理员可在「设置 → 媒体任务」将单次出图上限调低至 1–10；超过调低后的上限时拒绝请求，不会拆批绕过设置。
+
 `/v1/images/generations` 只处理文生图。带图请改用 `/v1/images/edits`：
 
 - JSON 按 `image`、`images`、`image_url` 顺序合并，每个字段可传单张或数组。支持 HTTPS URL、图片 data URI、裸 Base64 和 `url`、`image_url`、`b64_json`、`base64` 对象，不支持 `file_id`。
@@ -155,6 +157,10 @@ Build 从上游 `/v1/models` 同步模型。以下条目是代码的已知模型
 - 静态图质量支持 auto／low／medium／high；输出格式 PNG／JPEG／WebP；支持透明背景请求，但 JPEG 不能保存透明通道。透明结果还会经过本地检查／处理。
 - Codex 付费套餐名单：Plus、Pro、Team、Business、Enterprise、Edu。Codex 路由都不接可恢复的异步图片任务。
 - `provider.chatgpt.imageConversationModel` 配置可覆盖 Web 图片路由选用的对话模型。
+
+**静态 SVG：仅 ChatGPT Web 同步文生图**
+
+向 `POST /v1/images/generations` 发送 `{"model":"chatgpt/gpt-image-2.6","prompt":"极简灯塔图标","output_format":"svg","response_format":"url"}`。文字模型生成 SVG XML，使用对话额度，按所选图片路由计费。支持 URL 和 Base64，原件存入图库。只接受带 SVG 命名空间和尺寸或 viewBox 的静态图形，最大 512 KiB；脚本、外部资源、样式表、动画和嵌入位图会被拒绝。不能与编辑、流式、GIF 参数或异步图片任务混用。
 
 **GIF 输出：Web 提示与 Codex 原生参数**
 

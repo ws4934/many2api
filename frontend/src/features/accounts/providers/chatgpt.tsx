@@ -5,7 +5,7 @@ import { orderQuotaWindows, type ProviderAccountUI } from "@/features/accounts/a
 import type { AccountDTO } from "@/features/accounts/accounts-api";
 import { formatDateTime, formatNumber } from "@/shared/lib/format";
 
-// The plan badge comes from the default UI; the quota cell merges the Codex windows.
+import { memoryUI } from "./chatgpt-memory";
 
 function AuthHelp() {
   const { t } = useTranslation();
@@ -41,6 +41,7 @@ export const chatgptAccountUI: Partial<ProviderAccountUI> = {
     tokens: "accounts.chatgpt.tokens", placeholder: "accounts.chatgpt.tokenPlaceholder", filename: "chatgpt-accounts.txt",
     formats: ["accounts.chatgpt.importSub2api", "accounts.chatgpt.importCPA"],
   },
+  ...memoryUI,
   QuotaCell: ChatGPTQuota,
   AuthHelp,
 };

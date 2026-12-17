@@ -17,7 +17,7 @@ export type SettingsConfigDTO = {
   providerMuse: { browserURL: string; maxPages: number };
   batch: { importConcurrency: number; conversionConcurrency: number; syncConcurrency: number; refreshConcurrency: number; randomDelay: string };
   media: {
-    maxImageBytes: number; maxTotalBytes: number; cleanupThresholdPercent: number;
+    maxImageCount: number; maxImageBytes: number; maxTotalBytes: number; cleanupThresholdPercent: number;
     cleanupInterval: string;
   };
   frontend: { publicApiBaseURL: string };
@@ -132,7 +132,7 @@ const settingsConfigValidator = hasShape({
   providerAdobe: hasShape({ sherlockMintAPI: isString, timeout: isString }),
   providerMuse: hasShape({ browserURL: isString, maxPages: isNumber }),
   batch: hasShape({ importConcurrency: isNumber, conversionConcurrency: isNumber, syncConcurrency: isNumber, refreshConcurrency: isNumber, randomDelay: isString }),
-  media: hasShape({ maxImageBytes: isNumber, maxTotalBytes: isNumber, cleanupThresholdPercent: isNumber, cleanupInterval: isString }),
+  media: hasShape({ maxImageCount: isNumber, maxImageBytes: isNumber, maxTotalBytes: isNumber, cleanupThresholdPercent: isNumber, cleanupInterval: isString }),
   frontend: hasShape({ publicApiBaseURL: isString }),
   routing: hasShape({
     stickyTTL: isString, cooldownBase: isString, cooldownMax: isString, capacityWait: isString, maxAttempts: isNumber, videoMaxAttempts: isNumber, preferFreeBuild: isBoolean, markBuildChatDeniedAsReauth: isBoolean,

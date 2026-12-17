@@ -44,6 +44,17 @@ export function imageGenerationPolicy(routes: readonly ImageRoute[]): ImageGener
   };
 }
 
+// Only offer a format if every matching route implements it. Codex GIF
+// requires the native 2.6 engine; SVG is a text-only Web operation.
+export function imageFormats(routes: readonly ImageRoute[], editing: boolean): string[] {
+  if (!routes.length || !routes.every((route) => route.provider === "chatgpt")) return [];
+  const formats = ["png", "jpeg", "webp"];
+  const models = routes.map((route) => route.upstreamModel.replace(/^chatgpt\//, ""));
+  if (models.every((id) => !id.startsWith("codex-") || /^codex-gpt-image-2\.6-(flare|sunburst)$/.test(id))) formats.push("gif");
+  if (!editing && models.every((id) => id.startsWith("gpt-image-"))) formats.push("svg");
+  return formats;
+}
+
 export function imageReferencePolicy(editRoutes: readonly ImageRoute[]) {
   const limits = editRoutes.map((route) => {
     const model = upstream(route);
@@ -70,7 +81,11 @@ export function parseImageReferenceURLs(value: string) {
 // Use the same effective values for controls, outbound requests and new history
 // records. Hidden Web options must not survive via an earlier Console selection.
 export function imageGenerationParams(policy: ImageGenerationPolicy, params: ImageParams): ImageParams {
-  if (policy.basicProtocol) return { count: params.count, size: params.size || "auto", quality: params.quality || "auto" };
+  if (policy.basicProtocol) return {
+    count: params.count, size: params.size || "auto", quality: params.quality || "auto",
+    ...(params.outputFormat ? { outputFormat: params.outputFormat } : {}),
+    ...(params.outputFormat === "gif" ? { frameCount: params.frameCount, frameDurationMS: params.frameDurationMS } : {}),
+  };
   const choose = (values: readonly string[], value: string | undefined) => value && values.includes(value) ? value : values[0];
   const aspectRatio = choose(policy.aspectRatios, params.aspectRatio);
   const resolution = choose(policy.resolutions, params.resolution);

@@ -233,3 +233,39 @@ func inputConstraintIdentity(t *testing.T, database *Database) int64 {
 	}
 	return identity
 }
+
+type legacyAssetModel struct {
+	mediaAssetModel
+	MIMEType string `gorm:"size:64;not null;check:chk_media_assets_mime,mime_type IN ('image/jpeg','image/png','image/webp','image/gif','video/mp4','video/webm','video/quicktime')"`
+}
+
+func (legacyAssetModel) TableName() string { return "media_assets" }
+
+func TestSVGAssetUpgradePreservesOriginal(t *testing.T) {
+	db := openTestDatabase(t)
+	if err := db.withSQLiteForeignKeysDisabled(t.Context(), func() error { return db.db.Migrator().CreateConstraint(&legacyAssetModel{}, "chk_media_assets_mime") }); err != nil {
+		t.Fatal(err)
+	}
+	asset := mediaAssetModel{ID: "img_0123456789abcd", Kind: "image", MIMEType: "image/png", StorageKey: "images/test.png", SizeBytes: 64, SHA256: strings.Repeat("a", 64)}
+	if err := db.db.Create(&asset).Error; err != nil {
+		t.Fatal(err)
+	}
+	var ddl string
+	if err := db.db.Raw("SELECT sql FROM sqlite_master WHERE name='media_assets'").Scan(&ddl).Error; err != nil || strings.Contains(ddl, "image/svg+xml") {
+		t.Fatal("not legacy schema", err)
+	}
+	if err := db.InitializeSchema(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var row mediaAssetModel
+	if err := db.db.First(&row, "id = ?", asset.ID).Error; err != nil || row.StorageKey != asset.StorageKey {
+		t.Fatal("lost old asset", err)
+	}
+	asset.ID, asset.MIMEType, asset.StorageKey = "img_abcdef012345678", "image/svg+xml", "images/test.svg"
+	if err := db.db.Create(&asset).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InitializeSchema(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}

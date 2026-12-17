@@ -210,3 +210,50 @@ func TestQuotaExhaustedAccountIsNeitherActiveNorCoolingDown(t *testing.T) {
 		}
 	})
 }
+
+func TestChatGPTLegacyWorkspaceKeyAndMemoryFence(t *testing.T) {
+	db := openTestDatabase(t)
+	repo := NewAccountRepository(db)
+	ctx := t.Context()
+	seed := account.Credential{Provider: account.ProviderChatGPT, AuthType: account.AuthTypeOAuth, Name: "legacy", SourceKey: "before", UserID: "user", EncryptedAccessToken: testEncryptedToken}
+	c, _, err := repo.UpsertByIdentity(ctx, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.db.Model(&accountModel{}).Where("id = ?", c.ID).Update("team_id", "one").Error; err != nil {
+		t.Fatal(err)
+	}
+	seed.TeamID, seed.SourceKey = "one", "after"
+	other := seed
+	other.TeamID, other.SourceKey = "two", "second"
+	results, err := repo.UpsertManyByIdentity(ctx, []account.Credential{seed, other})
+	if err != nil || results[0].ID != c.ID || results[0].Created || !results[1].Created {
+		t.Fatal(results, err)
+	}
+	var row accountModel
+	if err = db.db.First(&row, c.ID).Error; err != nil || row.IdentityKey != accountIdentity(seed) {
+		t.Fatal("stale key", err)
+	}
+	if err = repo.UpdateIdentityMetadata(ctx, c.ID, "", "user", "two", ""); err == nil {
+		t.Fatal("workspace changed")
+	}
+	if err = repo.SaveMemoryState(ctx, c, c.Memory); err == nil {
+		t.Fatal("stale workspace accepted")
+	}
+	c, err = repo.Get(ctx, c.ID)
+	if err != nil || c.TeamID != "one" {
+		t.Fatal("workspace overwritten", err)
+	}
+	if err = repo.SaveMemoryState(ctx, c, c.Memory); err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.SaveMemoryState(ctx, c, c.Memory); err != repository.ErrConflict {
+		t.Fatal("stale revision accepted", err)
+	}
+	if err = db.db.Model(&accountModel{}).Where("id = ?", results[1].ID).Update("team_id", "one").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = repo.UpsertByIdentity(ctx, seed); err == nil {
+		t.Fatal("ambiguous legacy tuple accepted")
+	}
+}

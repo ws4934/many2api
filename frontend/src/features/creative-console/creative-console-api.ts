@@ -31,6 +31,9 @@ export type ImageResult = {
 // size applies to basic (OpenAI-compatible) routes; aspectRatio/resolution to Grok routes.
 // quality is auto|low|medium|high on basic routes and low|medium on grok-imagine-image-2.0.
 export type ImageParams = {
+  outputFormat?: string;
+  frameCount?: number;
+  frameDurationMS?: number;
   count: number;
   size?: string;
   quality?: string;
@@ -128,10 +131,17 @@ export async function generateImage(input: {
   return images.map((image) => ({ ...image, url: resolveMediaURL(image.url) }));
 }
 
+function imageOutputOptions(params: ImageParams) {
+  if (params.outputFormat === "gif") {
+    return { output_format: "gif", frame_count: params.frameCount, frame_duration_ms: params.frameDurationMS };
+  }
+  return params.outputFormat ? { output_format: params.outputFormat } : {};
+}
+
 // submitImageJob starts one image as a durable job through the Responses
 // image_generation tool in background mode, so it survives leaving the page.
 export async function submitImageJob(input: { apiKey: string; accountId?: string; model: string; prompt: string; params: ImageParams; requestId?: string; imageURLs?: string[] }): Promise<string> {
-  const tool = { type: "image_generation", size: input.params.size || "auto", quality: input.params.quality || "auto" };
+  const tool = { type: "image_generation", size: input.params.size || "auto", quality: input.params.quality || "auto", ...imageOutputOptions(input.params) };
   const prompt = input.imageURLs?.length ? [{ role: "user", content: [{ type: "input_text", text: input.prompt }, ...input.imageURLs.map((url) => ({ type: "input_image", image_url: url }))] }] : input.prompt;
   const payload = await publicApiRequest(input.apiKey, "/responses", { method: "POST", body: { model: input.model, input: prompt, background: true, tools: [tool] }, requestId: input.requestId, idempotencyKey: input.requestId ? `image:${input.requestId}` : undefined, accountId: input.accountId });
   const id = isRecord(payload) && typeof payload.id === "string" ? payload.id : "";
@@ -139,12 +149,12 @@ export async function submitImageJob(input: { apiKey: string; accountId?: string
   return id;
 }
 
-export type ImageJobState = { done: boolean; succeeded: boolean; error?: ApiErrorDetail };
+export type ImageJobState = { done: boolean; succeeded: boolean; assetId?: string; error?: ApiErrorDetail };
 
 // requestId is the X-Request-ID the job was submitted with: audits record that, not the job ID.
 export async function getImageJob(input: { apiKey: string; id: string; requestId: string; signal?: AbortSignal }): Promise<ImageJobState> {
   try {
-    const payload = await publicApiRequest(input.apiKey, `/responses/${encodeURIComponent(input.id)}`, { signal: input.signal });
+    const payload = await publicApiRequest(input.apiKey, `/responses/${encodeURIComponent(input.id)}?view=status`, { signal: input.signal });
     return imageJobState(payload, input.requestId);
   } catch (error) {
     // A job that no longer exists (deleted or expired) ends the wait instead of polling forever.
@@ -158,7 +168,10 @@ export function imageJobState(payload: unknown, requestId: string): ImageJobStat
   // A completed Response can contain a failed call (for example, an expired asset).
   const failed = isRecord(payload) && Array.isArray(payload.output)
     ? payload.output.find((part) => isRecord(part) && part.type === "image_generation_call" && part.status === "failed") : undefined;
-  if (status === "completed" && !failed) return { done: true, succeeded: true };
+  if (status === "completed" && !failed) {
+    const assetId = isRecord(payload) && typeof payload.asset_id === "string" ? payload.asset_id.trim() : "";
+    return { done: true, succeeded: true, ...(assetId ? { assetId } : {}) };
+  }
   if (failed || status === "failed" || status === "cancelled" || status === "canceled" || status === "incomplete") {
     const error = isRecord(failed) && isRecord(failed.error) ? failed.error : isRecord(payload) && isRecord(payload.error) ? payload.error : {};
     return { done: true, succeeded: false, error: { message: typeof error.message === "string" && error.message ? error.message : failed ? "Image result unavailable" : status, code: typeof error.code === "string" ? error.code : undefined, requestId } };
@@ -166,8 +179,7 @@ export function imageJobState(payload: unknown, requestId: string): ImageJobStat
   return { done: false, succeeded: false };
 }
 
-// Only unfinished jobs are fetched again: a finished job's response embeds its whole image,
-// and every poll counts against the client key's limits.
+// Only unfinished jobs are fetched again: every poll counts against the client key's limits.
 export function refreshImageJobs(jobIds: readonly string[], previous: readonly ImageJobState[] | undefined, fetchJob: (id: string, index: number) => Promise<ImageJobState>): Promise<ImageJobState[]> {
   return Promise.all(jobIds.map((id, index) => previous?.[index]?.done ? previous[index] : fetchJob(id, index)));
 }
@@ -179,7 +191,7 @@ export function imageJobsRefetchInterval(state: { status: string; data?: readonl
 
 export function imageGenerationBody({ basicProtocol, model, prompt, params }: { basicProtocol: boolean; model: string; prompt: string; params: ImageParams }): Record<string, unknown> {
   const options = basicProtocol
-    ? { size: params.size || "auto", quality: params.quality || "auto", output_format: "png" }
+    ? { size: params.size || "auto", quality: params.quality || "auto", output_format: "png", ...imageOutputOptions(params) }
     : { aspect_ratio: params.aspectRatio, resolution: params.resolution, ...(params.quality ? { quality: params.quality } : {}), stream: false };
   return { model, prompt, n: params.count, ...options, response_format: "url" };
 }
@@ -693,7 +705,7 @@ function readImages(payload: unknown): ImageResult[] {
   return payload.data.flatMap((item) => {
     if (!isRecord(item)) return [];
     const format = firstString(item.mime_type, item.output_format, payload.output_format).toLowerCase().replace(/^image\//, "");
-    const mime = ["jpeg", "webp", "gif"].includes(format) ? format : format === "jpg" ? "jpeg" : "png";
+    const mime = format === "svg" || format === "svg+xml" ? "svg+xml" : ["jpeg", "webp", "gif"].includes(format) ? format : format === "jpg" ? "jpeg" : "png";
     const url = typeof item.url === "string" && item.url.trim()
       ? item.url
       : typeof item.b64_json === "string" && item.b64_json.trim()

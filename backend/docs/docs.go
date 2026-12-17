@@ -453,7 +453,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "仅接受 JSON 文本生成。带参考图或蒙版请用 /v1/images/edits。response_format 可选 url 或 b64_json。",
+                "description": "仅接受 JSON 文本生成。带参考图或蒙版请用 /v1/images/edits。response_format 可选 url 或 b64_json。\nChatGPT Web 同步文生图支持 output_format=svg（文字模型生成静态矢量图）；GIF 可用 frame_count 和 frame_duration_ms 控制动画。GIF 和 SVG 不支持流式传输。单次出图上限由管理员设置，默认 10。",
                 "consumes": [
                     "application/json"
                 ],
@@ -496,7 +496,11 @@ const docTemplate = `{
         "/v1/media/images/{asset_id}": {
             "get": {
                 "produces": [
-                    "image/png"
+                    "image/png",
+                    "image/jpeg",
+                    "image/webp",
+                    "image/gif",
+                    "image/svg+xml"
                 ],
                 "tags": [
                     "Images"
@@ -768,6 +772,15 @@ const docTemplate = `{
                         "name": "response_id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "enum": [
+                            "status"
+                        ],
+                        "type": "string",
+                        "description": "图片任务可选 status：仅返回 id、status 和可用的 asset_id 或 error，不返回图片内容",
+                        "name": "view",
+                        "in": "query"
                     }
                 ],
                 "responses": {

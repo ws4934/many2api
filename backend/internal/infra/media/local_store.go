@@ -254,6 +254,8 @@ func imageExtension(mimeType string) (string, bool) {
 		return ".png", true
 	case "image/webp":
 		return ".webp", true
+	case "image/svg+xml":
+		return ".svg", true
 	case "image/gif":
 		return ".gif", true
 	default:

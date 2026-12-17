@@ -118,6 +118,7 @@ type providerMuseConfigDTO struct {
 }
 
 type mediaConfigDTO struct {
+	MaxImageCount           int    `json:"maxImageCount"`
 	MaxImageBytes           int64  `json:"maxImageBytes"`
 	MaxTotalBytes           int64  `json:"maxTotalBytes"`
 	CleanupThresholdPercent int    `json:"cleanupThresholdPercent"`
@@ -287,7 +288,7 @@ func (value settingsConfigDTO) toApplication() settingsapp.EditableConfig {
 			RandomDelay: value.Batch.RandomDelay,
 		},
 		Media: settingsapp.MediaConfig{
-			MaxImageBytes: value.Media.MaxImageBytes, MaxTotalBytes: value.Media.MaxTotalBytes,
+			MaxImageCount: value.Media.MaxImageCount, MaxImageBytes: value.Media.MaxImageBytes, MaxTotalBytes: value.Media.MaxTotalBytes,
 			CleanupThresholdPercent: value.Media.CleanupThresholdPercent, CleanupInterval: value.Media.CleanupInterval,
 		},
 		Frontend: settingsapp.FrontendConfig{
@@ -366,7 +367,7 @@ func newSettingsResponse(value settingsapp.Snapshot) settingsResponse {
 				RandomDelay: config.Batch.RandomDelay,
 			},
 			Media: mediaConfigDTO{
-				MaxImageBytes: config.Media.MaxImageBytes, MaxTotalBytes: config.Media.MaxTotalBytes,
+				MaxImageCount: config.Media.MaxImageCount, MaxImageBytes: config.Media.MaxImageBytes, MaxTotalBytes: config.Media.MaxTotalBytes,
 				CleanupThresholdPercent: config.Media.CleanupThresholdPercent, CleanupInterval: config.Media.CleanupInterval,
 			},
 			Frontend: frontendConfigDTO{

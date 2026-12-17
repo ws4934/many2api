@@ -582,3 +582,16 @@ func TestAccountResponseShowsCredentialKind(t *testing.T) {
 		t.Fatal("a refresh token of an unsupported client is shown as renewable")
 	}
 }
+
+func TestMemoryClearRequiresMatchingConfirmation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	NewHandler(nil, nil).Register(router.Group("/admin"))
+	for _, body := range []string{`{"action":"clear"}`, `{"action":"clear","confirmId":"8"}`} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/admin/accounts/chatgpt/7/memory", strings.NewReader(body)))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status=%d", rec.Code)
+		}
+	}
+}

@@ -23,6 +23,7 @@ type Config struct {
 	StreamIdleTimeoutSeconds int
 	ImageTimeoutSeconds      int
 	VideoTimeoutSeconds      int
+	MaxImageCount            int
 	MaxInputImageBytes       int64
 	AllowNSFW                bool
 	FreeVideoDurationCap     int
@@ -78,6 +79,9 @@ func normalizedConfig(cfg Config) Config {
 	}
 	if cfg.VideoTimeoutSeconds <= 0 {
 		cfg.VideoTimeoutSeconds = 900
+	}
+	if cfg.MaxImageCount <= 0 || cfg.MaxImageCount > maxGeneratedImages {
+		cfg.MaxImageCount = maxGeneratedImages
 	}
 	if cfg.MaxInputImageBytes <= 0 {
 		cfg.MaxInputImageBytes = 32 << 20

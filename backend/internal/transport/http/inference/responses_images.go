@@ -307,7 +307,34 @@ func (h *Handler) getImageResponse(c *gin.Context, id string) {
 		writeGatewayError(c, err)
 		return
 	}
+	if c.Query("view") == "status" {
+		h.writeImageStatus(c, job)
+		return
+	}
 	h.writeImageResponse(c, job)
+}
+
+func missingImageError() gin.H {
+	return gin.H{"code": "result_unavailable", "type": "server_error", "param": nil, "message": "生成的图片已从存储中移除，无法返回。"}
+}
+
+// Only explicitly requested status views omit the standard Responses output.
+func (h *Handler) writeImageStatus(c *gin.Context, job mediadomain.Job) {
+	if job.Status != mediadomain.StatusCompleted {
+		response := imageResponseObject(job, nil, nil)
+		c.JSON(http.StatusOK, gin.H{"id": job.ID, "status": response["status"], "error": response["error"]})
+		return
+	}
+	id, err := h.gateway.ImageJobAssetID(c.Request.Context(), job)
+	if err != nil {
+		writeOpenAIError(c, http.StatusServiceUnavailable, "result_unavailable", "Image result unavailable")
+		return
+	}
+	if id == "" {
+		c.JSON(http.StatusOK, gin.H{"id": job.ID, "status": "failed", "error": missingImageError()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"id": job.ID, "status": "completed", "asset_id": id})
 }
 
 // cancelResponse serves POST /v1/responses/{id}/cancel. Only image jobs can be
@@ -370,7 +397,7 @@ func imageResponseObject(job mediadomain.Job, result *gateway.ImageJobImage, usa
 	call := gin.H{"id": imageCallID(job), "type": "image_generation_call", "status": "failed", "result": nil}
 	switch {
 	case result != nil && result.Missing:
-		call["error"] = gin.H{"code": "result_unavailable", "type": "server_error", "param": nil, "message": "生成的图片已从存储中移除，无法返回。"}
+		call["error"] = missingImageError()
 	case result != nil:
 		// The provider may deliver a different format from the requested one.
 		switch result.MIMEType {

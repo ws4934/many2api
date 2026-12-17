@@ -316,6 +316,8 @@ Console 使用当前版本内置目录。对话为无状态转发；图片、视
 
 ### ChatGPT
 
+账号菜单支持[查询和管理上游记忆](./PROVIDERS.md#chatgpt-账号记忆)。关闭记忆保留已有内容；清空需单独确认，无法撤销。
+
 ChatGPT 通过网页端协议接入，用量为本地估算。接入步骤、设置项和各项限制见 [PROVIDERS.md](./PROVIDERS.md)。
 
 | 模型 | 类型 | 可用条件 | 网关接口能力 |
@@ -381,9 +383,11 @@ Authorization: Bearer g2a_xxx_xxx
 
 ### 图片：按输入选择接口
 
+「设置 → 媒体任务」可以调整单次出图上限（1–10，默认 10）。创作台按实际模型显示输出格式。支持 GIF 的模型可调整帧数和每帧时长；ChatGPT Web 的静态 SVG 仅支持同步文生图，使用对话额度，按图片路由计费。
+
 - **纯文本生成**：用 JSON 请求 `POST /v1/images/generations`。带参考图或蒙版会返回 400，不会忽略输入继续出图。
 - **图片编辑**：`POST /v1/images/edits` 接受 JSON 或 multipart。JSON 多图推荐用 `images` 数组；multipart 可混传文件和 HTTPS URL，按提交顺序编号。仅使用第一张 `mask`，支持情况和图片数上限见[模型能力表](./MODEL_CAPABILITIES.md#3-图片模型参考图数与出图数分开看)。
-- **异步任务**：支持恢复的 ChatGPT 和 Adobe 模型可通过 `POST /v1/responses` 使用 `image_generation` 工具和 `background: true`。每个任务一张图片；Codex 图片模型请使用上述同步接口。
+- **异步任务**：支持恢复的 ChatGPT 和 Adobe 模型可通过 `POST /v1/responses` 使用 `image_generation` 工具和 `background: true`。每个任务一张图片；Codex 图片模型请使用上述同步接口。图片任务可用 `GET /v1/responses/{id}?view=status` 查询状态和可用的 `asset_id` 或错误，不传输图片内容；省略 `view` 仍返回包含 Base64 图片的标准响应。
 
 ### 视频任务：选择响应格式
 

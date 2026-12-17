@@ -10,7 +10,7 @@ import type { AccountMaintenanceResultDTO, AccountDTO, AccountTaskProgressDTO, A
 // Every bulk account mutation carries this key so the page can block concurrent tasks.
 export const accountTaskKey = ["accounts", "task"] as const;
 
-export type AccountFilterId = "type" | "renewal" | "risk" | "agreement" | "association";
+export type AccountFilterId = "type" | "renewal" | "risk" | "agreement" | "association" | "memory";
 export type AccountFilterOption = { value: string; label: string };
 export type AccountFilterDef = { id: AccountFilterId; label: string; options: AccountFilterOption[] };
 

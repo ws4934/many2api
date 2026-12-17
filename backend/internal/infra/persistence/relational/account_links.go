@@ -102,12 +102,35 @@ func (r *AccountRepository) UpdateIdentityMetadata(ctx context.Context, accountI
 	if len(updates) == 0 {
 		return nil
 	}
-	result := r.db.db.WithContext(ctx).Model(&accountModel{}).Where("id = ?", accountID).Updates(updates)
-	if result.Error != nil {
-		return mapError(result.Error)
-	}
-	if result.RowsAffected == 0 {
-		return repository.ErrNotFound
+	err := r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row accountModel
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "provider", "email", "user_id", "team_id", "source_key").First(&row, accountID).Error; err != nil {
+			return err
+		}
+		if row.Provider == string(account.ProviderChatGPT) {
+			identity := account.Credential{Provider: account.ProviderChatGPT, UserID: userID, TeamID: teamID, Email: email, SourceKey: row.SourceKey}
+			if err := mergeChatGPTIdentity(&identity, row); err != nil {
+				return err
+			}
+			if identity.UserID != "" || identity.Email != "" {
+				other := tx.Model(&accountModel{}).Where("provider = ? AND id <> ? AND team_id = ? AND user_id = ?", row.Provider, row.ID, identity.TeamID, identity.UserID)
+				if identity.UserID == "" {
+					other = other.Where("LOWER(email) = ?", strings.ToLower(identity.Email))
+				}
+				var count int64
+				if err := other.Count(&count).Error; err != nil {
+					return err
+				}
+				if count > 0 {
+					return fmt.Errorf("%w: ChatGPT 身份已存在", repository.ErrConflict)
+				}
+			}
+			updates["identity_key"] = accountIdentity(identity)
+		}
+		return tx.Model(&row).Updates(updates).Error
+	})
+	if err != nil {
+		return mapError(err)
 	}
 	r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: repository.InvalidationAccountStateChanged, AccountID: accountID})
 	return nil

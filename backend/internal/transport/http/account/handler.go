@@ -55,6 +55,7 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 	router.GET("/accounts/export", h.exportCredentials)
 	router.POST("/accounts/export", h.exportSelectedCredentials)
 	router.GET("/accounts/:id", h.get)
+	router.POST("/accounts/chatgpt/:id/memory", h.memory)
 	// Provider-keyed routes live under the catalog resource; /accounts/:provider would clash with /accounts/:id.
 	router.POST("/providers/:provider/accounts/import", h.importAuth)
 	router.POST("/providers/:provider/accounts/auth/start", h.startAuthorization)

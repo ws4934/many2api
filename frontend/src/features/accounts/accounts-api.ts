@@ -73,7 +73,17 @@ export type DashboardQuotaDTO = {
   syncedAt: string;
 };
 
+export type MemoryState = {
+  enabled?: boolean;
+  checkedAt?: string;
+  clearStatus?: "pending" | "verified" | "failed";
+  clearAttemptAt?: string;
+  clearedAt?: string;
+};
+export type MemoryAction = "check" | "enable" | "disable" | "clear";
+
 export type AccountDTO = {
+  memory?: MemoryState;
   dashboardQuota?: DashboardQuotaDTO;
   id: string;
   provider: AccountProvider;
@@ -206,7 +216,22 @@ const quotaWindowValidator = hasShape({
 });
 const linkedAccountValidator = hasShape({ id: isString, provider: isString, name: isString, email: isOptional(isString), userId: isOptional(isString) });
 const dashboardQuotaValidator = hasShape({ planName: isString, usedCents: isNumber, budgetCents: isNumber, resetAt: isString, syncedAt: isString });
+const memoryValidator = hasShape({
+  enabled: isOptional(isBoolean), checkedAt: isOptional(isString),
+  clearStatus: isOptional(isOneOf("pending", "verified", "failed")),
+  clearAttemptAt: isOptional(isString), clearedAt: isOptional(isString),
+});
+const decodeMemory = createValidatedDecoder<MemoryState>("memory", memoryValidator);
+
+export function manageMemory(id: string, action: MemoryAction): Promise<MemoryState> {
+  return apiRequest(`/api/admin/v1/accounts/chatgpt/${id}/memory`, {
+    method: "POST", retryAuth: action === "check",
+    body: { action, ...(action === "clear" ? { confirmId: id } : {}) },
+  }, decodeMemory);
+}
+
 const accountValidator = hasShape({
+  memory: isOptional(memoryValidator),
   dashboardQuota: isOptional(dashboardQuotaValidator),
   id: isString, provider: isString, authType: isString, webTier: isOptional(isOneOf("auto", "basic", "super", "heavy")),
   webTierSyncedAt: isOptional(isString), nsfwEnabledAt: isOptional(isString), termsAcceptedAt: isOptional(isString), name: isString, email: isOptional(isString), userId: isOptional(isString), teamId: isOptional(isString), plan: isOptional(isString),
@@ -247,6 +272,7 @@ type ListAccountsInput = {
   renewal?: string;
   risk?: string;
   agreement?: string;
+  memory?: string;
   association?: string;
   // 为空时返回全部 provider 的账号，用于跨 provider 的通用名单（如请求审计筛选）。
   provider?: AccountProvider;
@@ -262,6 +288,7 @@ export function listAccounts(input: ListAccountsInput): Promise<PaginatedDTO<Acc
   if (input.egress) query.set("egress", input.egress);
   if (input.renewal) query.set("renewal", input.renewal);
   if (input.risk) query.set("risk", input.risk);
+  if (input.memory) query.set("memory", input.memory);
   if (input.agreement) query.set("agreement", input.agreement);
   if (input.association) query.set("association", input.association);
   if (input.sortBy && input.sortOrder) {

@@ -94,6 +94,10 @@ func (h *Handler) getImage(c *gin.Context) {
 		return
 	}
 	defer body.Close()
+	c.Header("X-Content-Type-Options", "nosniff")
+	if asset.MIMEType == mediafile.SVGType {
+		c.Header("Content-Security-Policy", "default-src 'none'; sandbox; frame-ancestors 'none'; base-uri 'none'")
+	}
 	etag := `"` + asset.SHA256 + `"`
 	if strings.TrimSpace(c.GetHeader("If-None-Match")) == etag {
 		c.Header("ETag", etag)
@@ -104,7 +108,6 @@ func (h *Handler) getImage(c *gin.Context) {
 	c.Header("Content-Length", strconv.FormatInt(asset.SizeBytes, 10))
 	c.Header("Cache-Control", "public, max-age=31536000, immutable")
 	c.Header("ETag", etag)
-	c.Header("X-Content-Type-Options", "nosniff")
 	if c.Request.Method == http.MethodHead {
 		c.Status(http.StatusOK)
 		return

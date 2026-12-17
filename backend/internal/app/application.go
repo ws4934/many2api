@@ -387,6 +387,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (_ *Applic
 	gatewayService.UpdateRequestTimeout(cfg.Server.RequestTimeout.Value())
 	gatewayService.ConfigureMedia(mediaJobRepo, cfg.Provider.Web.MediaConcurrency)
 	gatewayService.ConfigureMediaAssets(mediaService)
+	gatewayService.UpdateMaxImageCount(cfg.Media.MaxImageCount)
 	gatewayService.UpdateDefaultImageModel(cmp.Or(cfg.Provider.ChatGPT.DefaultImageModel, chatgpt.DefaultImageModel))
 	quotaRecoveryService := quotarecoveryapp.NewService(logger, quotaQueue, accountService, cfg.Provider.Web.RecoveryBackoffBase.Value(), cfg.Provider.Web.RecoveryBackoffMax.Value())
 	quotaRecoveryService.SetBulkPool(syncPool)
@@ -427,6 +428,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (_ *Applic
 		chatgptAdapter.UpdateConfig(chatgptProviderConfig(next))
 		adobeAdapter.UpdateConfig(adobeProviderConfig(next))
 		museAdapter.UpdateConfig(museProviderConfig(next))
+		gatewayService.UpdateMaxImageCount(next.Media.MaxImageCount)
 		gatewayService.UpdateDefaultImageModel(cmp.Or(next.Provider.ChatGPT.DefaultImageModel, chatgpt.DefaultImageModel))
 		egressManager.SetExtensionClearance(egressdomain.Scope(account.ProviderChatGPT), chatgptClearanceTarget(next))
 		mediaService.UpdateConfig(mediaConfig(next))
@@ -504,7 +506,7 @@ func webProviderConfig(cfg config.Config) webprovider.Config {
 		BaseURL: cfg.Provider.Web.BaseURL, QuotaTimeoutSeconds: int(cfg.Provider.Web.QuotaTimeout.Value().Seconds()),
 		ChatTimeoutSeconds: int(cfg.Provider.Web.ChatTimeout.Value().Seconds()), StreamIdleTimeoutSeconds: int(cfg.Provider.Web.StreamIdleTimeout.Value().Seconds()),
 		ImageTimeoutSeconds: int(cfg.Provider.Web.ImageTimeout.Value().Seconds()),
-		VideoTimeoutSeconds: int(cfg.Provider.Web.VideoTimeout.Value().Seconds()), MaxInputImageBytes: cfg.Media.MaxImageBytes,
+		VideoTimeoutSeconds: int(cfg.Provider.Web.VideoTimeout.Value().Seconds()), MaxImageCount: cfg.Media.MaxImageCount, MaxInputImageBytes: cfg.Media.MaxImageBytes,
 		AllowNSFW:            cfg.Provider.Web.AllowNSFW,
 		FreeVideoDurationCap: cfg.Provider.Web.FreeVideoDurationCap,
 	}

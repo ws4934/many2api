@@ -171,6 +171,7 @@ type Service struct {
 	mediaJobs                   repository.MediaJobRepository
 	mediaAssets                 mediaAssetStore
 	defaultImageModel           atomic.Pointer[string]
+	maxImageCount               atomic.Int32
 	mediaQueue                  chan string
 	imageQueue                  chan string
 	mediaMu                     sync.Mutex

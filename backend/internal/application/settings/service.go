@@ -96,6 +96,7 @@ type BatchConfig struct {
 }
 
 type MediaConfig struct {
+	MaxImageCount           int
 	MaxImageBytes           int64
 	MaxTotalBytes           int64
 	CleanupThresholdPercent int
@@ -386,6 +387,9 @@ func applyDomainConfig(base config.Config, value settingsdomain.Config) config.C
 		SyncConcurrency: value.Batch.SyncConcurrency, RefreshConcurrency: value.Batch.RefreshConcurrency,
 		RandomDelay: config.Duration(randomDelay),
 	}
+	if value.Media.MaxImageCount != 0 {
+		base.Media.MaxImageCount = value.Media.MaxImageCount
+	}
 	base.Media.MaxImageBytes = value.Media.MaxImageBytes
 	base.Media.MaxTotalBytes = value.Media.MaxTotalBytes
 	base.Media.CleanupThresholdPercent = value.Media.CleanupThresholdPercent
@@ -457,7 +461,7 @@ func toDomainConfig(value config.Config) settingsdomain.Config {
 			RandomDelay: &randomDelay,
 		},
 		Media: settingsdomain.MediaConfig{
-			MaxImageBytes: value.Media.MaxImageBytes, MaxTotalBytes: value.Media.MaxTotalBytes,
+			MaxImageCount: value.Media.MaxImageCount, MaxImageBytes: value.Media.MaxImageBytes, MaxTotalBytes: value.Media.MaxTotalBytes,
 			CleanupThresholdPercent: value.Media.CleanupThresholdPercent, CleanupInterval: value.Media.CleanupInterval.Value(),
 		},
 		Frontend: settingsdomain.FrontendConfig{
@@ -543,6 +547,9 @@ func mergeEditable(current config.Config, input EditableConfig) (config.Config, 
 	next.Batch = config.BatchConfig{
 		ImportConcurrency: input.Batch.ImportConcurrency, ConversionConcurrency: input.Batch.ConversionConcurrency,
 		SyncConcurrency: input.Batch.SyncConcurrency, RefreshConcurrency: input.Batch.RefreshConcurrency,
+	}
+	if input.Media.MaxImageCount != 0 {
+		next.Media.MaxImageCount = input.Media.MaxImageCount
 	}
 	next.Media.MaxImageBytes = input.Media.MaxImageBytes
 	next.Media.MaxTotalBytes = input.Media.MaxTotalBytes
@@ -655,7 +662,7 @@ func toEditable(cfg config.Config) EditableConfig {
 			RandomDelay: cfg.Batch.RandomDelay.String(),
 		},
 		Media: MediaConfig{
-			MaxImageBytes: cfg.Media.MaxImageBytes, MaxTotalBytes: cfg.Media.MaxTotalBytes,
+			MaxImageCount: cfg.Media.MaxImageCount, MaxImageBytes: cfg.Media.MaxImageBytes, MaxTotalBytes: cfg.Media.MaxTotalBytes,
 			CleanupThresholdPercent: cfg.Media.CleanupThresholdPercent, CleanupInterval: cfg.Media.CleanupInterval.String(),
 		},
 		Frontend: FrontendConfig{

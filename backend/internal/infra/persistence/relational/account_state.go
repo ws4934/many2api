@@ -184,3 +184,19 @@ func (r *AccountRepository) TouchLastUsed(ctx context.Context, id uint64, usedAt
 	}
 	return nil
 }
+
+// Fence observations by user, workspace and memory revision. OAuth renewal
+// changes the ciphertext, not the identity owning the pending clear.
+func (r *AccountRepository) SaveMemoryState(ctx context.Context, c account.Credential, state account.MemoryState) error {
+	res := r.db.db.WithContext(ctx).Table("provider_accounts").
+		Where("id = ? AND provider = ? AND team_id = ? AND auth_status = ?", c.ID, account.ProviderChatGPT, c.TeamID, account.AuthStatusActive).
+		Where("COALESCE(user_id, '') = ? AND memory_revision = ?", c.UserID, c.Memory.Revision).
+		Updates(map[string]any{"memory_revision": gorm.Expr("memory_revision + 1"), "memory_enabled": state.Enabled, "memory_checked_at": state.CheckedAt, "memory_clear_status": state.ClearStatus, "memory_clear_attempt_at": state.ClearAttemptAt, "memory_cleared_at": state.ClearedAt})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		return repository.ErrConflict
+	}
+	return nil
+}

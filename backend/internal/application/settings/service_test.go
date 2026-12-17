@@ -773,3 +773,22 @@ func TestUpdateAutoDeleteConsoleUnlinkedDefaultsOffAndRoundTrips(t *testing.T) {
 		t.Fatal("the switch did not turn off")
 	}
 }
+
+func TestMaxImageCountPersistedAndReloaded(t *testing.T) {
+	cfg := testConfig(t)
+	repo := &runtimeSettingsRepositoryStub{}
+	var applied int
+	service := NewService(cfg, time.Time{}, 0, repo, nil, func(next config.Config) { applied = next.Media.MaxImageCount })
+	input := service.Get().Config
+	if input.Media.MaxImageCount != 10 {
+		t.Fatal("legacy limit changed")
+	}
+	input.Media.MaxImageCount = 4
+	if _, err := service.Update(t.Context(), service.Get().Revision, input); err != nil || applied != 4 || applyDomainConfig(cfg, repo.value).Media.MaxImageCount != 4 {
+		t.Fatalf("runtime max=%d err=%v", applied, err)
+	}
+	input.Media.MaxImageCount = 11
+	if _, err := service.Update(t.Context(), service.Get().Revision, input); err == nil || applied != 4 {
+		t.Fatal("invalid limit applied")
+	}
+}

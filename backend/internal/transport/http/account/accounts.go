@@ -34,7 +34,7 @@ func (h *Handler) list(c *gin.Context) {
 	page, pageSize := params.Page(c)
 	values, total, err := h.service.List(c.Request.Context(), page, pageSize, c.Query("search"), accountapp.ListFilter{
 		Provider: c.Query("provider"), QuotaType: c.Query("type"), Status: c.Query("status"), Egress: c.Query("egress"),
-		Renewal: c.Query("renewal"), Risk: c.Query("risk"), Agreement: c.Query("agreement"), Association: c.Query("association"),
+		Renewal: c.Query("renewal"), Risk: c.Query("risk"), Agreement: c.Query("agreement"), Memory: c.Query("memory"), Association: c.Query("association"),
 		Sort: repository.SortQuery{Field: c.Query("sortBy"), Direction: repository.SortDirection(c.Query("sortOrder"))},
 	})
 	if errors.Is(err, accountapp.ErrInvalidFilter) {
@@ -298,4 +298,28 @@ func (h *Handler) refreshDashboardQuota(c *gin.Context) {
 		return
 	}
 	h.get(c)
+}
+
+// Each request addresses exactly one account. Bulk actions use the same
+// endpoint with a bounded client queue and never re-evaluate a live filter.
+func (h *Handler) memory(c *gin.Context) {
+	id, ok := params.PathID(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Action    accountdomain.MemoryAction `json:"action"`
+		ConfirmID string                     `json:"confirmId"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
+	if c.ShouldBindJSON(&req) != nil || (req.Action == accountdomain.MemoryClear && req.ConfirmID != c.Param("id")) {
+		response.Error(c, 400, "invalidMemoryAction", "请选择记忆操作并确认清空对象")
+		return
+	}
+	state, err := h.service.ManageMemory(c.Request.Context(), id, req.Action)
+	if err != nil {
+		h.writeServiceError(c, "memoryFailed", err, http.StatusBadGateway, "无法确认上游记忆状态，请刷新后重试")
+		return
+	}
+	response.Success(c, http.StatusOK, state)
 }
