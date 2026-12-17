@@ -7,6 +7,8 @@ import (
 )
 
 const (
+	// MaxVideoBytes bounds archived videos and provider transfers.
+	MaxVideoBytes = 256 << 20
 	// InputAssetIDPrefix 标识不会公开展示、带生命周期的视频任务输入资产。
 	InputAssetIDPrefix = "input_"
 	// InputReferencePrefix 标识 media_jobs.input_json 中的本地临时输入引用。

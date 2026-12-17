@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 )
 
 //go:embed scripts/page.js
@@ -56,7 +58,7 @@ func (p *page) js(ctx context.Context, fn string, out any, args ...any) error {
 	expr.WriteString(")")
 	var r struct {
 		Result struct {
-			Value json.RawMessage `json:"value"`
+			Value any `json:"value"`
 		} `json:"result"`
 		ExceptionDetails *struct {
 			Text      string `json:"text"`
@@ -65,6 +67,9 @@ func (p *page) js(ctx context.Context, fn string, out any, args ...any) error {
 			} `json:"exception"`
 		} `json:"exceptionDetails"`
 	}
+	// Decode the value directly into the caller's destination. In particular,
+	// large CDP strings need neither a second RawMessage nor a second parse.
+	r.Result.Value = out
 	if err := p.cmd(ctx, "Runtime.evaluate", map[string]any{"expression": expr.String(), "returnByValue": true, "awaitPromise": true}, &r); err != nil {
 		return err
 	}
@@ -75,10 +80,7 @@ func (p *page) js(ctx context.Context, fn string, out any, args ...any) error {
 		}
 		return fmt.Errorf("muse page script %s: %s", fn, firstLine(msg))
 	}
-	if out == nil || len(r.Result.Value) == 0 {
-		return nil
-	}
-	return json.Unmarshal(r.Result.Value, out)
+	return nil
 }
 
 // click presses the left mouse button at a viewport point. Menus open on
@@ -391,8 +393,8 @@ func (p *page) waitMedia(ctx context.Context, job mediaJob, baseline []string, s
 				return *st.Ready, nil
 			}
 			if job.Kind == mediaVideo && st.Poster != "" && (lastPoster != st.Poster || !time.Now().Before(nextViewer)) {
-				file, err := p.viewerVideo(ctx, st.Poster, baseline)
-				if err != nil && fatal(ctx, err) {
+				file, err := p.viewerVideo(ctx, st.Poster, baseline, job.storeVideo)
+				if err != nil && (fatal(ctx, err) || provider.IsMediaPostProcessingError(err)) {
 					return foundMedia{}, err
 				}
 				if file != nil {
@@ -413,48 +415,6 @@ func (p *page) waitMedia(ctx context.Context, job mediaJob, baseline []string, s
 			return foundMedia{}, fmt.Errorf("waiting for the muse %s: %w", job.Kind, err)
 		}
 	}
-}
-
-// download pulls a media URL's bytes through the page (blob: URLs only exist
-// there) in chunks: one huge evaluate result stalls the DevTools socket.
-func (p *page) download(ctx context.Context, src string) (mediaFile, error) {
-	key := randomKey()
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		_ = p.js(cleanup, "drop", nil, key)
-	}()
-	var meta struct {
-		Size  int    `json:"size"`
-		Type  string `json:"type"`
-		Error string `json:"error"`
-	}
-	if err := p.js(ctx, "grab", &meta, src, key); err != nil {
-		return mediaFile{}, err
-	}
-	if meta.Error != "" || meta.Size <= 0 {
-		return mediaFile{}, fmt.Errorf("muse media fetch failed: %s (size %d)", meta.Error, meta.Size)
-	}
-	data := make([]byte, 0, meta.Size)
-	for off := 0; off < meta.Size; off += chunkSize {
-		var b64 string
-		if err := p.js(ctx, "chunk", &b64, key, off, chunkSize); err != nil {
-			return mediaFile{}, err
-		}
-		part, err := base64.StdEncoding.DecodeString(b64)
-		if err != nil {
-			return mediaFile{}, fmt.Errorf("muse media chunk: %w", err)
-		}
-		data = append(data, part...)
-	}
-	if len(data) != meta.Size {
-		return mediaFile{}, fmt.Errorf("muse media fetch: got %d of %d bytes", len(data), meta.Size)
-	}
-	mime := meta.Type
-	if mime == "" {
-		mime = http.DetectContentType(data)
-	}
-	return mediaFile{Data: data, MIME: mime}, nil
 }
 
 func randomKey() string {

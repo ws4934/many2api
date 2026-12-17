@@ -95,6 +95,12 @@ Build 从上游 `/v1/models` 同步模型。以下条目是代码的已知模型
 
 ## 3. 图片模型：参考图数与出图数分开看
 
+`/v1/images/generations` 只处理文生图。带图请改用 `/v1/images/edits`：
+
+- JSON 按 `image`、`images`、`image_url` 顺序合并，每个字段可传单张或数组。支持 HTTPS URL、图片 data URI、裸 Base64 和 `url`、`image_url`、`b64_json`、`base64` 对象，不支持 `file_id`。
+- multipart 支持同名字段和 `[]` 后缀。文件和文本引用按提交顺序编号，混传时也保持 `@Image1`、`@Image2` 的对应关系。蒙版单独传 `mask`，只使用第一张。
+- `response_format` 选择 `url` 或 `b64_json`；`output_format` 指图片编码格式，两者含义不同。流式请求只生成一张图。
+
 ### 3.1 Grok Web
 
 | 模型 | 生成／编辑 | 编辑输入图上限 | API 目标输出 `n` | 流式／蒙版 | 比例与分辨率 |
@@ -235,7 +241,7 @@ Build 从上游 `/v1/models` 同步模型。以下条目是代码的已知模型
 - 只有 Console 生成视频开放 `generate_audio`：true 有声、false 静音，省略用上游默认。其他渠道不能据“视频可能有音轨”推断该开关可用。
 - **Web Basic 账号实际时长还受 `provider.web.freeVideoDurationCap` 限制，默认最多 6 秒，可配置 1–15。**有参考图时仍最多 10 秒；按更小上限执行。
 - Web 不使用 `reference_audios`；单张参考图仍发送 `useFirstFrame=false`，不会自动变成首帧。
-- Muse 参考视频支持 MP4／MOV／WebM，每个最长 120 秒。纯图片超量会截断；包含视频或音频且总附件超过 10 个则报错。`audios` 接收 HTTPS 音频地址，忽略预设音色；生成时长与输出尺寸不能硬保证，历史记录中请求 5 秒也曾得到 10 秒。
+- Muse 参考视频支持 MP4／MOV／WebM，每个最长 120 秒。纯图片超量会截断；包含视频或音频且总附件超过 10 个则报错。`audios` 接收 HTTPS 音频地址，忽略预设音色；生成时长与输出尺寸不能硬保证，能读取成片时长时，按实际时长四舍五入到秒记录，元数据缺失或超出存储范围时保留原估计。成片比请求更长不会提高已预留的费用。
 - 经典 Console 视频编辑不接受 duration、比例、分辨率作为有效控制参数；延长不使用比例、分辨率。编辑／延长均以 `video` 提供源视频。
 
 来源：[Grok 视频公共映射](backend/internal/infra/provider/grok/video.go)、[Build 视频](backend/internal/infra/provider/grok/cli/video.go)、[Web 视频](backend/internal/infra/provider/grok/web/video.go)、[Console 策略](backend/internal/infra/provider/grok/console/definition.go)、[Muse 视频](backend/internal/infra/provider/muse/video.go)。

@@ -120,6 +120,7 @@ const endpoints: Record<string, EndpointDefinition> = {
       { name: "resolution", descriptionKey: "docs.reference.fieldImageResolution" },
       { name: "quality", descriptionKey: "docs.reference.fieldQuality" },
       { name: "response_format", descriptionKey: "docs.reference.fieldResponseFormat" },
+      { name: "output_format", descriptionKey: "docs.reference.fieldImageOutputFormat" },
       { name: "stream", descriptionKey: "docs.reference.fieldImageStream" },
     ],
     noteKeys: ["docs.reference.noteImageCount", "docs.reference.noteImageStorage"],
@@ -138,9 +139,12 @@ const endpoints: Record<string, EndpointDefinition> = {
       { name: "model", required: true, descriptionKey: "docs.reference.fieldModel" },
       { name: "prompt", required: true, descriptionKey: "docs.reference.fieldPrompt" },
       { name: "image / images", required: true, descriptionKey: "docs.reference.fieldEditImages" },
+      { name: "mask", descriptionKey: "docs.reference.fieldEditMask" },
       { name: "n", descriptionKey: "docs.reference.fieldImageCount" },
       { name: "quality", descriptionKey: "docs.reference.fieldQuality" },
       { name: "response_format", descriptionKey: "docs.reference.fieldResponseFormat" },
+      { name: "output_format", descriptionKey: "docs.reference.fieldImageOutputFormat" },
+      { name: "stream", descriptionKey: "docs.reference.fieldImageStream" },
     ],
     noteKeys: ["docs.reference.noteEditJSON", "docs.reference.noteEditSources", "docs.reference.noteImageStorage"],
     request: (model) => ({ model, prompt: "Change the chair to black", image: { url: "https://example.com/chair.png" }, n: 1, response_format: "url" }),
@@ -149,7 +153,7 @@ const endpoints: Record<string, EndpointDefinition> = {
   },
   "image/responses": {
     key: "image/responses", category: "Image", title: "Image responses", method: "POST", path: "/responses",
-    descriptionKey: "docs.endpointImageResponses", capabilities: ["image"], providers: ["chatgpt"],
+    descriptionKey: "docs.endpointImageResponses", capabilities: ["image"], requiresImageJobs: true,
     fields: [
       { name: "model", required: true, descriptionKey: "docs.reference.fieldModel" },
       { name: "input", required: true, descriptionKey: "docs.reference.fieldImageResponseInput" },
@@ -164,7 +168,7 @@ const endpoints: Record<string, EndpointDefinition> = {
   },
   "image/responses-get": {
     key: "image/responses-get", category: "Image", title: "Get image response", method: "GET", path: "/responses/{response_id}",
-    descriptionKey: "docs.endpointImageResponseGet", capabilities: ["image"], providers: ["chatgpt"],
+    descriptionKey: "docs.endpointImageResponseGet", capabilities: ["image"], requiresImageJobs: true,
     fields: [{ name: "response_id", required: true, descriptionKey: "docs.reference.fieldResponseId" }],
     noteKeys: ["docs.reference.noteImageResponseStatus", "docs.reference.noteImageResponseUncertain", "docs.reference.noteImageResponseStored"],
     request: () => undefined,
@@ -172,7 +176,7 @@ const endpoints: Record<string, EndpointDefinition> = {
   },
   "image/responses-cancel": {
     key: "image/responses-cancel", category: "Image", title: "Cancel image response", method: "POST", path: "/responses/{response_id}/cancel",
-    descriptionKey: "docs.endpointImageResponseCancel", capabilities: ["image"], providers: ["chatgpt"],
+    descriptionKey: "docs.endpointImageResponseCancel", capabilities: ["image"], requiresImageJobs: true,
     fields: [{ name: "response_id", required: true, descriptionKey: "docs.reference.fieldResponseId" }],
     noteKeys: ["docs.reference.noteImageResponseCancel"],
     request: () => undefined,
@@ -362,7 +366,7 @@ export function ApiDocsPage() {
 
   const publicApiBaseUrl = systemQuery.data?.publicApiBaseURL || window.location.origin;
   const baseUrl = `${publicApiBaseUrl.replace(/\/$/, "")}/v1`;
-  const availableModels = uniqueModelsByPublicID((modelsQuery.data ?? []).filter((model) => model.enabled && model.available && definition.capabilities.includes(model.capability) && (!definition.providers || definition.providers.includes(model.provider))));
+  const availableModels = uniqueModelsByPublicID((modelsQuery.data ?? []).filter((model) => model.enabled && model.available && definition.capabilities.includes(model.capability) && (!definition.requiresImageJobs || model.asyncImages)));
   const selectedModelAvailable = availableModels.some((model) => model.publicId === selectedModel);
   const exampleModel = (selectedModelAvailable ? selectedModel : availableModels[0]?.publicId) || fallbackModel(definition.key);
   const variants = availableVariants(definition);

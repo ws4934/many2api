@@ -33,6 +33,8 @@ var (
 	ErrConversationUnsupported    = errors.New("目标模型不支持当前对话协议")
 	ErrVideoInputTooLarge         = errors.New("视频参考图片编码后总输入超过 32 MiB")
 	ErrVideoInputUnavailable      = errors.New("视频临时输入不存在或已过期")
+	ErrVideoNotReady              = errors.New("视频任务尚未完成")
+	ErrVideoOutputUnavailable     = errors.New("视频未生成或文件已不可用")
 	ErrMediaInputInvalid          = errors.New("媒体输入无效")
 	ErrMediaStorageFull           = errors.New("媒体存储空间不足，暂时无法保存输入文件")
 	ErrVideoParameterInvalid      = provider.ErrVideoParameterInvalid

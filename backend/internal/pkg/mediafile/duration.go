@@ -2,14 +2,65 @@ package mediafile
 
 import (
 	"encoding/binary"
+	"io"
 	"math"
 )
 
 // VideoDuration reads container duration metadata without decoding video.
 // Unknown, truncated and non-finite durations are rejected, not treated as zero.
 func VideoDuration(data []byte) (float64, bool) {
+	return durationOf(span{data: data, size: len(data)}, VideoType(data))
+}
+
+// VideoDurationAt reads the headers of an already staged video. The MIME type
+// and length come from staging. No seek or full read of the payload is needed.
+func VideoDurationAt(r io.ReaderAt, size int64, mime string) (float64, bool) {
+	if size <= 0 || size > int64(math.MaxInt) {
+		return 0, false
+	}
+	return durationOf(span{file: &headerReader{r: r}, size: int(size)}, mime)
+}
+
+// A span is a bounded box inside a byte slice or file. File spans share a
+// scratch buffer; callers consume each header before requesting the next.
+type span struct {
+	data         []byte
+	file         *headerReader
+	offset, size int
+}
+type headerReader struct {
+	r     io.ReaderAt
+	buf   [32]byte
+	reads int
+}
+
+func (s span) head(n int) []byte {
+	n = min(n, s.size)
+	if s.file == nil {
+		return s.data[s.offset : s.offset+n]
+	}
+	f := s.file
+	// Pathological files with thousands of tiny boxes must not cause
+	// unbounded random I/O just to obtain optional metadata.
+	if f.reads >= 4096 {
+		return nil
+	}
+	f.reads++
+	if nread, _ := f.r.ReadAt(f.buf[:n], int64(s.offset)); nread != n {
+		return nil
+	}
+	return f.buf[:n]
+}
+
+func (s span) sub(start, end int) span {
+	s.offset += start
+	s.size = end - start
+	return s
+}
+
+func durationOf(data span, mime string) (float64, bool) {
 	var seconds float64
-	switch VideoType(data) {
+	switch mime {
 	case "video/mp4", "video/quicktime":
 		seconds = mp4Duration(data)
 	case "video/webm":
@@ -18,31 +69,35 @@ func VideoDuration(data []byte) (float64, bool) {
 	return seconds, seconds > 0 && !math.IsNaN(seconds) && !math.IsInf(seconds, 0)
 }
 
-func mp4Box(data []byte, want string) []byte {
-	for len(data) >= 8 {
-		size, header := uint64(binary.BigEndian.Uint32(data)), 8
+func mp4Box(data span, want string) span {
+	for data.size >= 8 {
+		b := data.head(16)
+		if len(b) < 8 {
+			return span{}
+		}
+		size, header := uint64(binary.BigEndian.Uint32(b)), 8
 		switch size {
 		case 0:
-			size = uint64(len(data))
+			size = uint64(data.size)
 		case 1:
-			if len(data) < 16 {
-				return nil
+			if len(b) < 16 {
+				return span{}
 			}
-			size, header = binary.BigEndian.Uint64(data[8:]), 16
+			size, header = binary.BigEndian.Uint64(b[8:]), 16
 		}
-		if size < uint64(header) || size > uint64(len(data)) {
-			return nil
+		if size < uint64(header) || size > uint64(data.size) {
+			return span{}
 		}
-		if string(data[4:8]) == want {
-			return data[header:int(size)]
+		if string(b[4:8]) == want {
+			return data.sub(header, int(size))
 		}
-		data = data[int(size):]
+		data = data.sub(int(size), data.size)
 	}
-	return nil
+	return span{}
 }
 
-func mp4Duration(data []byte) float64 {
-	mvhd := mp4Box(mp4Box(data, "moov"), "mvhd")
+func mp4Duration(data span) float64 {
+	mvhd := mp4Box(mp4Box(data, "moov"), "mvhd").head(32)
 	if len(mvhd) < 20 {
 		return 0
 	}
@@ -95,55 +150,65 @@ func ebmlInt(data []byte, id bool) (value uint64, width int, unknown bool) {
 	return
 }
 
-func ebmlElement(data []byte) (tag uint64, body, rest []byte, ok bool) {
-	tag, n, _ := ebmlInt(data, true)
+func ebmlElement(data span) (tag uint64, body, rest span, ok bool) {
+	b := data.head(12)
+	tag, n, _ := ebmlInt(b, true)
 	if n == 0 {
-		return 0, nil, nil, false
+		return 0, span{}, span{}, false
 	}
-	size, m, unknown := ebmlInt(data[n:], false)
+	size, m, unknown := ebmlInt(b[n:], false)
 	if m == 0 {
-		return 0, nil, nil, false
+		return 0, span{}, span{}, false
 	}
-	data = data[n+m:]
+	header := n + m
 	if unknown {
-		if tag != 0x18538067 { // Segment
-			return 0, nil, nil, false
+		if tag != 0x18538067 {
+			return 0, span{}, span{}, false
 		}
-		size = uint64(len(data))
+		size = uint64(data.size - header)
 	}
-	if size > uint64(len(data)) {
-		return 0, nil, nil, false
+	if size > uint64(data.size-header) {
+		return 0, span{}, span{}, false
 	}
-	return tag, data[:int(size)], data[int(size):], true
+	end := header + int(size)
+	return tag, data.sub(header, end), data.sub(end, data.size), true
 }
 
-func ebmlChild(data []byte, want uint64) []byte {
-	for len(data) > 0 {
+func ebmlChild(data span, want uint64) span {
+	for data.size > 0 {
 		tag, body, rest, ok := ebmlElement(data)
 		if !ok {
-			return nil
+			return span{}
 		}
 		if tag == want {
 			return body
 		}
 		data = rest
 	}
-	return nil
+	return span{}
 }
 
-func webmDuration(data []byte) float64 {
+func webmDuration(data span) float64 {
 	info := ebmlChild(ebmlChild(data, 0x18538067), 0x1549a966)
 	scale, duration := uint64(1000000), float64(0)
-	for len(info) > 0 {
-		tag, body, rest, ok := ebmlElement(info)
+	for info.size > 0 {
+		tag, element, rest, ok := ebmlElement(info)
 		if !ok {
+			return 0
+		}
+		info = rest
+		if tag != 0x2ad7b1 && tag != 0x4489 {
+			continue
+		}
+		if element.size == 0 || element.size > 8 {
+			return 0
+		}
+		body := element.head(8)
+		if len(body) != element.size {
 			return 0
 		}
 		switch tag {
 		case 0x2ad7b1: // TimestampScale, nanoseconds
-			if len(body) == 0 || len(body) > 8 {
-				return 0
-			}
 			scale = 0
 			for _, b := range body {
 				scale = scale<<8 | uint64(b)
@@ -158,7 +223,6 @@ func webmDuration(data []byte) float64 {
 				return 0
 			}
 		}
-		info = rest
 	}
 	return duration * float64(scale) / 1e9
 }

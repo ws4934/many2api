@@ -34,9 +34,11 @@ func VideoInputFileReference(fileID string) string {
 }
 
 type VideoInput struct {
-	RequestID   string
-	ClientKey   clientkey.Key
-	PublicModel string
+	VideoProtocol string
+	VideoPath     string
+	RequestID     string
+	ClientKey     clientkey.Key
+	PublicModel   string
 	// Operation defaults to generate when empty.
 	Operation provider.VideoOperation
 	Prompt    string
@@ -84,6 +86,30 @@ func (s *Service) CreateVideo(ctx context.Context, input VideoInput) (media.Job,
 	if len(input.Prompt) > 100000 {
 		return media.Job{}, fmt.Errorf("%w: prompt 过长", ErrVideoParameterInvalid)
 	}
+	// Retry lookup must precede routing and staging: after a successful job,
+	// the original file_id may already have been reclaimed.
+	inputs := videoInputs{
+		imageURL: input.ImageURL, lastFrameURL: input.LastFrameURL, referenceURLs: input.ReferenceURLs,
+		referenceVideoURLs: input.ReferenceVideoURLs, audioURLs: input.AudioURLs, referenceAudios: input.ReferenceAudios, videoURL: input.VideoURL,
+		keyframes: input.Keyframes, generateAudio: input.GenerateAudio,
+	}
+	// The digest covers the inputs as the client sent them, so a retried
+	// request matches its first job although staging names new files.
+	inputJSON, err := encodeVideoInputs(inputs)
+	if err != nil {
+		return media.Job{}, err
+	}
+	hash := payloadHash(struct {
+		Model, Prompt, AspectRatio, Resolution string
+		Input                                  [sha256.Size]byte
+		Operation                              provider.VideoOperation
+		Duration                               int
+		PinnedAccountID                        uint64 `json:",omitempty"`
+		Protocol                               string `json:",omitempty"`
+	}{input.PublicModel, input.Prompt, input.AspectRatio, input.Resolution, sha256.Sum256([]byte(inputJSON)), operation, input.Duration, creativeAccountID(ctx), input.VideoProtocol})
+	if existing, found, err := s.idempotentJob(ctx, input.ClientKey.ID, input.IdempotencyKey, hash); err != nil || found {
+		return existing, err
+	}
 	hasLastFrame := strings.TrimSpace(input.LastFrameURL) != ""
 	routes, err := s.models.GetByPublicIDCandidates(ctx, input.PublicModel)
 	if err != nil {
@@ -111,11 +137,6 @@ func (s *Service) CreateVideo(ctx context.Context, input VideoInput) (media.Job,
 	if err != nil {
 		return media.Job{}, err
 	}
-	inputs := videoInputs{
-		imageURL: input.ImageURL, lastFrameURL: input.LastFrameURL, referenceURLs: input.ReferenceURLs,
-		referenceVideoURLs: input.ReferenceVideoURLs, audioURLs: input.AudioURLs, referenceAudios: input.ReferenceAudios, videoURL: input.VideoURL,
-		keyframes: input.Keyframes, generateAudio: input.GenerateAudio,
-	}
 	// 图像与视频输入共用一个预算。
 	budget := videoInputJSONBaseBytes
 	if err := s.validateInputBudget(ctx, inputs.imageRefs(), "image", &budget); err != nil {
@@ -123,22 +144,6 @@ func (s *Service) CreateVideo(ctx context.Context, input VideoInput) (media.Job,
 	}
 	if err := s.validateInputBudget(ctx, inputs.videoRefs(), "video", &budget); err != nil {
 		return media.Job{}, err
-	}
-	// The digest covers the inputs as the client sent them, so a retried
-	// request matches its first job although staging names new files.
-	inputJSON, err := encodeVideoInputs(inputs)
-	if err != nil {
-		return media.Job{}, err
-	}
-	hash := payloadHash(struct {
-		Model, Prompt, AspectRatio, Resolution string
-		Input                                  [sha256.Size]byte
-		Operation                              provider.VideoOperation
-		Duration                               int
-		PinnedAccountID                        uint64 `json:",omitempty"`
-	}{input.PublicModel, input.Prompt, input.AspectRatio, input.Resolution, sha256.Sum256([]byte(inputJSON)), operation, input.Duration, creativeAccountID(ctx)})
-	if existing, found, err := s.idempotentJob(ctx, input.ClientKey.ID, input.IdempotencyKey, hash); err != nil || found {
-		return existing, err
 	}
 	route, selection, err := s.selectSchedulableEligibleMediaRouteWithQuotaMode(ctx, routes, input.ClientKey, true, func(route model.Route) string {
 		// The quota product follows the resolution the route renders, not the requested one.
@@ -201,7 +206,7 @@ func (s *Service) CreateVideo(ctx context.Context, input VideoInput) (media.Job,
 		Seconds: input.Duration, Size: input.AspectRatio, Quality: input.Resolution,
 		Status: media.StatusQueued, Progress: 0, InputJSON: inputJSON, InputImageCount: len(inputs.imageRefs()), CreatedAt: now, UpdatedAt: now,
 		Price: &pricing, IdempotencyKey: input.IdempotencyKey, PayloadHash: hash,
-		Params:            media.JobParams{PinnedAccountID: creativeAccountID(ctx)},
+		Params:            media.JobParams{PinnedAccountID: creativeAccountID(ctx), VideoProtocol: input.VideoProtocol, VideoPath: input.VideoPath},
 		RequestParameters: parameters.Freeze(),
 	}
 	reserved := false
@@ -337,8 +342,11 @@ func (s *Service) OpenVideoContent(ctx context.Context, id string, key clientkey
 	if err != nil {
 		return nil, "", 0, err
 	}
+	if !job.Status.Terminal() {
+		return nil, "", 0, ErrVideoNotReady
+	}
 	if job.Status != media.StatusCompleted {
-		return nil, "", 0, fmt.Errorf("视频内容尚未可用")
+		return nil, "", 0, ErrVideoOutputUnavailable
 	}
 	// 本地资产优先：XAI ZDR 上传完成后不经公网回环下载。
 	if job.ResultAssetID != "" && s.mediaAssets != nil {
@@ -348,7 +356,7 @@ func (s *Service) OpenVideoContent(ctx context.Context, id string, key clientkey
 		}
 	}
 	if job.UpstreamURL == "" {
-		return nil, "", 0, fmt.Errorf("视频内容尚未可用")
+		return nil, "", 0, ErrVideoOutputUnavailable
 	}
 	adapter, ok := s.providers.Videos(account.Provider(job.Provider))
 	if !ok {
@@ -372,7 +380,7 @@ func (s *Service) jobCredential(ctx context.Context, job media.Job) (account.Cre
 		return account.Credential{}, ErrResponseAccountUnavailable
 	}
 	credential, err := s.selector.accounts.Get(ctx, job.AccountID)
-	if err != nil {
+	if err != nil || (job.Provider != "" && string(credential.Provider) != job.Provider) {
 		return account.Credential{}, ErrResponseAccountUnavailable
 	}
 	credential, err = s.accounts.EnsureCredential(ctx, credential, false)

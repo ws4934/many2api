@@ -106,3 +106,18 @@ func TestVideoDailyQuotaDoesNotBlockWeeklyUsage(t *testing.T) {
 		t.Fatal("quota recovery mistaken for rejection")
 	}
 }
+
+func TestDeliveredVideoDurationFromContainer(t *testing.T) {
+	for _, tc := range []struct {
+		ticks uint32
+		want  int
+	}{{15000, 15}, {6004, 6}, {0, 0}, {90000, 0}} {
+		a, c, _ := newTestAdapter(t, &fakeEngine{generate: func(job mediaJob) (mediaFile, error) {
+			return mediaFile{Data: referenceMP4(tc.ticks, "isom"), MIME: "application/octet-stream"}, nil
+		}})
+		got, err := a.GenerateVideo(t.Context(), provider.VideoRequest{Credential: c, JobID: "clip", Prompt: "test", Duration: 10})
+		if err != nil || got.Seconds != tc.want || got.ContentType != "video/mp4" {
+			t.Fatalf("ticks=%d result=%+v err=%v", tc.ticks, got, err)
+		}
+	}
+}

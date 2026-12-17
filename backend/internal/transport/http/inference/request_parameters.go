@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"io"
 	"mime/multipart"
+	"net/http"
+	"strings"
 
 	"github.com/chenyme/grok2api/backend/internal/pkg/requestparams"
 	"github.com/gin-gonic/gin"
@@ -35,4 +37,15 @@ func decodeRequestJSON(c *gin.Context, target any) error {
 	}
 	captureRequestParameters(c, body)
 	return decodeSingleJSON(bytes.NewReader(body), target, false)
+}
+
+const maxIdempotencyKeyLength = 160
+
+func readIdempotencyKey(c *gin.Context) (string, bool) {
+	idempotencyKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+	if len(idempotencyKey) > maxIdempotencyKeyLength {
+		writeOpenAIError(c, http.StatusBadRequest, "invalid_request", "Idempotency-Key 不能超过 160 个字符")
+		return "", false
+	}
+	return idempotencyKey, true
 }

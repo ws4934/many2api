@@ -58,17 +58,21 @@ func BenchmarkImageInputURL(b *testing.B) {
 	}
 }
 
-func readImageEditForTest(t *testing.T, request *http.Request) (imageEditJSONRequest, []string, []string) {
+func readImageEditForTest(t *testing.T, request *http.Request) (imageRequest, []string, []string) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = request
-	parsed, images, masks, ok := readImageEditRequest(c)
+	parsed, ok := readImageRequest(c, true)
 	if !ok {
 		t.Fatalf("request rejected: status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
-	return parsed, images, masks
+	in, problem := parsed.input(true)
+	if problem != "" {
+		t.Fatal(problem)
+	}
+	return parsed, in.ImageURLs, parsed.Mask
 }
 
 func TestImageEditNormalizesJSONInputForms(t *testing.T) {
@@ -210,13 +214,25 @@ func TestImageEditGIFOptionsJSONAndMultipart(t *testing.T) {
 	if parsed.FrameCount == nil || *parsed.FrameCount != 3 || parsed.FrameDurationMS == nil || *parsed.FrameDurationMS != 230 || parsed.Complexity != "medium" {
 		t.Fatalf("JSON = %+v", parsed)
 	}
-	form := &multipart.Form{Value: map[string][]string{"model": {"gpt-image-2.6"}, "prompt": {"animate"}, "image_url": {onePixelDataURI}, "output_format": {"gif"}, "frame_count": {"3"}, "frame_duration_ms": {"230"}, "complexity": {"medium"}}}
-	parsed, _, _, err := readImageEditForm(form)
-	if err != nil || parsed.FrameCount == nil || *parsed.FrameCount != 3 || parsed.FrameDurationMS == nil || *parsed.FrameDurationMS != 230 || parsed.Complexity != "medium" {
-		t.Fatalf("multipart = %+v %v", parsed, err)
+	multipartRequest := func(count string) *http.Request {
+		var buf bytes.Buffer
+		w := multipart.NewWriter(&buf)
+		for name, value := range map[string]string{"model": "gpt-image-2.6", "prompt": "animate", "image_url": onePixelDataURI, "output_format": "gif", "frame_count": count, "frame_duration_ms": "230", "complexity": "medium"} {
+			_ = w.WriteField(name, value)
+		}
+		_ = w.Close()
+		req := httptest.NewRequest(http.MethodPost, "/v1/images/edits", &buf)
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		return req
 	}
-	form.Value["frame_count"] = []string{"3.5"}
-	if _, _, _, err = readImageEditForm(form); err == nil {
-		t.Fatal("fractional frame_count accepted")
+	parsed, _, _ = readImageEditForTest(t, multipartRequest("3"))
+	if parsed.FrameCount == nil || *parsed.FrameCount != 3 || parsed.FrameDurationMS == nil || *parsed.FrameDurationMS != 230 || parsed.Complexity != "medium" {
+		t.Fatalf("multipart = %+v", parsed)
+	}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = multipartRequest("3.5")
+	if _, ok := readImageRequest(c, true); ok || w.Code != 400 || !strings.Contains(w.Body.String(), "frame_count") {
+		t.Fatalf("fractional count: %d %s", w.Code, w.Body.String())
 	}
 }

@@ -74,9 +74,11 @@ const (
 )
 
 type mediaJob struct {
-	Kind   mediaKind
-	Prompt string
-	Inputs []attachment
+	// When set, archive a video while its page-local blob is still available.
+	storeVideo videoSink
+	Kind       mediaKind
+	Prompt     string
+	Inputs     []attachment
 	// InputDigests identify uploaded originals even after a video job resumes.
 	InputDigests []string
 	// Thread resumes a job whose prompt was already sent: the engine opens
@@ -104,8 +106,12 @@ func (j mediaJob) reportProgress(value int) {
 }
 
 type mediaFile struct {
-	Data []byte
-	MIME string
+	// A streamed video has an asset ID instead of an in-memory payload.
+	assetID string
+	seconds int
+	echo    bool
+	Data    []byte
+	MIME    string
 	// Width and Height are 0 when the browser cannot decode the file; the
 	// headless shell has no H.264, so videos always report 0.
 	Width, Height int

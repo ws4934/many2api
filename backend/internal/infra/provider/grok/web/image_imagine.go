@@ -2,7 +2,6 @@ package web
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -512,7 +511,7 @@ func openAIImageStreamEvent(eventType string, image imagineImageValue, raw []byt
 		size = fmt.Sprintf("%dx%d", width, height)
 	}
 	value := map[string]any{
-		"type": eventType, "b64_json": base64.StdEncoding.EncodeToString(raw),
+		"type": eventType, "b64_json": raw,
 		"created_at": time.Now().Unix(), "size": size, "quality": "auto",
 		"background": "auto", "output_format": imageOutputFormat(raw),
 	}

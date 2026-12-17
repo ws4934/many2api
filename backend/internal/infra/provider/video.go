@@ -299,8 +299,7 @@ type VideoResult struct {
 	ContentType string
 	// A non-empty AssetID means the result is stored as a local media asset; content reads must use MediaObjectStorage.
 	AssetID string
-	// Seconds is the generated duration when the provider shortened the
-	// request, such as the Web free-tier cap; 0 means as requested.
+	// Seconds is the delivered duration in whole seconds; 0 retains the job estimate.
 	Seconds int
 }
 

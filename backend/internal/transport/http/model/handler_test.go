@@ -9,6 +9,8 @@ import (
 	modelapp "github.com/chenyme/grok2api/backend/internal/application/model"
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	modeldomain "github.com/chenyme/grok2api/backend/internal/domain/model"
+	"github.com/chenyme/grok2api/backend/internal/infra/provider"
+	"github.com/chenyme/grok2api/backend/internal/infra/provider/chatgpt"
 	"github.com/gin-gonic/gin"
 )
 
@@ -34,7 +36,7 @@ func TestSyncStreamsTerminalFailureInsteadOfAcknowledgingSuccess(t *testing.T) {
 }
 
 func TestNewModelResponseSeparatesPublicAndUpstreamNames(t *testing.T) {
-	response := newModelResponse(modeldomain.Route{
+	response := NewHandler(nil).newModelResponse(modeldomain.Route{
 		ID: 1, PublicID: "Build/grok-4.5", Provider: account.ProviderBuild, UpstreamModel: "grok-4.5",
 		Capability: modeldomain.CapabilityResponses, Enabled: true,
 	})
@@ -44,7 +46,7 @@ func TestNewModelResponseSeparatesPublicAndUpstreamNames(t *testing.T) {
 }
 
 func TestNewModelGroupResponseKeepsAllMemberRoutes(t *testing.T) {
-	response := newModelGroupResponse(modelapp.RouteGroup{
+	response := NewHandler(nil).newModelGroupResponse(modelapp.RouteGroup{
 		Routes: []modeldomain.Route{
 			{ID: 10, PublicID: "Console/grok-imagine-image", Provider: account.ProviderConsole, UpstreamModel: "grok-imagine-image", Capability: modeldomain.CapabilityImage, Origin: modeldomain.OriginCatalog},
 			{ID: 11, PublicID: "Console/grok-imagine-image", Provider: account.ProviderConsole, UpstreamModel: "grok-imagine-image", Capability: modeldomain.CapabilityImageEdit, Origin: modeldomain.OriginCatalog},
@@ -57,7 +59,7 @@ func TestNewModelGroupResponseKeepsAllMemberRoutes(t *testing.T) {
 }
 
 func TestNewModelResponseKnowsStaticConsoleCapabilityWithoutAccountSync(t *testing.T) {
-	response := newModelResponse(modeldomain.Route{
+	response := NewHandler(nil).newModelResponse(modeldomain.Route{
 		ID: 2, PublicID: "Console/grok-imagine-image", Provider: account.ProviderConsole, UpstreamModel: "grok-imagine-image",
 		Capability: modeldomain.CapabilityImageEdit, Enabled: true, SupportedAccounts: 20, TotalAccounts: 20,
 	})
@@ -103,5 +105,23 @@ func TestIDParsersRejectTopBitIDs(t *testing.T) {
 		if recorder.Code != http.StatusBadRequest {
 			t.Fatalf("%s %s status = %d", request.Method, request.URL.Path, recorder.Code)
 		}
+	}
+}
+
+func TestImageJobSupportTracksUpstreamNotPublicName(t *testing.T) {
+	registry := provider.NewRegistry(chatgpt.NewAdapter(chatgpt.Config{}, nil, nil, nil))
+	h := NewHandler(modelapp.NewService(nil, nil, nil, registry))
+	route := modeldomain.Route{Provider: account.ProviderChatGPT, PublicID: "chatgpt/renamed", UpstreamModel: "gpt-image-2", Capability: modeldomain.CapabilityImageEdit}
+	if !h.newModelResponse(route).AsyncImages {
+		t.Fatal("Web edit should support image jobs")
+	}
+	route.UpstreamModel = "codex-gpt-image-2.6-flare"
+	if h.newModelResponse(route).AsyncImages {
+		t.Fatal("Codex cannot resume image jobs")
+	}
+	route.UpstreamModel = "gpt-5"
+	route.Capability = modeldomain.CapabilityChat
+	if h.newModelResponse(route).AsyncImages {
+		t.Fatal("chat route advertised as an image model")
 	}
 }

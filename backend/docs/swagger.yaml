@@ -21,8 +21,16 @@ definitions:
       background:
         example: auto
         type: string
+      complexity:
+        type: string
+      frame_count:
+        type: integer
+      frame_duration_ms:
+        type: integer
       image:
         $ref: '#/definitions/httpserver.SwaggerImageReference'
+      image_url:
+        type: string
       images:
         items:
           $ref: '#/definitions/httpserver.SwaggerImageReference'
@@ -34,6 +42,8 @@ definitions:
         type: string
       "n":
         example: 1
+        type: integer
+      output_compression:
         type: integer
       output_format:
         example: png
@@ -68,11 +78,19 @@ definitions:
       background:
         example: auto
         type: string
+      complexity:
+        type: string
+      frame_count:
+        type: integer
+      frame_duration_ms:
+        type: integer
       model:
         example: grok-imagine-image-quality
         type: string
       "n":
         example: 1
+        type: integer
+      output_compression:
         type: integer
       output_format:
         example: png
@@ -102,6 +120,8 @@ definitions:
   httpserver.SwaggerImageReference:
     properties:
       b64_json:
+        type: string
+      base64:
         type: string
       image_url:
         type: string
@@ -257,6 +277,10 @@ definitions:
         type: boolean
       image:
         $ref: '#/definitions/httpserver.SwaggerVideoMediaInput'
+      input_reference:
+        allOf:
+        - $ref: '#/definitions/httpserver.SwaggerVideoMediaInput'
+        description: 首帧也可用 image_url 或 reference_image。multipart 支持直接上传图片文件。
       keyframes:
         description: 仅 Console 1.5 生成视频：最多 4 个，时间严格在 (0, 实际 duration) 内，且不能落在同一 1/3
           秒槽。
@@ -294,6 +318,13 @@ definitions:
       resolution:
         example: 720p
         type: string
+      seconds:
+        description: 兼容字段：duration、aspect_ratio、image 优先。尺寸示例 1280x720。
+        example: "6"
+        type: string
+      size:
+        example: 1280x720
+        type: string
       video:
         $ref: '#/definitions/httpserver.SwaggerVideoMediaInput'
       video_mode:
@@ -315,7 +346,7 @@ definitions:
   httpserver.SwaggerVideoMediaInput:
     properties:
       file_id:
-        example: file_123
+        example: input_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
         type: string
       url:
         example: https://example.com/input.png
@@ -600,7 +631,8 @@ paths:
       consumes:
       - application/json
       - multipart/form-data
-      description: ChatGPT 图片模型：gpt-image-2、gpt-image-2.5、gpt-image-2.5-flare、gpt-image-2.5-sunburst。
+      description: 至少提供一张图片。JSON 支持 image、images、image_url；multipart 支持同名字段和 [] 后缀，文件和
+        URL 按提交顺序编号。mask 仅使用第一张，支持情况取决于模型。
       parameters:
       - description: 请求
         in: body
@@ -630,7 +662,8 @@ paths:
     post:
       consumes:
       - application/json
-      description: ChatGPT 图片模型：gpt-image-2、gpt-image-2.5、gpt-image-2.5-flare、gpt-image-2.5-sunburst。
+      description: 仅接受 JSON 文本生成。带参考图或蒙版请用 /v1/images/edits。response_format 可选 url
+        或 b64_json。
       parameters:
       - description: 请求
         in: body
@@ -1136,6 +1169,58 @@ paths:
       summary: 查询 TTS 音色
       tags:
       - Audio
+  /v1/videos:
+    post:
+      consumes:
+      - application/json
+      - multipart/form-data
+      parameters:
+      - description: 同一客户端密钥下，用相同参数重试时复用，最长 160 字节
+        in: header
+        name: Idempotency-Key
+        type: string
+      - description: 响应格式，默认 openai
+        enum:
+        - xai
+        - openai
+        - muse
+        in: query
+        name: protocol
+        type: string
+      - description: JSON 或同名 multipart 字段，图片和视频可上传文件
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/httpserver.SwaggerVideoGenerationRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties: true
+            type: object
+        "409":
+          description: Conflict
+          schema:
+            additionalProperties: true
+            type: object
+        "413":
+          description: Request Entity Too Large
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 创建兼容视频任务（返回 id、task_id、request_id）
+      tags:
+      - Videos
   /v1/videos/{request_id}:
     get:
       parameters:
@@ -1143,6 +1228,14 @@ paths:
         in: path
         name: request_id
         required: true
+        type: string
+      - description: 默认使用创建任务时的格式；可显式切换
+        enum:
+        - xai
+        - openai
+        - muse
+        in: query
+        name: protocol
         type: string
       produces:
       - application/json
@@ -1190,6 +1283,10 @@ paths:
           schema:
             additionalProperties: true
             type: object
+        "409":
+          description: 视频生成中
+        "410":
+          description: 视频文件不可用
       security:
       - BearerAuth: []
       summary: 下载已完成的视频
@@ -1217,6 +1314,10 @@ paths:
           description: Unauthorized
         "404":
           description: Not Found
+        "409":
+          description: 视频生成中
+        "410":
+          description: 视频文件不可用
       security:
       - BearerAuth: []
       summary: 查询视频内容的响应头
@@ -1226,8 +1327,21 @@ paths:
     post:
       consumes:
       - application/json
+      - multipart/form-data
       parameters:
-      - description: 请求
+      - description: 同一客户端密钥下，用相同参数重试时复用，最长 160 字节
+        in: header
+        name: Idempotency-Key
+        type: string
+      - description: 响应格式，默认 xai
+        enum:
+        - xai
+        - openai
+        - muse
+        in: query
+        name: protocol
+        type: string
+      - description: JSON 或同名 multipart 字段，图片和视频可上传文件
         in: body
         name: request
         required: true
@@ -1239,11 +1353,20 @@ paths:
         "200":
           description: OK
           schema:
-            additionalProperties:
-              type: string
+            additionalProperties: true
             type: object
         "400":
           description: Bad Request
+          schema:
+            additionalProperties: true
+            type: object
+        "409":
+          description: Conflict
+          schema:
+            additionalProperties: true
+            type: object
+        "413":
+          description: Request Entity Too Large
           schema:
             additionalProperties: true
             type: object
@@ -1256,8 +1379,21 @@ paths:
     post:
       consumes:
       - application/json
+      - multipart/form-data
       parameters:
-      - description: 请求
+      - description: 同一客户端密钥下，用相同参数重试时复用，最长 160 字节
+        in: header
+        name: Idempotency-Key
+        type: string
+      - description: 响应格式，默认 xai
+        enum:
+        - xai
+        - openai
+        - muse
+        in: query
+        name: protocol
+        type: string
+      - description: JSON 或同名 multipart 字段，图片和视频可上传文件
         in: body
         name: request
         required: true
@@ -1269,11 +1405,20 @@ paths:
         "200":
           description: OK
           schema:
-            additionalProperties:
-              type: string
+            additionalProperties: true
             type: object
         "400":
           description: Bad Request
+          schema:
+            additionalProperties: true
+            type: object
+        "409":
+          description: Conflict
+          schema:
+            additionalProperties: true
+            type: object
+        "413":
+          description: Request Entity Too Large
           schema:
             additionalProperties: true
             type: object
@@ -1286,8 +1431,21 @@ paths:
     post:
       consumes:
       - application/json
+      - multipart/form-data
       parameters:
-      - description: 请求
+      - description: 同一客户端密钥下，用相同参数重试时复用，最长 160 字节
+        in: header
+        name: Idempotency-Key
+        type: string
+      - description: 响应格式，默认 xai
+        enum:
+        - xai
+        - openai
+        - muse
+        in: query
+        name: protocol
+        type: string
+      - description: JSON 或同名 multipart 字段，图片和视频可上传文件
         in: body
         name: request
         required: true
@@ -1299,17 +1457,60 @@ paths:
         "200":
           description: OK
           schema:
-            additionalProperties:
-              type: string
+            additionalProperties: true
             type: object
         "400":
           description: Bad Request
           schema:
             additionalProperties: true
             type: object
+        "409":
+          description: Conflict
+          schema:
+            additionalProperties: true
+            type: object
+        "413":
+          description: Request Entity Too Large
+          schema:
+            additionalProperties: true
+            type: object
       security:
       - BearerAuth: []
       summary: 创建异步视频任务
+      tags:
+      - Videos
+  /v1/videos/generations/{request_id}:
+    get:
+      parameters:
+      - description: Request ID
+        in: path
+        name: request_id
+        required: true
+        type: string
+      - description: 默认 muse；可显式切换
+        enum:
+        - xai
+        - openai
+        - muse
+        in: query
+        name: protocol
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 查询视频任务（默认 Muse 格式）
       tags:
       - Videos
 securityDefinitions:

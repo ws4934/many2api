@@ -27,6 +27,7 @@ const modelRouteValidator = hasShape({
   publicId: isString,
   provider: isString,
   upstreamModel: isString,
+  asyncImages: isOptional(isBoolean),
   capability: isOneOf("responses", "chat", "image", "image_edit", "video", "tts", "stt", "realtime"),
   origin: isOneOf("catalog", "discovered", "manual"),
   enabled: isBoolean,

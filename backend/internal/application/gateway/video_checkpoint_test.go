@@ -363,3 +363,39 @@ func TestRejectedVideoOutputHonorsAttemptBudget(t *testing.T) {
 		t.Fatalf("job=%+v calls=%v", stored, f.adapter.calls)
 	}
 }
+
+func TestVideoRecoveryUsesSnapshotAfterCatalogRemoval(t *testing.T) {
+	f := newVideoJobFixture(t)
+	ctx := t.Context()
+	job := f.create(t, "video_resume_catalog")
+	job.Submitted = true
+	job.Checkpoint = `{"request_id":"original"}`
+	job.UpstreamModel = model.DisplayUpstreamModel(f.route.Provider, f.route.UpstreamModel)
+	if err := f.jobs.UpdateMediaJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.models.(*relational.ModelRepository).Delete(ctx, job.ModelRouteID); err != nil {
+		t.Fatal(err)
+	}
+	f.adapter.observed = func(req provider.VideoRequest) {
+		if req.Credential.ID != job.AccountID || req.Model != f.route.UpstreamModel || req.Checkpoint != job.Checkpoint {
+			t.Fatalf("unexpected recovery: %s %s %d", req.Model, req.Checkpoint, req.Credential.ID)
+		}
+	}
+	f.service.processMediaJob(ctx, job.ID)
+	if got := f.job(t, job.ID); got.Status != media.StatusCompleted || len(f.adapter.calls) != 1 {
+		t.Fatalf("status=%s calls=%v", got.Status, f.adapter.calls)
+	}
+}
+
+func TestLongerVideoDoesNotExceedReservedQuote(t *testing.T) {
+	f := newVideoJobFixture(t)
+	job := f.pricedJob(t, "video_longer")
+	f.adapter.seconds = 15
+	f.service.processMediaJob(t.Context(), job.ID)
+	stored := f.job(t, job.ID)
+	audit := f.videoAudit(t, job)
+	if stored.Status != media.StatusCompleted || stored.Seconds != 15 || audit.MediaOutputSeconds != 15 || stored.Price.CostInUSDTicks != job.Price.CostInUSDTicks || audit.CostInUSDTicks+audit.EstimatedCostInUSDTicks != job.Price.CostInUSDTicks {
+		t.Fatalf("actual=%ds audit=%ds price=%+v want=%+v", stored.Seconds, audit.MediaOutputSeconds, stored.Price, job.Price)
+	}
+}

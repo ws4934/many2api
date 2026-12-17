@@ -59,6 +59,10 @@ func writeGatewayError(c *gin.Context, err error) {
 	case errors.Is(err, gateway.ErrModelNotFound):
 		status, code = http.StatusNotFound, "model_not_found"
 		message = "模型不存在"
+	case errors.Is(err, gateway.ErrVideoNotReady):
+		status, code, message = http.StatusConflict, "video_not_ready", err.Error()
+	case errors.Is(err, gateway.ErrVideoOutputUnavailable):
+		status, code, message = http.StatusGone, "output_unavailable", err.Error()
 	case errors.Is(err, gateway.ErrResponseNotFound):
 		status, code = http.StatusNotFound, "response_not_found"
 		message = "Response 不存在或已过期"

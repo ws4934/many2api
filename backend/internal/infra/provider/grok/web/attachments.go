@@ -333,10 +333,6 @@ func validateRemoteImageURL(ctx context.Context, raw string) (*remoteImageTarget
 	return validateRemoteAttachmentURL(ctx, raw, errInvalidChatImage)
 }
 
-func validateRemoteImageURLWithResolver(ctx context.Context, raw string, resolver remoteImageResolver) (*remoteImageTarget, error) {
-	return validateRemoteAttachmentURLWithResolver(ctx, raw, resolver, errInvalidChatImage)
-}
-
 func validateRemoteAttachmentURL(ctx context.Context, raw string, invalid error) (*remoteImageTarget, error) {
 	return validateRemoteAttachmentURLWithResolver(ctx, raw, net.DefaultResolver, invalid)
 }

@@ -2,6 +2,7 @@ package inference
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -9,70 +10,61 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
-	"strconv"
+	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 )
 
 var (
+	errGIFOptions     = errors.New("GIF 输出不支持流式传输、partial_images、蒙版或 output_compression")
 	errImageFileID    = errors.New("当前暂不支持 file_id 图片引用，请改用 image_url、url 或 Base64")
 	errImageReference = errors.New("图片必须是 Base64 图片 data URI、https URL、Base64 字符串，或包含 image_url、url、b64_json 的对象")
-	errImageFormValue = errors.New("n、partial_images 必须是整数，stream 必须是布尔值")
 )
 
-// readImageEditRequest decodes an edit request from JSON or multipart form data
-// and normalizes every image and mask input to a data URI or https URL. It
-// writes the client error itself and reports whether the request is usable.
-func readImageEditRequest(c *gin.Context) (imageEditJSONRequest, []string, []string, bool) {
-	var request imageEditJSONRequest
-	var images, masks []string
+func readImageRequest(c *gin.Context, edit bool) (imageRequest, bool) {
+	var r imageRequest
 	var err error
 	switch {
 	case isJSONRequest(c):
-		body, readErr := io.ReadAll(c.Request.Body)
-		if readErr != nil {
-			writeOpenAIError(c, http.StatusRequestEntityTooLarge, "request_too_large", "请求体超过限制")
-			return request, nil, nil, false
+		// Decode a single JSON value directly from the captured body. A second
+		// json.Decoder buffer would duplicate all inline reference images.
+		var buf bytes.Buffer
+		if n := c.Request.ContentLength; n > 0 {
+			buf.Grow(int(min(n, 8<<20)) + bytes.MinRead)
 		}
-		captureRequestParameters(c, body)
-		if decodeSingleJSON(bytes.NewReader(body), &request, false) != nil {
-			writeOpenAIError(c, http.StatusBadRequest, "invalid_request", "图片编辑 JSON 请求无效")
-			return request, nil, nil, false
+		if _, err = buf.ReadFrom(c.Request.Body); err == nil {
+			captureRequestParameters(c, buf.Bytes())
+			err = json.Unmarshal(buf.Bytes(), &r)
 		}
-		if images, err = imageInputURLs(request.Image, request.Images, request.ImageURL); err == nil {
-			masks, err = imageInputURLs(request.Mask)
-		}
-	case isMultipartRequest(c):
-		form, formErr := c.MultipartForm()
-		if formErr != nil {
-			var tooLarge *http.MaxBytesError
-			if errors.As(formErr, &tooLarge) {
-				writeOpenAIError(c, http.StatusRequestEntityTooLarge, "request_too_large", "请求体超过限制")
-			} else {
-				writeOpenAIError(c, http.StatusBadRequest, "invalid_request", "图片编辑 multipart 请求无效")
-			}
-			return request, nil, nil, false
-		}
-		defer form.RemoveAll()
-		captureFormParameters(c, form)
-		request, images, masks, err = readImageEditForm(form)
+	case edit && isMultipartRequest(c):
+		err = readImageParts(c, &r)
 	default:
-		writeOpenAIError(c, http.StatusUnsupportedMediaType, "invalid_request", "图片编辑仅支持 application/json 或 multipart/form-data")
-		return request, nil, nil, false
-	}
-	if err != nil {
-		code := "invalid_request"
-		switch {
-		case errors.Is(err, errImageFileID):
-			code = "unsupported_parameter"
-		case errors.Is(err, errImageFormValue):
-			code = "invalid_parameter"
+		message := "图片生成仅支持 application/json"
+		if edit {
+			message = "图片编辑仅支持 application/json 或 multipart/form-data"
 		}
-		writeOpenAIError(c, http.StatusBadRequest, code, err.Error())
-		return request, nil, nil, false
+		writeOpenAIError(c, http.StatusUnsupportedMediaType, "invalid_request", message)
+		return r, false
 	}
-	return request, images, masks, true
+	if err == nil {
+		return r, true
+	}
+	var tooLarge *http.MaxBytesError
+	var param *imageFormError
+	switch {
+	case errors.As(err, &tooLarge) || errors.Is(err, multipart.ErrMessageTooLarge):
+		writeOpenAIError(c, http.StatusRequestEntityTooLarge, "request_too_large", "请求体超过限制")
+	case errors.Is(err, errImageFileID):
+		writeOpenAIError(c, http.StatusBadRequest, "unsupported_parameter", errImageFileID.Error())
+	case errors.As(err, &param):
+		writeOpenAIError(c, http.StatusBadRequest, "invalid_parameter", param.Error())
+	case errors.Is(err, errImageReference):
+		writeOpenAIError(c, http.StatusBadRequest, "invalid_request", errImageReference.Error())
+	default:
+		writeOpenAIError(c, http.StatusBadRequest, "invalid_request", "图片请求格式无效")
+	}
+	return r, false
 }
 
 func isMultipartRequest(c *gin.Context) bool {
@@ -80,204 +72,136 @@ func isMultipartRequest(c *gin.Context) bool {
 	return err == nil && strings.EqualFold(mediaType, "multipart/form-data")
 }
 
-// readImageEditForm maps the official multipart fields; image files and text
-// references may use image, image[], images, images[], image_url or image_url[].
-func readImageEditForm(form *multipart.Form) (imageEditJSONRequest, []string, []string, error) {
-	value := func(name string) string {
-		if values := form.Value[name]; len(values) > 0 {
-			return values[0]
-		}
-		return ""
-	}
-	request := imageEditJSONRequest{
-		Model: value("model"), Prompt: value("prompt"), Size: value("size"), AspectRatio: value("aspect_ratio"),
-		Resolution: value("resolution"), Quality: value("quality"), ResponseFormat: value("response_format"),
-		Complexity: value("complexity"), OutputFormat: value("output_format"), Background: value("background"),
-	}
-	var err error
-	if request.Count, err = formInt(value("n")); err != nil {
-		return request, nil, nil, errImageFormValue
-	}
-	if request.PartialImages, err = formInt(value("partial_images")); err != nil {
-		return request, nil, nil, errImageFormValue
-	}
-	for name, target := range map[string]**int{"frame_count": &request.FrameCount, "frame_duration_ms": &request.FrameDurationMS, "output_compression": &request.OutputCompression} {
-		if *target, err = formInt(value(name)); err != nil {
-			return request, nil, nil, errImageFormValue
-		}
-	}
-	if raw := value("stream"); raw != "" {
-		if request.Stream, err = strconv.ParseBool(raw); err != nil {
-			return request, nil, nil, errImageFormValue
-		}
-	}
-	images, err := formImageInputURLs(form, "image", "image[]", "images", "images[]", "image_url", "image_url[]")
-	if err != nil {
-		return request, nil, nil, err
-	}
-	masks, err := formImageInputURLs(form, "mask")
-	return request, images, masks, err
-}
+// A field may contain a single reference or a flat list. Decode directly into
+// normalized strings rather than copying each inline image into RawMessages.
+type imageSources []string
 
-func formInt(raw string) (*int, error) {
-	if raw == "" {
-		return nil, nil
+func (s *imageSources) UnmarshalJSON(raw []byte) error {
+	if bytes.Equal(raw, []byte("null")) {
+		*s = nil
+		return nil
 	}
-	value, err := strconv.Atoi(raw)
-	return &value, err
-}
-
-func formImageInputURLs(form *multipart.Form, names ...string) ([]string, error) {
-	var result []string
-	for _, name := range names {
-		for _, file := range form.File[name] {
-			value, err := formFileDataURI(file)
-			if err != nil {
-				return nil, err
+	if len(raw) > 0 && raw[0] == '[' {
+		var items []imageSource
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return err
+		}
+		*s = make(imageSources, 0, len(items))
+		for _, item := range items {
+			if item != "" {
+				*s = append(*s, string(item))
 			}
-			result = append(result, value)
 		}
-		for _, text := range form.Value[name] {
-			// A text value is one reference, or a JSON array or object of them.
-			raw, _ := json.Marshal(text)
-			if trimmed := strings.TrimSpace(text); strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "{") {
-				raw = []byte(trimmed)
-			}
-			values, err := imageInputURLs(raw)
-			if err != nil {
-				return nil, err
-			}
-			result = append(result, values...)
-		}
+		return nil
 	}
-	return result, nil
+	var item imageSource
+	if err := item.UnmarshalJSON(raw); err != nil {
+		return err
+	}
+	*s = imageSources{string(item)}
+	return nil
 }
 
-func formFileDataURI(file *multipart.FileHeader) (string, error) {
-	source, err := file.Open()
-	if err != nil {
-		return "", errImageReference
+// Both Images and Responses clients send image_url as a string or {url}.
+type imageURLValue string
+
+func (u *imageURLValue) UnmarshalJSON(raw []byte) error {
+	if raw[0] == '{' {
+		var object struct {
+			URL    string `json:"url"`
+			FileID string `json:"file_id"`
+		}
+		if err := json.Unmarshal(raw, &object); err != nil {
+			return errImageReference
+		}
+		if object.FileID != "" {
+			return errImageFileID
+		}
+		*u = imageURLValue(object.URL)
+		return nil
 	}
-	defer source.Close()
-	raw, err := io.ReadAll(source)
-	if err != nil {
-		return "", errImageReference
-	}
-	return imageDataURI(raw)
+	return json.Unmarshal(raw, (*string)(u))
 }
 
-func imageInputURLs(values ...json.RawMessage) ([]string, error) {
-	var result []string
-	for _, value := range values {
-		references, err := imageReferences(value, false)
-		if err != nil {
-			return nil, err
-		}
-		for _, reference := range references {
-			normalized, err := imageInputURL(reference)
-			if err != nil {
-				return nil, err
-			}
-			result = append(result, normalized)
-		}
-	}
-	return result, nil
-}
+type imageSource string
 
-// imageReferences flattens the official and reference image forms into
-// strings: a string, {"image_url": string | {"url"}}, {"url"},
-// {"b64_json"|"base64"}, or a top-level array of those.
-func imageReferences(raw json.RawMessage, nested bool) ([]string, error) {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return nil, nil
-	}
+func (s *imageSource) UnmarshalJSON(raw []byte) error {
 	var value string
-	if json.Unmarshal(raw, &value) == nil {
-		return []string{value}, nil
-	}
-	var list []json.RawMessage
-	if !nested && json.Unmarshal(raw, &list) == nil {
-		var result []string
-		for _, item := range list {
-			values, err := imageReferences(item, true)
-			if err != nil {
-				return nil, err
-			}
-			result = append(result, values...)
+	switch raw[0] {
+	case 'n':
+		return nil
+	case '"':
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return errImageReference
 		}
-		return result, nil
-	}
-	var object struct {
-		ImageURL json.RawMessage `json:"image_url"`
-		URL      string          `json:"url"`
-		B64JSON  string          `json:"b64_json"`
-		Base64   string          `json:"base64"`
-		FileID   string          `json:"file_id"`
-	}
-	if json.Unmarshal(raw, &object) != nil {
-		return nil, errImageReference
-	}
-	switch {
-	case object.FileID != "":
-		return nil, errImageFileID
-	case object.B64JSON != "":
-		return []string{object.B64JSON}, nil
-	case object.Base64 != "":
-		return []string{object.Base64}, nil
-	case object.URL != "":
-		return []string{object.URL}, nil
-	case len(object.ImageURL) > 0 && !bytes.Equal(object.ImageURL, []byte("null")):
-		if json.Unmarshal(object.ImageURL, &value) != nil {
-			var nestedURL struct {
-				URL string `json:"url"`
-			}
-			if json.Unmarshal(object.ImageURL, &nestedURL) != nil || nestedURL.URL == "" {
-				return nil, errImageReference
-			}
-			value = nestedURL.URL
+	case '{':
+		var object struct {
+			ImageURL imageURLValue `json:"image_url"`
+			URL      string        `json:"url"`
+			B64JSON  string        `json:"b64_json"`
+			Base64   string        `json:"base64"`
+			FileID   string        `json:"file_id"`
 		}
-		return []string{value}, nil
+		if err := json.Unmarshal(raw, &object); err != nil {
+			return err
+		}
+		if object.FileID != "" {
+			return errImageFileID
+		}
+		value = cmp.Or(object.B64JSON, object.Base64, object.URL, string(object.ImageURL))
+	default:
+		return errImageReference
 	}
-	return nil, errImageReference
+	normalized, err := imageInputURL(value)
+	*s = imageSource(normalized)
+	return err
 }
 
-// imageInputURL keeps base64 image data URIs and https URLs as they are and
-// turns bare base64 into a data URI; providers fetch and validate the content.
+// Providers fetch remote references and enforce their own content and size limits.
 func imageInputURL(value string) (string, error) {
 	value = strings.TrimSpace(value)
 	switch {
 	case len(value) >= 8 && strings.EqualFold(value[:8], "https://"):
+		u, err := url.Parse(value)
+		if err != nil || u.Hostname() == "" {
+			return "", errImageReference
+		}
 		return value, nil
 	case len(value) >= 5 && strings.EqualFold(value[:5], "data:"):
-		header, _, ok := strings.Cut(value, ",")
+		header, payload, ok := strings.Cut(value, ",")
 		header = strings.ToLower(header)
-		if !ok || !strings.HasPrefix(header, "data:image/") || !strings.HasSuffix(header, ";base64") {
+		if !ok || strings.TrimSpace(payload) == "" || !strings.HasPrefix(header, "data:image/") || !strings.HasSuffix(header, ";base64") {
 			return "", errImageReference
 		}
 		return value, nil
 	}
-	raw, err := base64.StdEncoding.DecodeString(value)
-	if err != nil {
-		return "", errImageReference
-	}
-	mimeType := http.DetectContentType(raw)
-	if !strings.HasPrefix(mimeType, "image/") {
-		return "", errImageReference
-	}
-	// Decode once to validate/sniff. Reuse the client's encoding instead of
-	// allocating another full binary-to-base64 conversion. DecodeString accepts
-	// CR/LF; strip only those to keep the former canonical output.
+	// Validate the whole encoding but retain only the MIME sniffing prefix.
 	if strings.ContainsAny(value, "\r\n") {
 		value = strings.ReplaceAll(strings.ReplaceAll(value, "\r", ""), "\n", "")
 	}
-	return "data:" + mimeType + ";base64," + value, nil
+	if len(value) < 4 || len(value)%4 != 0 || strings.Contains(value[:len(value)-2], "=") {
+		return "", errImageReference
+	}
+	decoder := base64.NewDecoder(base64.StdEncoding, strings.NewReader(value))
+	var header [512]byte
+	n, err := io.ReadFull(decoder, header[:])
+	if err != nil && err != io.ErrUnexpectedEOF {
+		return "", errImageReference
+	}
+	typ := http.DetectContentType(header[:n])
+	if !strings.HasPrefix(typ, "image/") {
+		return "", errImageReference
+	}
+	if _, err = io.Copy(io.Discard, decoder); err != nil {
+		return "", errImageReference
+	}
+	return "data:" + typ + ";base64," + value, nil
 }
 
 func imageDataURI(raw []byte) (string, error) {
-	mimeType := http.DetectContentType(raw)
-	if !strings.HasPrefix(mimeType, "image/") {
+	typ := http.DetectContentType(raw)
+	if !strings.HasPrefix(typ, "image/") {
 		return "", errImageReference
 	}
-	return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(raw), nil
+	return "data:" + typ + ";base64," + base64.StdEncoding.EncodeToString(raw), nil
 }

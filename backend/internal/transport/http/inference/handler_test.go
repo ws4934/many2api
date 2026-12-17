@@ -132,10 +132,12 @@ func TestVideoGenerationUsesOfficialXAIEndpointsAndFields(t *testing.T) {
 		t.Fatalf("wrong content type status=%d body=%s", wrongContentTypeRecorder.Code, wrongContentTypeRecorder.Body.String())
 	}
 
-	unsupportedRecorder := httptest.NewRecorder()
-	router.ServeHTTP(unsupportedRecorder, httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{}`)))
-	if unsupportedRecorder.Code != http.StatusNotFound {
-		t.Fatalf("unsupported video endpoint status=%d", unsupportedRecorder.Code)
+	compat := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"muse-video","prompt":"test","seconds":"8"}`))
+	compat.Header.Set("Content-Type", "application/json")
+	compatRecorder := httptest.NewRecorder()
+	router.ServeHTTP(compatRecorder, compat)
+	if compatRecorder.Code != http.StatusUnauthorized {
+		t.Fatalf("compatible video request failed before authentication: %d", compatRecorder.Code)
 	}
 	contentRecorder := httptest.NewRecorder()
 	router.ServeHTTP(contentRecorder, httptest.NewRequest(http.MethodGet, "/v1/videos/request_1/content", nil))

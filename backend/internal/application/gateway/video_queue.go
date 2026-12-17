@@ -7,7 +7,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/media"
+	"github.com/chenyme/grok2api/backend/internal/domain/model"
+	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 	"github.com/chenyme/grok2api/backend/internal/infra/security"
 	"github.com/chenyme/grok2api/backend/internal/pkg/batch"
 	"github.com/chenyme/grok2api/backend/internal/repository"
@@ -116,7 +119,16 @@ func (s *Service) processMediaJob(ctx context.Context, id string) {
 	if !claimed {
 		return
 	}
-	route, err := s.models.Get(ctx, job.ModelRouteID)
+	// A submitted video is tied to the original upstream. Catalog changes
+	// must not move its checkpoint to a different model or prevent polling.
+	var route model.Route
+	original := account.Provider(job.Provider)
+	upstream, valid := model.NormalizeUpstreamModel(original, job.UpstreamModel)
+	if job.Kind == media.KindVideo && job.Submitted && provider.HasVideoCheckpoint(job.Checkpoint) && valid {
+		route = model.Route{ID: job.ModelRouteID, Provider: original, UpstreamModel: upstream, PublicID: job.Model, Capability: model.CapabilityVideo}
+	} else {
+		route, err = s.models.Get(ctx, job.ModelRouteID)
+	}
 	if err != nil && !errors.Is(err, repository.ErrNotFound) {
 		// A failed lookup is no missing route: recovery retries once the lease ends.
 		s.logger.Warn("media_job_route_lookup_failed", "job_id", id, "error", err)

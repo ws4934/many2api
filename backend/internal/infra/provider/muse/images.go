@@ -2,7 +2,6 @@ package muse
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -70,7 +69,7 @@ func (a *Adapter) drawImage(ctx context.Context, credential account.Credential, 
 		}
 		item["url"] = a.assets.PublicImageURL(asset.ID)
 	} else {
-		item["b64_json"] = base64.StdEncoding.EncodeToString(file.Data)
+		item["b64_json"] = file.Data
 	}
 	response := jsonResponse(http.StatusOK, map[string]any{"created": time.Now().Unix(), "data": []any{item}})
 	response.QuotaUnits = 1

@@ -1,6 +1,7 @@
 package muse
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,6 +26,7 @@ type cdpConn struct {
 	endpoint string
 	ws       *websocket.Conn
 	nextID   atomic.Int64
+	spare    chan json.RawMessage // one reusable large result per socket
 
 	mu      sync.Mutex
 	pending map[int64]chan cdpMessage
@@ -93,20 +95,40 @@ func dialCDP(ctx context.Context, endpoint string) (*cdpConn, error) {
 	}
 	// Media is pulled in 1 MiB chunks (~1.4 MB as base64), far below this.
 	ws.SetReadLimit(64 << 20)
-	c := &cdpConn{endpoint: endpoint, ws: ws, pending: map[int64]chan cdpMessage{}, done: make(chan struct{})}
+	c := &cdpConn{
+		endpoint: endpoint, ws: ws, pending: map[int64]chan cdpMessage{},
+		done: make(chan struct{}), spare: make(chan json.RawMessage, 1),
+	}
 	go c.readLoop()
 	return c, nil
 }
 
 func (c *cdpConn) readLoop() {
 	var err error
+	// A RawMessage owns its result bytes. Reuse the frame buffer across
+	// commands, but don't retain unusually large events on an idle socket.
+	var frame bytes.Buffer
 	for {
-		var data []byte
-		if _, data, err = c.ws.Read(context.Background()); err != nil {
+		_, reader, readErr := c.ws.Reader(context.Background())
+		if readErr != nil {
+			err = readErr
+			break
+		}
+		if frame.Cap() > 2*chunkSize {
+			frame = bytes.Buffer{}
+		}
+		frame.Reset()
+		if _, err = frame.ReadFrom(reader); err != nil {
 			break
 		}
 		var msg cdpMessage
-		if json.Unmarshal(data, &msg) != nil || msg.ID == 0 {
+		if frame.Len() >= chunkSize {
+			select {
+			case msg.Result = <-c.spare:
+			default:
+			}
+		}
+		if json.Unmarshal(frame.Bytes(), &msg) != nil || msg.ID == 0 {
 			continue // an event
 		}
 		c.mu.Lock()
@@ -174,6 +196,16 @@ func (c *cdpConn) call(ctx context.Context, session, method string, params, resu
 	}
 	select {
 	case msg := <-ch:
+		// Only the caller owns this reply until decoding is complete. Concurrent
+		// sessions never wait for a spare or overwrite an in-flight result.
+		if cap(msg.Result) >= chunkSize && cap(msg.Result) <= 2*chunkSize {
+			defer func() {
+				select {
+				case c.spare <- msg.Result[:0]:
+				default:
+				}
+			}()
+		}
 		if msg.Error != nil {
 			return fmt.Errorf("cdp %s: %s", method, strings.TrimSpace(msg.Error.Message+" "+msg.Error.Data))
 		}

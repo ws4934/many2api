@@ -36,18 +36,22 @@ type SwaggerMessagesRequest struct {
 
 // SwaggerImageGenerationRequest 表示图片生成请求；quality/size/output_format/background 的取值由目标 Provider 校验。
 type SwaggerImageGenerationRequest struct {
-	Model          string `json:"model" example:"grok-imagine-image-quality"`
-	Prompt         string `json:"prompt" example:"A cinematic city at night"`
-	N              int    `json:"n" example:"1"`
-	Size           string `json:"size,omitempty" example:"1024x1024"`
-	AspectRatio    string `json:"aspect_ratio,omitempty" example:"16:9"`
-	Resolution     string `json:"resolution,omitempty" example:"2k"`
-	Quality        string `json:"quality,omitempty" example:"medium"`
-	ResponseFormat string `json:"response_format,omitempty" example:"url"`
-	OutputFormat   string `json:"output_format,omitempty" example:"png"`
-	Background     string `json:"background,omitempty" example:"auto"`
-	Stream         bool   `json:"stream,omitempty" example:"false"`
-	PartialImages  int    `json:"partial_images,omitempty" example:"0"`
+	Model             string `json:"model" example:"grok-imagine-image-quality"`
+	Prompt            string `json:"prompt" example:"A cinematic city at night"`
+	N                 int    `json:"n" example:"1"`
+	Size              string `json:"size,omitempty" example:"1024x1024"`
+	AspectRatio       string `json:"aspect_ratio,omitempty" example:"16:9"`
+	Resolution        string `json:"resolution,omitempty" example:"2k"`
+	Quality           string `json:"quality,omitempty" example:"medium"`
+	ResponseFormat    string `json:"response_format,omitempty" example:"url"`
+	OutputFormat      string `json:"output_format,omitempty" example:"png"`
+	Background        string `json:"background,omitempty" example:"auto"`
+	Stream            bool   `json:"stream,omitempty" example:"false"`
+	PartialImages     int    `json:"partial_images,omitempty" example:"0"`
+	Complexity        string `json:"complexity,omitempty"`
+	OutputCompression *int   `json:"output_compression,omitempty"`
+	FrameCount        *int   `json:"frame_count,omitempty"`
+	FrameDurationMS   *int   `json:"frame_duration_ms,omitempty"`
 }
 
 // SwaggerImageReference 表示图片输入对象；也可直接传 Base64 图片 data URI、https URL 或 Base64 字符串，不支持 file_id。
@@ -55,25 +59,31 @@ type SwaggerImageReference struct {
 	URL      string `json:"url,omitempty" example:"https://example.com/source.png"`
 	ImageURL string `json:"image_url,omitempty"`
 	B64JSON  string `json:"b64_json,omitempty"`
+	Base64   string `json:"base64,omitempty"`
 }
 
 // SwaggerImageEditRequest 表示图片编辑请求；multipart 形式用 image/image[]/images[] 与 mask 文件字段，其余字段同名。
 type SwaggerImageEditRequest struct {
-	Model          string                  `json:"model" example:"grok-imagine-image-edit"`
-	Prompt         string                  `json:"prompt" example:"Change the background to black"`
-	Image          SwaggerImageReference   `json:"image"`
-	Images         []SwaggerImageReference `json:"images,omitempty"`
-	Mask           *SwaggerImageReference  `json:"mask,omitempty"`
-	N              int                     `json:"n" example:"1"`
-	Size           string                  `json:"size,omitempty" example:"1024x1024"`
-	AspectRatio    string                  `json:"aspect_ratio,omitempty" example:"1:1"`
-	Resolution     string                  `json:"resolution,omitempty" example:"1k"`
-	Quality        string                  `json:"quality,omitempty" example:"medium"`
-	ResponseFormat string                  `json:"response_format,omitempty" example:"url"`
-	OutputFormat   string                  `json:"output_format,omitempty" example:"png"`
-	Background     string                  `json:"background,omitempty" example:"auto"`
-	Stream         bool                    `json:"stream,omitempty" example:"false"`
-	PartialImages  int                     `json:"partial_images,omitempty" example:"0"`
+	Model             string                  `json:"model" example:"grok-imagine-image-edit"`
+	Prompt            string                  `json:"prompt" example:"Change the background to black"`
+	Image             SwaggerImageReference   `json:"image,omitempty"`
+	ImageURL          string                  `json:"image_url,omitempty"`
+	Images            []SwaggerImageReference `json:"images,omitempty"`
+	Mask              *SwaggerImageReference  `json:"mask,omitempty"`
+	N                 int                     `json:"n" example:"1"`
+	Size              string                  `json:"size,omitempty" example:"1024x1024"`
+	AspectRatio       string                  `json:"aspect_ratio,omitempty" example:"1:1"`
+	Resolution        string                  `json:"resolution,omitempty" example:"1k"`
+	Quality           string                  `json:"quality,omitempty" example:"medium"`
+	ResponseFormat    string                  `json:"response_format,omitempty" example:"url"`
+	OutputFormat      string                  `json:"output_format,omitempty" example:"png"`
+	Background        string                  `json:"background,omitempty" example:"auto"`
+	Stream            bool                    `json:"stream,omitempty" example:"false"`
+	PartialImages     int                     `json:"partial_images,omitempty" example:"0"`
+	Complexity        string                  `json:"complexity,omitempty"`
+	OutputCompression *int                    `json:"output_compression,omitempty"`
+	FrameCount        *int                    `json:"frame_count,omitempty"`
+	FrameDurationMS   *int                    `json:"frame_duration_ms,omitempty"`
 }
 
 // SwaggerVideoGenerationRequest 表示视频生成请求。
@@ -97,6 +107,11 @@ type SwaggerVideoGenerationRequest struct {
 	AspectRatio string                  `json:"aspect_ratio,omitempty" example:"16:9"`
 	Resolution  string                  `json:"resolution,omitempty" example:"720p"`
 	Image       *SwaggerVideoMediaInput `json:"image,omitempty"`
+	// 兼容字段：duration、aspect_ratio、image 优先。尺寸示例 1280x720。
+	Seconds string `json:"seconds,omitempty" example:"6"`
+	Size    string `json:"size,omitempty" example:"1280x720"`
+	// 首帧也可用 image_url 或 reference_image。multipart 支持直接上传图片文件。
+	InputReference *SwaggerVideoMediaInput `json:"input_reference,omitempty"`
 	// Console 1.5 可单独提供尾帧；Adobe 支持尾帧的模型需同时提供 image。
 	LastFrame *SwaggerVideoMediaInput `json:"last_frame,omitempty"`
 	// 仅 Console 1.5 生成视频：最多 4 个，时间严格在 (0, 实际 duration) 内，且不能落在同一 1/3 秒槽。
@@ -124,7 +139,7 @@ type SwaggerVideoKeyframe struct {
 // SwaggerVideoMediaInput 表示视频相关的图片/视频输入。
 type SwaggerVideoMediaInput struct {
 	URL    string `json:"url,omitempty" example:"https://example.com/input.png"`
-	FileID string `json:"file_id,omitempty" example:"file_123"`
+	FileID string `json:"file_id,omitempty" example:"input_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"`
 }
 
 // SwaggerVideoAudioInput 表示参考音频（内置 voice_id）。
@@ -318,7 +333,7 @@ func swaggerMessages() {}
 
 // swaggerGenerateImage godoc
 // @Summary 生成图片
-// @Description ChatGPT 图片模型：gpt-image-2、gpt-image-2.5、gpt-image-2.5-flare、gpt-image-2.5-sunburst。
+// @Description 仅接受 JSON 文本生成。带参考图或蒙版请用 /v1/images/edits。response_format 可选 url 或 b64_json。
 // @Tags Images
 // @Security BearerAuth
 // @Accept json
@@ -331,7 +346,7 @@ func swaggerGenerateImage() {}
 
 // swaggerEditImage godoc
 // @Summary 编辑图片
-// @Description ChatGPT 图片模型：gpt-image-2、gpt-image-2.5、gpt-image-2.5-flare、gpt-image-2.5-sunburst。
+// @Description 至少提供一张图片。JSON 支持 image、images、image_url；multipart 支持同名字段和 [] 后缀，文件和 URL 按提交顺序编号。mask 仅使用第一张，支持情况取决于模型。
 // @Tags Images
 // @Security BearerAuth
 // @Accept json,mpfd
@@ -352,15 +367,35 @@ func swaggerEditImage() {}
 // @Router /v1/media/images/{asset_id} [get]
 func swaggerGetImage() {}
 
+// swaggerCompatibleVideo godoc
+// @Summary 创建兼容视频任务（返回 id、task_id、request_id）
+// @Tags Videos
+// @Security BearerAuth
+// @Accept json,mpfd
+// @Produce json
+// @Param Idempotency-Key header string false "同一客户端密钥下，用相同参数重试时复用，最长 160 字节"
+// @Param protocol query string false "响应格式，默认 openai" Enums(xai,openai,muse)
+// @Param request body SwaggerVideoGenerationRequest true "JSON 或同名 multipart 字段，图片和视频可上传文件"
+// @Success 200 {object} map[string]any
+// @Failure 400 {object} map[string]any
+// @Failure 409 {object} map[string]any
+// @Failure 413 {object} map[string]any
+// @Router /v1/videos [post]
+func swaggerCompatibleVideo() {}
+
 // swaggerGenerateVideo godoc
 // @Summary 创建异步视频任务
 // @Tags Videos
 // @Security BearerAuth
-// @Accept json
+// @Accept json,mpfd
 // @Produce json
-// @Param request body SwaggerVideoGenerationRequest true "请求"
-// @Success 200 {object} map[string]string
+// @Param Idempotency-Key header string false "同一客户端密钥下，用相同参数重试时复用，最长 160 字节"
+// @Param protocol query string false "响应格式，默认 xai" Enums(xai,openai,muse)
+// @Param request body SwaggerVideoGenerationRequest true "JSON 或同名 multipart 字段，图片和视频可上传文件"
+// @Success 200 {object} map[string]any
 // @Failure 400 {object} map[string]any
+// @Failure 409 {object} map[string]any
+// @Failure 413 {object} map[string]any
 // @Router /v1/videos/generations [post]
 func swaggerGenerateVideo() {}
 
@@ -368,11 +403,15 @@ func swaggerGenerateVideo() {}
 // @Summary 创建异步视频编辑任务
 // @Tags Videos
 // @Security BearerAuth
-// @Accept json
+// @Accept json,mpfd
 // @Produce json
-// @Param request body SwaggerVideoGenerationRequest true "请求"
-// @Success 200 {object} map[string]string
+// @Param Idempotency-Key header string false "同一客户端密钥下，用相同参数重试时复用，最长 160 字节"
+// @Param protocol query string false "响应格式，默认 xai" Enums(xai,openai,muse)
+// @Param request body SwaggerVideoGenerationRequest true "JSON 或同名 multipart 字段，图片和视频可上传文件"
+// @Success 200 {object} map[string]any
 // @Failure 400 {object} map[string]any
+// @Failure 409 {object} map[string]any
+// @Failure 413 {object} map[string]any
 // @Router /v1/videos/edits [post]
 func swaggerEditVideo() {}
 
@@ -380,11 +419,15 @@ func swaggerEditVideo() {}
 // @Summary 创建异步视频延长任务
 // @Tags Videos
 // @Security BearerAuth
-// @Accept json
+// @Accept json,mpfd
 // @Produce json
-// @Param request body SwaggerVideoGenerationRequest true "请求"
-// @Success 200 {object} map[string]string
+// @Param Idempotency-Key header string false "同一客户端密钥下，用相同参数重试时复用，最长 160 字节"
+// @Param protocol query string false "响应格式，默认 xai" Enums(xai,openai,muse)
+// @Param request body SwaggerVideoGenerationRequest true "JSON 或同名 multipart 字段，图片和视频可上传文件"
+// @Success 200 {object} map[string]any
 // @Failure 400 {object} map[string]any
+// @Failure 409 {object} map[string]any
+// @Failure 413 {object} map[string]any
 // @Router /v1/videos/extensions [post]
 func swaggerExtendVideo() {}
 
@@ -394,10 +437,23 @@ func swaggerExtendVideo() {}
 // @Security BearerAuth
 // @Produce json
 // @Param request_id path string true "Request ID"
+// @Param protocol query string false "默认使用创建任务时的格式；可显式切换" Enums(xai,openai,muse)
 // @Success 200 {object} map[string]any
 // @Failure 404 {object} map[string]any
 // @Router /v1/videos/{request_id} [get]
 func swaggerGetVideo() {}
+
+// swaggerGetMuseVideo godoc
+// @Summary 查询视频任务（默认 Muse 格式）
+// @Tags Videos
+// @Security BearerAuth
+// @Produce json
+// @Param request_id path string true "Request ID"
+// @Param protocol query string false "默认 muse；可显式切换" Enums(xai,openai,muse)
+// @Success 200 {object} map[string]any
+// @Failure 404 {object} map[string]any
+// @Router /v1/videos/generations/{request_id} [get]
+func swaggerGetMuseVideo() {}
 
 // swaggerVideoContent godoc
 // @Summary 下载已完成的视频
@@ -409,6 +465,8 @@ func swaggerGetVideo() {}
 // @Success 200 {file} binary
 // @Failure 401 {object} map[string]any
 // @Failure 404 {object} map[string]any
+// @Failure 409 "视频生成中"
+// @Failure 410 "视频文件不可用"
 // @Router /v1/videos/{request_id}/content [get]
 func swaggerVideoContent() {}
 
@@ -423,6 +481,8 @@ func swaggerVideoContent() {}
 // @Header 200 {integer} Content-Length "视频字节数（已知时）"
 // @Failure 401 "Unauthorized"
 // @Failure 404 "Not Found"
+// @Failure 409 "视频生成中"
+// @Failure 410 "视频文件不可用"
 // @Router /v1/videos/{request_id}/content [head]
 func swaggerHeadVideoContent() {}
 

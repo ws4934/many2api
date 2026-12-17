@@ -155,6 +155,13 @@ func (s *Service) ListGroups(ctx context.Context, page, pageSize int, search str
 	return groups, total, nil
 }
 
+// SupportsImageJobs uses the upstream identity, not the editable public name.
+// A provider can serve both synchronous-only and resumable image models.
+func (s *Service) SupportsImageJobs(route modeldomain.Route) bool {
+	return (route.Capability == modeldomain.CapabilityImage || route.Capability == modeldomain.CapabilityImageEdit) &&
+		s.providers.AsyncImageModel(route.Provider, route.UpstreamModel)
+}
+
 func (s *Service) endpointCapabilities(routes []modeldomain.Route) []string {
 	if len(routes) == 0 || s.providers == nil {
 		return nil

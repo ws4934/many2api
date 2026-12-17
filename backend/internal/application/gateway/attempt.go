@@ -405,17 +405,6 @@ func redactSensitiveDiagnosticValue(value any) bool {
 	return changed
 }
 
-func isSensitiveDiagnosticField(value string) bool {
-	value = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(value)), "-", "_")
-	value = strings.ReplaceAll(value, "_", "")
-	switch value {
-	case "encryptedcontent", "compactionblob", "compactionstate", "opaquestate", "opaquedata":
-		return true
-	default:
-		return false
-	}
-}
-
 func (r *failureAttemptRecorder) snapshot() []audit.Attempt {
 	return append([]audit.Attempt(nil), r.attempts...)
 }

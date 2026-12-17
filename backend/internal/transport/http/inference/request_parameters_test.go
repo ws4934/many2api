@@ -31,7 +31,7 @@ func TestImageEditParametersCaptureJSONAndMultipartWithoutMedia(t *testing.T) {
 		c, _ := gin.CreateTestContext(recorder)
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", strings.NewReader(tc.body))
 		c.Request.Header.Set("Content-Type", tc.contentType)
-		_, _, _, ok := readImageEditRequest(c)
+		_, ok := readImageRequest(c, true)
 		if !ok {
 			t.Fatalf("edit failed: %s", recorder.Body.String())
 		}

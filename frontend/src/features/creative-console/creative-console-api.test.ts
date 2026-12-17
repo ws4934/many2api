@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { apiErrorFromResponse, createChatResponse, createVideo, describeError, editVideo, extendVideo, generateImage, getImageJob, imageGenerationBody, imageJobState, imageJobsRefetchInterval, listVoices, refreshImageJobs, submitImageJob, synthesizeSpeech, transcribeSpeech } from "./creative-console-api.ts";
+import { apiErrorFromResponse, createChatResponse, createVideo, describeError, editVideo, extendVideo, generateImage, getImageJob, getVideo, imageGenerationBody, imageJobState, imageJobsRefetchInterval, listVoices, refreshImageJobs, submitImageJob, synthesizeSpeech, transcribeSpeech } from "./creative-console-api.ts";
 import { setAccessToken } from "../../shared/api/client.ts";
 
 describe("administrator pinned-account requests", () => {
@@ -142,10 +142,11 @@ describe("image generation body", () => {
   it("retains reference images in durable ChatGPT image submissions", async (t) => {
     t.mock.method(globalThis, "fetch", async (_url: string | URL | Request, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body));
+      assert.equal(new Headers(init?.headers).get("Idempotency-Key"), "image:job-1");
       assert.deepEqual(body.input, [{ role: "user", content: [{ type: "input_text", text: "edit" }, { type: "input_image", image_url: "https://example.com/source.png" }] }]);
       return Response.json({ id: "resp_img_edit" });
     });
-    assert.equal(await submitImageJob({ apiKey: "qa", model: "gpt-image-2.5", prompt: "edit", params: { count: 1 }, imageURLs: ["https://example.com/source.png"] }), "resp_img_edit");
+    assert.equal(await submitImageJob({ apiKey: "qa", requestId: "job-1", model: "gpt-image-2.5", prompt: "edit", params: { count: 1 }, imageURLs: ["https://example.com/source.png"] }), "resp_img_edit");
   });
   it("sends size and quality on basic routes, defaulting both to auto", () => {
     assert.deepEqual(
@@ -226,5 +227,47 @@ describe("image job polling", () => {
     assert.equal(imageJobsRefetchInterval({ status: "success", data: [done, done] }), false);
     assert.equal(imageJobsRefetchInterval({ status: "error" }), false);
     assert.equal(imageJobsRefetchInterval({ status: "error", data: [running] }), false);
+  });
+});
+
+describe("video protocol compatibility", () => {
+  it("passes one stable key through each create operation and accepts task ID aliases", async (t) => {
+    const input = { apiKey: "test", idempotencyKey: "video:record-1", model: "example", prompt: "test", videoURL: "https://example.test/source.mp4" };
+    t.mock.method(globalThis, "fetch", async (_url: string | URL | Request, init?: RequestInit) => {
+      assert.equal(new Headers(init?.headers).get("Idempotency-Key"), input.idempotencyKey);
+      return Response.json({ task_id: "task" });
+    });
+    assert.equal(await createVideo({ ...input, duration: 6, aspectRatio: "16:9", resolution: "720p" }), "task");
+    assert.equal(await editVideo(input), "task");
+    assert.equal(await extendVideo(input), "task");
+  });
+
+  it("keeps polling non-terminal statuses and reads completion and failure details", async (t) => {
+    const input = { apiKey: "test", requestId: "task" };
+    const results = [
+      { status: "queued" }, { status: "processing" }, { status: "in_progress" },
+      { status: "completed", seconds: "15", url: "https://example.test/result.mp4" },
+      { status: "failed", error: { code: "internal_error", reason: "submission_uncertain", message: "check original" } },
+    ];
+    t.mock.method(globalThis, "fetch", async () => Response.json(results.shift()));
+    for (let i = 0; i < 3; i++) assert.equal((await getVideo(input)).status, "pending");
+    const done = await getVideo(input);
+    assert.equal(done.status, "done");
+    assert.equal(done.video?.duration, 15);
+    assert.equal(done.video?.url, "https://example.test/result.mp4");
+    assert.equal((await getVideo(input)).error?.code, "submission_uncertain");
+  });
+});
+
+describe("image output compatibility", () => {
+  it("reports a failed call even inside a completed response", () => {
+    const result = imageJobState({ status: "completed", output: [{ type: "image_generation_call", status: "failed", error: { code: "result_unavailable", message: "已移除" } }] }, "job");
+    assert.deepEqual(result, { done: true, succeeded: false, error: { code: "result_unavailable", message: "已移除", requestId: "job" } });
+  });
+
+  it("respects image MIME and output format for base64 results", async (t) => {
+    t.mock.method(globalThis, "fetch", async () => Response.json({ output_format: "webp", data: [{ b64_json: "AAAA" }, { b64_json: "BBBB", mime_type: "image/gif" }] }));
+    const results = await generateImage({ apiKey: "qa", model: "m", basicProtocol: true, prompt: "test", params: { count: 2 } });
+    assert.deepEqual(results.map((item) => item.url), ["data:image/webp;base64,AAAA", "data:image/gif;base64,BBBB"]);
   });
 });

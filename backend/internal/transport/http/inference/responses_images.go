@@ -2,7 +2,6 @@ package inference
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,8 +26,6 @@ import (
 // imageKeepAlive spaces the SSE comments sent while an image is drawn.
 var imageKeepAlive = 15 * time.Second
 
-const maxIdempotencyKeyLength = 160
-
 type imageGenerationTool struct {
 	Complexity        string `json:"complexity,omitempty"`
 	FrameCount        *int   `json:"frame_count,omitempty"`
@@ -45,7 +42,8 @@ type imageGenerationTool struct {
 	Moderation    string `json:"moderation"`
 	Action        string `json:"action"`
 	Mask          *struct {
-		ImageURL string `json:"image_url"`
+		ImageURL imageURLValue `json:"image_url"`
+		FileID   string        `json:"file_id"`
 	} `json:"input_image_mask"`
 }
 
@@ -86,8 +84,8 @@ func decodeImageResponse(data []byte, strict bool) (imageResponseRequest, imageR
 		return r, out, errors.New("exactly one image_generation tool with supported options is required")
 	}
 	t := out.Tool
-	if normalizeImageOption(t.OutputFormat) == "gif" && (r.Stream || t.PartialImages != nil && *t.PartialImages != 0 || t.Mask != nil || t.OutputCompression != nil) {
-		return r, out, errors.New("GIF output does not support streaming, partial_images, masks, or output_compression")
+	if invalidGIFOptions(t.OutputFormat, r.Stream, t.PartialImages, t.Mask != nil, t.OutputCompression) {
+		return r, out, errGIFOptions
 	}
 	if strict && t.OutputCompression != nil {
 		return r, out, errors.New("output_compression is not supported for image jobs")
@@ -104,7 +102,7 @@ func decodeImageResponse(data []byte, strict bool) (imageResponseRequest, imageR
 			Type string `json:"type"`
 		}
 		if json.Unmarshal(r.ToolChoice, &choice) == nil {
-			if choice != "auto" && choice != "required" {
+			if choice != "auto" && choice != "required" && choice != "image_generation" {
 				return r, out, errors.New("tool_choice must be auto, required or image_generation")
 			}
 		} else if strictJSON(r.ToolChoice, &forced) != nil || forced.Type != "image_generation" {
@@ -133,15 +131,19 @@ func decodeImageResponse(data []byte, strict bool) (imageResponseRequest, imageR
 		if item.Role != "user" && item.Role != "system" && item.Role != "developer" {
 			return r, out, errors.New("only user, system and developer messages are supported")
 		}
+		if bytes.Equal(item.Content, []byte("null")) {
+			return r, out, errors.New("invalid message content")
+		}
 		if json.Unmarshal(item.Content, &text) == nil {
 			texts = append(texts, text)
 			continue
 		}
 		var parts []struct {
-			Type     string `json:"type"`
-			Text     string `json:"text"`
-			ImageURL string `json:"image_url"`
-			Detail   string `json:"detail"`
+			Type     string        `json:"type"`
+			Text     string        `json:"text"`
+			ImageURL imageURLValue `json:"image_url"`
+			FileID   string        `json:"file_id"`
+			Detail   string        `json:"detail"`
 		}
 		if strictJSON(item.Content, &parts) != nil {
 			return r, out, errors.New("invalid message content")
@@ -150,8 +152,14 @@ func decodeImageResponse(data []byte, strict bool) (imageResponseRequest, imageR
 			switch {
 			case p.Type == "input_text":
 				texts = append(texts, p.Text)
+			case p.Type == "input_image" && p.FileID != "":
+				return r, out, errImageFileID
 			case p.Type == "input_image" && p.ImageURL != "" && (!strict || p.Detail == "" || p.Detail == "auto"):
-				out.Images = append(out.Images, p.ImageURL)
+				ref, err := imageInputURL(string(p.ImageURL))
+				if err != nil {
+					return r, out, err
+				}
+				out.Images = append(out.Images, ref)
 			default:
 				return r, out, errors.New("unsupported content part; use input_text or input_image with image_url")
 			}
@@ -165,8 +173,16 @@ func decodeImageResponse(data []byte, strict bool) (imageResponseRequest, imageR
 		return r, out, errors.New("action=edit requires an input image")
 	case t.Action != "" && t.Action != "auto" && t.Action != "generate" && t.Action != "edit":
 		return r, out, errors.New("action must be auto, generate or edit")
-	case t.Mask != nil && strings.TrimSpace(t.Mask.ImageURL) == "":
+	case t.Mask != nil && t.Mask.FileID != "":
+		return r, out, errImageFileID
+	case t.Mask != nil && strings.TrimSpace(string(t.Mask.ImageURL)) == "":
 		return r, out, errors.New("input_image_mask requires image_url")
+	case t.Mask != nil:
+		ref, err := imageInputURL(string(t.Mask.ImageURL))
+		if err != nil {
+			return r, out, err
+		}
+		t.Mask.ImageURL = imageURLValue(ref)
 	}
 	return r, out, nil
 }
@@ -218,15 +234,14 @@ func (h *Handler) handleImageResponse(c *gin.Context, body []byte, key clientkey
 		writeOpenAIError(c, http.StatusBadRequest, "unsupported_parameter", err.Error())
 		return true
 	}
-	idempotencyKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
-	if len(idempotencyKey) > maxIdempotencyKeyLength {
-		writeOpenAIError(c, http.StatusBadRequest, "invalid_request", "Idempotency-Key 不能超过 160 个字符")
+	idempotencyKey, validKey := readIdempotencyKey(c)
+	if !validKey {
 		return true
 	}
 	tool := in.Tool
 	mask := ""
 	if tool.Mask != nil {
-		mask = strings.TrimSpace(tool.Mask.ImageURL)
+		mask = string(tool.Mask.ImageURL)
 	}
 	job, err := h.gateway.CreateImageJob(ctx, gateway.ImageJobInput{
 		RequestID: requestID, ClientKey: key, PublicModel: model, Prompt: in.Prompt, ImageURLs: in.Images, MaskURL: mask,
@@ -262,7 +277,7 @@ func (h *Handler) handleImageResponse(c *gin.Context, body []byte, key clientkey
 func forcesImageTool(choice json.RawMessage, tools int) bool {
 	var name string
 	if json.Unmarshal(choice, &name) == nil {
-		return name == "required" && tools == 1
+		return name == "image_generation" || name == "required" && tools == 1
 	}
 	var forced struct {
 		Type string `json:"type"`
@@ -357,11 +372,16 @@ func imageResponseObject(job mediadomain.Job, result *gateway.ImageJobImage, usa
 	case result != nil && result.Missing:
 		call["error"] = gin.H{"code": "result_unavailable", "type": "server_error", "param": nil, "message": "生成的图片已从存储中移除，无法返回。"}
 	case result != nil:
+		// The provider may deliver a different format from the requested one.
+		switch result.MIMEType {
+		case "image/jpeg", "image/png", "image/webp", "image/gif":
+			format = strings.TrimPrefix(result.MIMEType, "image/")
+		}
 		size := job.Size
 		if result.Width > 0 && result.Height > 0 {
 			size = fmt.Sprintf("%dx%d", result.Width, result.Height)
 		}
-		call["status"], call["result"] = "completed", base64.StdEncoding.EncodeToString(result.Data)
+		call["status"], call["result"] = "completed", result.Data
 		call["output_format"], call["background"], call["quality"], call["size"] = format, background, quality, size
 	case job.Status == mediadomain.StatusInProgress:
 		call["status"] = "in_progress"
@@ -427,8 +447,9 @@ func (h *Handler) streamImageResponse(c *gin.Context, key clientkeydomain.Key, j
 	send := func(name string, body gin.H) {
 		body["type"], body["sequence_number"] = name, sequence
 		sequence++
-		data, _ := json.Marshal(body)
-		_, _ = fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", name, data)
+		_, _ = c.Writer.WriteString("event: " + name + "\ndata: ")
+		_ = json.NewEncoder(c.Writer).Encode(body)
+		_, _ = c.Writer.WriteString("\n")
 		c.Writer.Flush()
 		lastWrite = time.Now()
 	}

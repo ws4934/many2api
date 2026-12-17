@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { imageGenerationParams, imageGenerationPolicy, imageReferencePolicy, parseImageReferenceURLs } from "./creative-console-image.ts";
+import { imageGenerationParams, imageGenerationPolicy, imageReferencePolicy, parseImageReferenceURLs, usesImageJobs } from "./creative-console-image.ts";
 
 describe("creative image controls and effective request parameters", () => {
   const web20 = { provider: "grok_web", upstreamModel: "grok-imagine-image-2.0" };
@@ -84,5 +84,23 @@ describe("unified image references", () => {
       assert.equal(parseImageReferenceURLs(url).invalid, true);
     }
     assert.deepEqual(parseImageReferenceURLs(""), { urls: [], invalid: false });
+  });
+});
+
+describe("image route protocol", () => {
+  it("chooses jobs only for uniformly resumable targets", () => {
+    assert.equal(usesImageJobs([{ asyncImages: true }]), true);
+    assert.equal(usesImageJobs([{ asyncImages: true }, {}]), false);
+    assert.equal(usesImageJobs([{ asyncImages: false }]), false);
+    assert.equal(usesImageJobs([]), false);
+  });
+
+  it("uses namespaced upstream IDs for limits and controls", () => {
+    const web = { provider: "grok_web", upstreamModel: "Web/grok-imagine-image-2.0" };
+    assert.equal(imageReferencePolicy([web]).limit, 5);
+    assert.ok(imageGenerationPolicy([web]).aspectRatios.includes("21:9"));
+    assert.deepEqual(imageGenerationPolicy([{ provider: "grok_console", upstreamModel: "Console/grok-imagine-image-2.0" }]).qualities, ["auto", "low", "medium"]);
+    assert.equal(imageReferencePolicy([{ provider: "adobe", upstreamModel: "adobe/gpt-image/2" }]).limit, 16);
+    assert.equal(imageReferencePolicy([{ provider: "adobe", upstreamModel: "adobe/gemini-flash/3" }]).limit, 14);
   });
 });

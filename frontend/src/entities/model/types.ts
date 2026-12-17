@@ -5,6 +5,7 @@ export type ModelRouteDTO = {
   publicId: string;
   provider: string;
   upstreamModel: string;
+  asyncImages?: boolean;
   capability: "responses" | "chat" | "image" | "image_edit" | "video" | "tts" | "stt" | "realtime";
   origin: "catalog" | "discovered" | "manual";
   enabled: boolean;

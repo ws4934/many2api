@@ -412,17 +412,45 @@ Authorization: Bearer g2a_xxx_xxx
 | `POST`          | `/v1/chat/completions`                                       | Chat Completions JSON/SSE            |
 | `POST`          | `/v1/messages`                                               | Anthropic Messages JSON/SSE          |
 | `POST`          | `/v1/images/generations`, `/v1/images/edits`                 | Generate or edit images              |
-| `POST`, `GET`   | `/v1/videos/*`                                               | Create and inspect video jobs        |
+| `POST`, `GET`, `HEAD` | `/v1/videos`, `/v1/videos/*` | Create, inspect and download video jobs |
 | `POST`          | `/v1/tts`, `/v1/audio/speech`, `/v1/audio/tasks`             | Synthesize speech                    |
 | `POST`          | `/v1/stt`, `/v1/audio/transcriptions`                        | Transcribe audio                     |
 | `GET`           | `/v1/stt`, `/v1/realtime`                                    | Proxy voice WebSocket sessions       |
 | `GET`           | `/v1/media/images/{asset_id}`, `/v1/media/videos/{asset_id}` | Read archived media                  |
 
+### Image requests
+
+- **Text to image:** Send JSON to `POST /v1/images/generations`. Reference images and masks return 400 rather than being silently ignored.
+- **Edits:** `POST /v1/images/edits` accepts JSON or multipart. Use an `images` array for ordered JSON references. Multipart files and HTTPS URLs keep their submission order. Only the first `mask` is used. See [model capabilities](./MODEL_CAPABILITIES.md) for input limits and mask support.
+- **Background jobs:** Resumable ChatGPT and Adobe models support one image per `POST /v1/responses` with the `image_generation` tool and `background: true`. Use the synchronous Images endpoints for Codex image models.
+
+### Video task formats
+
+| Create | Task ID | Polling states |
+|---|---|---|
+| `POST /v1/videos/generations` (xAI) | `request_id` | `pending` → `done` or `failed` |
+| `POST /v1/videos` (OpenAI-compatible) | `id`, `request_id`, `task_id` | `queued` → `in_progress` → `completed` or `failed` |
+| `POST /v1/videos?protocol=muse` | `task_id`, `id`, `request_id` | `queued` → `processing` → `completed` or `failed` |
+
+Poll `GET /v1/videos/{id}` with the creating client key to keep the original format. `GET /v1/videos/generations/{id}` defaults to the Muse format. Override either request with `?protocol=xai|openai|muse` without changing the provider. Read `video.url` or `video_url`, or download via authenticated `GET /v1/videos/{id}/content` (409 while pending, 410 when unavailable).
+
+Generation, edit and extension accept JSON and multipart. The first frame accepts `image`, `input_reference`, `image_url` or `reference_image`. Supply images and clips as HTTPS URLs, Base64, staged `file_id` objects or uploaded files. Audio references in `audios` require HTTPS URLs.
+
+```bash
+curl http://127.0.0.1:8000/v1/videos \
+  -H "Authorization: Bearer $API_KEY" \
+  -H "Idempotency-Key: scene-42-take-1" \
+  -F model=muse-video-2.0 -F seconds=10 -F size=1280x720 \
+  -F 'prompt=Slowly pull back' -F input_reference=@frame.png
+```
+
+On network retries reuse the same client key, parameters, protocol and `Idempotency-Key` (up to 160 bytes). While the job is retained, identical submissions return its ID; changed inputs or protocol return 409. Check the original job before resubmitting an uncertain request. Look for `submission_uncertain` in xAI's `error.reason` or the compatibility response's `error.code`.
+
 Video polling returns a backend-smoothed `progress` that clients can display directly. Each generation advances with elapsed time, at most 15 percentage points ahead of the upstream percentage or provider milestone and never above 99% before completion. A new generation resets the estimate, whether on the same or a different account; resuming an accepted upstream task preserves it. Queued and terminal jobs do not advance their estimates.
 
 Stored responses and compact depend on the selected Provider. The signed-in admin console provides live examples at `/docs`; Swagger is available only when `server.swaggerEnabled: true`.
 
-`/v1/audio/transcriptions` supports `json` (default), `verbose_json`, and `text`. Video edits must resolve to Console `grok-imagine-video` or Adobe `seedance-2.5` / `kling-3.0-omni`, and extensions to Console `grok-imagine-video` or Adobe `seedance-2.5`; custom public model names remain supported. Monetary billing is applied only when the gateway can reliably measure the official pricing unit: TTS is reserved and settled from its input character count, while REST and streaming STT are settled from the actual audio duration returned by a successful response. Because STT duration is known only after completion, concurrent requests may briefly take a billing-limited key beyond its spend limit. Realtime, video edits/extensions, and custom routes without a recognized official price are currently audited as unpriced; they remain callable and do not consume the spend limit.
+`/v1/audio/transcriptions` supports `json` (default), `verbose_json`, and `text`. Video edits must resolve to Muse, Console `grok-imagine-video` or Adobe `seedance-2.5` / `kling-3.0-omni`, and extensions to Muse, Console `grok-imagine-video` or Adobe `seedance-2.5`; custom public model names remain supported. Monetary billing is applied only when the gateway can reliably measure the official pricing unit: TTS is reserved and settled from its input character count, while REST and streaming STT are settled from the actual audio duration returned by a successful response. Because STT duration is known only after completion, concurrent requests may briefly take a billing-limited key beyond its spend limit. Realtime, video edits/extensions, and custom routes without a recognized official price are currently audited as unpriced; they remain callable and do not consume the spend limit.
 
 Client keys support model allowlists and optional RPM, concurrency, spend, and expiry limits.
 

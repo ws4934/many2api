@@ -84,6 +84,7 @@ type batchDeleteRequest struct {
 }
 
 type modelResponse struct {
+	AsyncImages       bool       `json:"asyncImages,omitempty"`
 	ID                uint64     `json:"id,string"`
 	PublicID          string     `json:"publicId"`
 	Provider          string     `json:"provider"`
@@ -132,9 +133,7 @@ func (h *Handler) list(c *gin.Context) {
 	}
 	items := make([]modelResponse, 0, len(values))
 	for _, value := range values {
-		item := newModelResponse(value)
-		item.Price = h.routePrice(value)
-		items = append(items, item)
+		items = append(items, h.newModelResponse(value))
 	}
 	response.Success(c, http.StatusOK, gin.H{"items": items, "page": page, "pageSize": pageSize, "total": total})
 }
@@ -155,11 +154,7 @@ func (h *Handler) listGroups(c *gin.Context) {
 	}
 	items := make([]modelGroupResponse, 0, len(values))
 	for _, value := range values {
-		item := newModelGroupResponse(value)
-		for index, route := range value.Routes {
-			item.Routes[index].Price = h.routePrice(route)
-		}
-		items = append(items, item)
+		items = append(items, h.newModelGroupResponse(value))
 	}
 	response.Success(c, http.StatusOK, gin.H{"items": items, "page": page, "pageSize": pageSize, "total": total})
 }
@@ -223,7 +218,7 @@ func (h *Handler) create(c *gin.Context) {
 		h.writeServiceError(c, "modelCreateFailed", err)
 		return
 	}
-	response.Success(c, http.StatusCreated, newModelResponse(value))
+	response.Success(c, http.StatusCreated, h.newModelResponse(value))
 }
 
 func (h *Handler) batchUpdate(c *gin.Context) {
@@ -379,7 +374,7 @@ func (h *Handler) update(c *gin.Context) {
 		h.writeServiceError(c, "modelUpdateFailed", err)
 		return
 	}
-	response.Success(c, http.StatusOK, newModelResponse(value))
+	response.Success(c, http.StatusOK, h.newModelResponse(value))
 }
 
 func (h *Handler) delete(c *gin.Context) {
@@ -408,7 +403,7 @@ func (h *Handler) writeServiceError(c *gin.Context, code string, err error) {
 	}
 }
 
-func newModelResponse(value modeldomain.Route) modelResponse {
+func (h *Handler) newModelResponse(value modeldomain.Route) modelResponse {
 	manualBinding := len(value.BoundAccountIDs) > 0
 	// Console uses a provider-wide static catalog, so catalog support is known
 	// even when an account capability snapshot predates a newly shipped model.
@@ -423,14 +418,15 @@ func newModelResponse(value modeldomain.Route) modelResponse {
 		Enabled: value.Enabled, Origin: string(value.Origin), AccountIDs: accountIDs, BindingMode: manualBinding, SupportedAccounts: value.SupportedAccounts,
 		SyncedAccounts: value.SyncedAccounts, TotalAccounts: value.TotalAccounts, CapabilityKnown: capabilityKnown,
 		Available: available, LastSyncedAt: value.LastSyncedAt,
+		AsyncImages: h.service != nil && h.service.SupportsImageJobs(value), Price: h.routePrice(value),
 	}
 }
 
-func newModelGroupResponse(value modelapp.RouteGroup) modelGroupResponse {
+func (h *Handler) newModelGroupResponse(value modelapp.RouteGroup) modelGroupResponse {
 	routes := make([]modelResponse, 0, len(value.Routes))
 	ids := make([]string, 0, len(value.Routes))
 	for _, route := range value.Routes {
-		routes = append(routes, newModelResponse(route))
+		routes = append(routes, h.newModelResponse(route))
 		ids = append(ids, strconv.FormatUint(route.ID, 10))
 	}
 	return modelGroupResponse{Key: strings.Join(ids, ":"), Routes: routes, EndpointCapabilities: append([]string(nil), value.EndpointCapabilities...)}

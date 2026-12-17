@@ -419,12 +419,14 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 	}
 
 	if result.Seconds > 0 && result.Seconds != job.Seconds {
-		// The provider generated a shorter video (the Web free-tier cap): record
-		// and bill what was delivered.
-		job.Seconds = result.Seconds
-		if pricing, ok := s.resolveVideoPricing(operation, route.Provider, route.UpstreamModel, job.Quality, job.Seconds, job.InputImageCount); ok {
-			job.Price = &pricing
+		// Record actual output. A longer-than-requested clip is not permission
+		// to increase the client's reserved quote.
+		if result.Seconds < job.Seconds {
+			if pricing, ok := s.resolveVideoPricing(operation, route.Provider, route.UpstreamModel, job.Quality, result.Seconds, job.InputImageCount); ok && (job.Price == nil || pricing.CostInUSDTicks <= job.Price.CostInUSDTicks) {
+				job.Price = &pricing
+			}
 		}
+		job.Seconds = result.Seconds
 	}
 	now := time.Now().UTC()
 	job.Status, job.Progress, job.UpstreamURL, job.ContentType = media.StatusCompleted, 100, result.URL, result.ContentType

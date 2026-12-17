@@ -65,13 +65,12 @@ import {
   type VideoHistoryRecord,
 } from "@/features/creative-console/creative-console-history";
 import { resolveVoice } from "@/features/creative-console/creative-console-voice";
-import { imageGenerationParams, imageGenerationPolicy, imageReferencePolicy, parseImageReferenceURLs } from "@/features/creative-console/creative-console-image";
+import { imageGenerationParams, imageGenerationPolicy, imageReferencePolicy, parseImageReferenceURLs, usesImageJobs } from "@/features/creative-console/creative-console-image";
 import { museVideoDurations, museVideoRatios, onlyMuseVideo, parseVideoReferenceURL, snapshotVideoFrame, videoFrameIssue, videoInputPolicy, videoReferenceLabel, type VideoFrameInput, type VideoKeyframeInput, type VideoReferenceImage } from "@/features/creative-console/creative-console-video";
 import { VideoFrameControls } from "@/features/creative-console/creative-console-video-frames";
 import { getClientKeySecret, listClientKeys, type ClientKeyDTO } from "@/features/client-keys/client-keys-api";
 import { importVideoInputFromURL, listMediaAssets, uploadMediaInput } from "@/features/media/media-api";
 import { mediaAssetPath } from "@/features/media/media-model";
-import { useProviders } from "@/entities/provider/provider-api";
 import { listAllPaginatedItems } from "@/shared/api/paginate";
 import { PageHeader } from "@/shared/components/page-header";
 import { cn } from "@/shared/lib/cn";
@@ -953,15 +952,7 @@ function ImagePanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
   const policy = imageGenerationPolicy(editing ? editRoutes : generationRoutes);
   const { basicProtocol } = policy;
   const effectiveParams = imageGenerationParams(policy, { count: Number(count), aspectRatio, resolution, quality: basicProtocol ? basicQuality : quality, size });
-  const providers = useProviders().data;
   const [submittingJobs, setSubmittingJobs] = useState(false);
-
-  // Providers with durable image jobs (ChatGPT) generate in the background, so
-  // leaving or reloading the page does not cancel them.
-  function usesImageJobs(modelId: string): boolean {
-    const route = modelOptions.find((option) => option.publicId === modelId);
-    return Boolean(route && providers?.find((item) => item.id === route.provider)?.media.asyncImages);
-  }
 
   const mutation = useMutation({
     mutationFn: ({ record, key }: { record: ImageHistoryRecord; key: string }) => generateImage({ apiKey: key, accountId, basicProtocol: record.basicProtocol, model: record.model, prompt: record.prompt, params: record.params, requestId: record.id, imageURLs: record.imageURLs }),
@@ -1023,7 +1014,7 @@ function ImagePanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
       return;
     }
     updateRecords((current) => [record, ...current]);
-    if (usesImageJobs(request.model)) {
+    if (usesImageJobs(routes)) {
       void startImageJobs(record, apiKey);
       return;
     }
@@ -1286,7 +1277,8 @@ function VideoPanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
 
   // Variables are the history record ID; the request itself reads the composer state captured at submit.
   const createMutation = useMutation<string, Error, string>({
-    mutationFn: async () => {
+    mutationFn: async (recordId) => {
+      const idempotencyKey = `video:${recordId}`;
       if (!apiKey || !activeModel) throw new Error(t("creativeConsole.errors.noModels"));
       if (action === "generate") {
         if (unsupportedVoice) throw new Error(t("creativeConsole.videoVoiceUnsupported"));
@@ -1317,6 +1309,7 @@ function VideoPanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
           }
         }
         return createVideo({
+          idempotencyKey,
           apiKey,
           accountId,
           model: activeModel,
@@ -1339,9 +1332,10 @@ function VideoPanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
       const videoFileID = sourceVideoFileID || undefined;
       if (!videoURL && !videoFileID) throw new Error(t("creativeConsole.errors.noSourceVideo"));
       if (action === "edit") {
-        return editVideo({ apiKey, accountId, model: activeModel, prompt: prompt.trim(), videoURL, videoFileID, ...operationParams });
+        return editVideo({ idempotencyKey, apiKey, accountId, model: activeModel, prompt: prompt.trim(), videoURL, videoFileID, ...operationParams });
       }
       return extendVideo({
+        idempotencyKey,
         apiKey,
         accountId,
         model: activeModel,

@@ -373,17 +373,45 @@ Authorization: Bearer g2a_xxx_xxx
 | `POST` | `/v1/chat/completions` | Chat Completions JSON/SSE |
 | `POST` | `/v1/messages` | Anthropic Messages JSON/SSE |
 | `POST` | `/v1/images/generations`、`/v1/images/edits` | 生成或编辑图片 |
-| `POST`、`GET` | `/v1/videos/*` | 创建和查询视频任务 |
+| `POST`、`GET`、`HEAD` | `/v1/videos`、`/v1/videos/*` | 创建、查询视频任务和下载成片 |
 | `POST` | `/v1/tts`、`/v1/audio/speech`、`/v1/audio/tasks` | 语音合成 |
 | `POST` | `/v1/stt`、`/v1/audio/transcriptions` | 音频转录 |
 | `GET` | `/v1/stt`、`/v1/realtime` | 代理语音 WebSocket 会话 |
 | `GET` | `/v1/media/images/{asset_id}`、`/v1/media/videos/{asset_id}` | 读取归档媒体 |
 
+### 图片：按输入选择接口
+
+- **纯文本生成**：用 JSON 请求 `POST /v1/images/generations`。带参考图或蒙版会返回 400，不会忽略输入继续出图。
+- **图片编辑**：`POST /v1/images/edits` 接受 JSON 或 multipart。JSON 多图推荐用 `images` 数组；multipart 可混传文件和 HTTPS URL，按提交顺序编号。仅使用第一张 `mask`，支持情况和图片数上限见[模型能力表](./MODEL_CAPABILITIES.md#3-图片模型参考图数与出图数分开看)。
+- **异步任务**：支持恢复的 ChatGPT 和 Adobe 模型可通过 `POST /v1/responses` 使用 `image_generation` 工具和 `background: true`。每个任务一张图片；Codex 图片模型请使用上述同步接口。
+
+### 视频任务：选择响应格式
+
+| 创建入口 | 任务 ID | 轮询状态 |
+|---|---|---|
+| `POST /v1/videos/generations`（原有 xAI 格式） | `request_id` | `pending` → `done` 或 `failed` |
+| `POST /v1/videos`（OpenAI 兼容格式） | `id`，另含 `request_id`、`task_id` | `queued` → `in_progress` → `completed` 或 `failed` |
+| `POST /v1/videos?protocol=muse` | `task_id`，另含 `id`、`request_id` | `queued` → `processing` → `completed` 或 `failed` |
+
+用同一客户端密钥请求 `GET /v1/videos/{id}`，默认沿用创建时的格式。也可用 `GET /v1/videos/generations/{id}` 读取 Muse 格式。创建和查询都可用 `?protocol=xai|openai|muse` 指定格式，不改变模型路由。成片地址见 `video.url` 或 `video_url`；兼容格式还提供 `url`。通过 `GET /v1/videos/{id}/content` 下载时需携带密钥，生成中返回 409，文件不可用返回 410。
+
+创建、编辑和延长接口支持 JSON 与 multipart。首帧可用 `image`、`input_reference`、`image_url` 或 `reference_image`，图片和视频可传 HTTPS 地址、Base64、含 `file_id` 的对象或直接上传文件。音频文件参考仍用 `audios` 传 HTTPS 地址。例：
+
+```bash
+curl http://127.0.0.1:8000/v1/videos \
+  -H "Authorization: Bearer $API_KEY" \
+  -H "Idempotency-Key: scene-42-take-1" \
+  -F model=muse-video-2.0 -F seconds=10 -F size=1280x720 \
+  -F 'prompt=镜头缓慢拉远' -F input_reference=@frame.png
+```
+
+网络超时后，用同一密钥、相同参数和相同的 `Idempotency-Key`（最多 160 字节）重试。任务记录保留期间会返回同一任务，改参数或响应协议后复用该键返回 409。看到 `submission_uncertain` 时先核实原任务，勿换键重发。xAI 响应在 `error.reason` 提供具体原因，兼容格式使用 `error.code`。
+
 视频查询返回的 `progress` 由后端平滑估算，客户端直接展示即可：每轮生成按时间推进，最多领先上游进度或渠道阶段值 15 个百分点，任务完成前不超过 99%。切换账户或同账户重新生成时从低进度重新开始；恢复已提交的上游任务时保留本轮进度。排队和终止状态不继续估算。
 
 stored response 和 compact 取决于最终 Provider。登录管理端后可在 `/docs` 查看当前模型与调用示例；仅在 `server.swaggerEnabled: true` 时提供 Swagger。
 
-`/v1/audio/transcriptions` 支持 `json`（默认）、`verbose_json` 和 `text`。视频编辑须路由到 Console `grok-imagine-video` 或 Adobe 的 `seedance-2.5`、`kling-3.0-omni`，视频延长须路由到 Console `grok-imagine-video` 或 Adobe 的 `seedance-2.5`，对外模型名仍可自定义。金额计费以网关能够可靠测量的官方计价单位为准：TTS 按输入字符数预留并结算，REST 与流式 STT 按成功响应返回的实际音频时长结算。STT 时长只能在请求完成后获得，因此并发中的请求可能使有限额 Key 短暂超过金额上限。Realtime、视频编辑与延长，以及未收录官方定价的自定义路由当前记录为“未计费”，保持可调用且不消耗金额额度。
+`/v1/audio/transcriptions` 支持 `json`（默认）、`verbose_json` 和 `text`。视频编辑须路由到 Muse、Console `grok-imagine-video` 或 Adobe 的 `seedance-2.5`、`kling-3.0-omni`，视频延长须路由到 Muse、Console `grok-imagine-video` 或 Adobe 的 `seedance-2.5`，对外模型名仍可自定义。金额计费以网关能够可靠测量的官方计价单位为准：TTS 按输入字符数预留并结算，REST 与流式 STT 按成功响应返回的实际音频时长结算。STT 时长只能在请求完成后获得，因此并发中的请求可能使有限额 Key 短暂超过金额上限。Realtime、视频编辑与延长，以及未收录官方定价的自定义路由当前记录为“未计费”，保持可调用且不消耗金额额度。
 
 客户端密钥支持模型白名单，以及可选的 RPM、并发、用量和截止日期限制。
 

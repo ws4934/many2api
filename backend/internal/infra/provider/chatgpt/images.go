@@ -3,7 +3,6 @@ package chatgpt
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -640,7 +639,7 @@ func (a *Adapter) imageItem(job imageJob, output imageOutput) map[string]any {
 	if job.responseFormat == "url" {
 		return map[string]any{"url": a.assets.PublicImageURL(output.asset.ID)}
 	}
-	return map[string]any{"b64_json": base64.StdEncoding.EncodeToString(output.data)}
+	return map[string]any{"b64_json": output.data}
 }
 
 // imageBody renders the OpenAI Images response.
@@ -738,11 +737,18 @@ func (s *sseWriter) write(frame string) error {
 }
 
 func (s *sseWriter) send(event string, value any) error {
-	data, err := json.Marshal(value)
-	if err != nil {
+	// Keep the frame atomic with respect to keep-alives without copying the
+	// full encoded image into a second string.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := io.WriteString(s.w, "event: "+event+"\ndata: "); err != nil {
 		return err
 	}
-	return s.write("event: " + event + "\ndata: " + string(data) + "\n\n")
+	if err := json.NewEncoder(s.w).Encode(value); err != nil {
+		return err
+	}
+	_, err := io.WriteString(s.w, "\n")
+	return err
 }
 
 // keepAlive writes SSE comments until stopped, so idle proxies keep the stream open.

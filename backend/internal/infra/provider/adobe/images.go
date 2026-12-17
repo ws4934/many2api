@@ -140,7 +140,7 @@ func (a *Adapter) imageResponseBody(ctx context.Context, in genInput, images [][
 			}
 			item["url"] = a.assets.PublicImageURL(asset.ID)
 		} else {
-			item["b64_json"] = base64.StdEncoding.EncodeToString(raw)
+			item["b64_json"] = raw
 		}
 		data = append(data, item)
 	}

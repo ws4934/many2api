@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -868,6 +869,24 @@ func TestImageJobInvalidCheckpointDoesNotResubmit(t *testing.T) {
 		}
 		if billed, reserved := f.billing(t); billed != 0 || reserved != 0 {
 			t.Fatalf("billed=%d reserved=%d", billed, reserved)
+		}
+	}
+}
+
+type inconsistentImageStore struct {
+	mediaAssetStore
+	size int64
+}
+
+func (s inconsistentImageStore) OpenImage(context.Context, string) (media.Asset, io.ReadCloser, error) {
+	return media.Asset{SizeBytes: s.size}, io.NopCloser(strings.NewReader("abc")), nil
+}
+
+func TestImageJobDoesNotReturnTruncatedImages(t *testing.T) {
+	for _, size := range []int64{2, 4, imageResultMaxBytes + 1} {
+		service := Service{mediaAssets: inconsistentImageStore{size: size}}
+		if _, _, err := service.ImageJobOutput(t.Context(), media.Job{ResultAssetID: "result"}); err == nil {
+			t.Errorf("accepted mismatched asset size %d", size)
 		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"image/png"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -273,7 +274,18 @@ func TestLiveLazyVideoViewer(t *testing.T) {
 			var err error
 			if resume {
 				job.Thread = "/thread/00000000-0000-0000-0000-000000000001"
+				store, _ := videoArchive(t)
+				job.storeVideo = streamVideo(store, "", job)
 				file, err = p.generateTurn(ctx, job)
+				if err != nil || file.seconds != 6 || len(file.Data) != 0 {
+					t.Fatalf("streamed viewer: seconds=%d bytes=%d err=%v", file.seconds, len(file.Data), err)
+				}
+				_, body, openErr := store.OpenVideo(ctx, file.assetID)
+				if openErr != nil {
+					t.Fatal(openErr)
+				}
+				defer body.Close()
+				file.Data, err = io.ReadAll(body)
 			} else {
 				file, err = p.waitGeneratedMedia(ctx, job, nil, time.Now())
 			}

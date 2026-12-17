@@ -1013,7 +1013,7 @@ func (s *Service) RetryMediaJob(ctx context.Context, id, idempotencyKey string) 
 	}
 	inputs := decodeVideoInputs(inputJSON)
 	return s.CreateVideo(ctx, VideoInput{
-		RequestID: job.RequestID, ClientKey: key, PublicModel: job.Model, Operation: job.Operation, Prompt: job.Prompt,
+		RequestID: job.RequestID, ClientKey: key, PublicModel: job.Model, Operation: job.Operation, Prompt: job.Prompt, VideoProtocol: job.Params.VideoProtocol, VideoPath: job.Params.VideoPath,
 		Duration: job.Seconds, AspectRatio: job.Size, Resolution: job.Quality, ImageURL: inputs.imageURL, LastFrameURL: inputs.lastFrameURL,
 		ReferenceURLs: inputs.referenceURLs, ReferenceVideoURLs: inputs.referenceVideoURLs, AudioURLs: inputs.audioURLs, ReferenceAudios: inputs.referenceAudios,
 		Keyframes: inputs.keyframes, GenerateAudio: inputs.generateAudio,
@@ -1081,11 +1081,24 @@ func (s *Service) ImageJobOutput(ctx context.Context, job media.Job) (*ImageJobI
 	case err != nil:
 		return nil, nil, err
 	default:
-		data, err := io.ReadAll(io.LimitReader(body, imageResultMaxBytes))
-		_ = body.Close()
+		defer body.Close()
+		if asset.SizeBytes > imageResultMaxBytes {
+			return nil, nil, errors.New("图片结果超过读取限制")
+		}
+		var buf bytes.Buffer
+		limit := int64(imageResultMaxBytes)
+		if asset.SizeBytes > 0 {
+			limit = asset.SizeBytes
+			buf.Grow(int(limit) + bytes.MinRead + 1)
+		}
+		n, err := buf.ReadFrom(io.LimitReader(body, limit+1))
 		if err != nil {
 			return nil, nil, err
 		}
+		if n == 0 || n > imageResultMaxBytes || asset.SizeBytes > 0 && n != asset.SizeBytes {
+			return nil, nil, errors.New("图片结果大小异常")
+		}
+		data := buf.Bytes()
 		result = &ImageJobImage{Data: data, MIMEType: asset.MIMEType}
 		if config, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
 			result.Width, result.Height = config.Width, config.Height

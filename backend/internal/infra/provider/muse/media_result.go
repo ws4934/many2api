@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -58,7 +59,7 @@ func (p *page) waitGeneratedMedia(ctx context.Context, job mediaJob, baseline []
 		if found.downloaded != nil {
 			file = *found.downloaded
 		} else {
-			file, err = p.download(ctx, found.Src)
+			file, err = p.fetchMedia(ctx, found.Src, job.storeVideo)
 			if err != nil {
 				return mediaFile{}, err
 			}
@@ -73,7 +74,7 @@ func (p *page) waitGeneratedMedia(ctx context.Context, job mediaJob, baseline []
 				p.log.Warn("muse_image_preview_fallback", "width", found.W, "height", found.H)
 			}
 		}
-		if len(digests) > 0 && slices.Contains(digests, mediaDigest(file.Data)) {
+		if file.echo || (file.assetID == "" && len(digests) > 0 && slices.Contains(digests, mediaDigest(file.Data))) {
 			baseline = append(baseline, found.Src)
 			job.BeforeRetry = nil // A video turn with an attachment is not confirmed empty.
 			// Keep the original context/deadline and submission. Finding an
@@ -138,7 +139,7 @@ func (p *page) closeViewer(parent context.Context, key string) {
 // The chat attachment may be only a poster. Wait for a stable video source
 // inside its viewer and copy the bytes before Escape can revoke the blob.
 // A missing or unready viewer is not a reason to submit another generation.
-func (p *page) viewerVideo(parent context.Context, poster string, baseline []string) (*mediaFile, error) {
+func (p *page) viewerVideo(parent context.Context, poster string, baseline []string, sink videoSink) (*mediaFile, error) {
 	ctx, cancel := context.WithTimeout(parent, 25*time.Second)
 	defer cancel()
 	key := randomKey()
@@ -155,9 +156,12 @@ func (p *page) viewerVideo(parent context.Context, poster string, baseline []str
 		}
 		if current.Src != "" && current.Src == last && current.Src != rejected {
 			// Bound the wait for the player, not the transfer of a large file.
-			file, err := p.download(parent, current.Src)
-			if err != nil {
+			file, err := p.fetchMedia(parent, current.Src, sink)
+			if err != nil && !errors.Is(err, errVideoPlaceholder) {
 				return nil, err
+			}
+			if file.assetID != "" || file.echo {
+				return &file, nil
 			}
 			if mime := mediafile.VideoType(file.Data); mime != "" {
 				file.MIME, file.Width, file.Height = mime, current.W, current.H

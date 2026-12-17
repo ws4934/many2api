@@ -405,7 +405,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "ChatGPT 图片模型：gpt-image-2、gpt-image-2.5、gpt-image-2.5-flare、gpt-image-2.5-sunburst。",
+                "description": "至少提供一张图片。JSON 支持 image、images、image_url；multipart 支持同名字段和 [] 后缀，文件和 URL 按提交顺序编号。mask 仅使用第一张，支持情况取决于模型。",
                 "consumes": [
                     "application/json",
                     "multipart/form-data"
@@ -453,7 +453,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "ChatGPT 图片模型：gpt-image-2、gpt-image-2.5、gpt-image-2.5-flare、gpt-image-2.5-sunburst。",
+                "description": "仅接受 JSON 文本生成。带参考图或蒙版请用 /v1/images/edits。response_format 可选 url 或 b64_json。",
                 "consumes": [
                     "application/json"
                 ],
@@ -1204,7 +1204,7 @@ const docTemplate = `{
                 }
             }
         },
-        "/v1/videos/edits": {
+        "/v1/videos": {
             "post": {
                 "security": [
                     {
@@ -1212,7 +1212,8 @@ const docTemplate = `{
                     }
                 ],
                 "consumes": [
-                    "application/json"
+                    "application/json",
+                    "multipart/form-data"
                 ],
                 "produces": [
                     "application/json"
@@ -1220,10 +1221,27 @@ const docTemplate = `{
                 "tags": [
                     "Videos"
                 ],
-                "summary": "创建异步视频编辑任务",
+                "summary": "创建兼容视频任务（返回 id、task_id、request_id）",
                 "parameters": [
                     {
-                        "description": "请求",
+                        "type": "string",
+                        "description": "同一客户端密钥下，用相同参数重试时复用，最长 160 字节",
+                        "name": "Idempotency-Key",
+                        "in": "header"
+                    },
+                    {
+                        "enum": [
+                            "xai",
+                            "openai",
+                            "muse"
+                        ],
+                        "type": "string",
+                        "description": "响应格式，默认 openai",
+                        "name": "protocol",
+                        "in": "query"
+                    },
+                    {
+                        "description": "JSON 或同名 multipart 字段，图片和视频可上传文件",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -1237,13 +1255,103 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
+                            "additionalProperties": true
                         }
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/videos/edits": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json",
+                    "multipart/form-data"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Videos"
+                ],
+                "summary": "创建异步视频编辑任务",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "同一客户端密钥下，用相同参数重试时复用，最长 160 字节",
+                        "name": "Idempotency-Key",
+                        "in": "header"
+                    },
+                    {
+                        "enum": [
+                            "xai",
+                            "openai",
+                            "muse"
+                        ],
+                        "type": "string",
+                        "description": "响应格式，默认 xai",
+                        "name": "protocol",
+                        "in": "query"
+                    },
+                    {
+                        "description": "JSON 或同名 multipart 字段，图片和视频可上传文件",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/httpserver.SwaggerVideoGenerationRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
@@ -1260,7 +1368,8 @@ const docTemplate = `{
                     }
                 ],
                 "consumes": [
-                    "application/json"
+                    "application/json",
+                    "multipart/form-data"
                 ],
                 "produces": [
                     "application/json"
@@ -1271,7 +1380,24 @@ const docTemplate = `{
                 "summary": "创建异步视频延长任务",
                 "parameters": [
                     {
-                        "description": "请求",
+                        "type": "string",
+                        "description": "同一客户端密钥下，用相同参数重试时复用，最长 160 字节",
+                        "name": "Idempotency-Key",
+                        "in": "header"
+                    },
+                    {
+                        "enum": [
+                            "xai",
+                            "openai",
+                            "muse"
+                        ],
+                        "type": "string",
+                        "description": "响应格式，默认 xai",
+                        "name": "protocol",
+                        "in": "query"
+                    },
+                    {
+                        "description": "JSON 或同名 multipart 字段，图片和视频可上传文件",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -1285,13 +1411,25 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
+                            "additionalProperties": true
                         }
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
@@ -1308,7 +1446,8 @@ const docTemplate = `{
                     }
                 ],
                 "consumes": [
-                    "application/json"
+                    "application/json",
+                    "multipart/form-data"
                 ],
                 "produces": [
                     "application/json"
@@ -1319,7 +1458,24 @@ const docTemplate = `{
                 "summary": "创建异步视频任务",
                 "parameters": [
                     {
-                        "description": "请求",
+                        "type": "string",
+                        "description": "同一客户端密钥下，用相同参数重试时复用，最长 160 字节",
+                        "name": "Idempotency-Key",
+                        "in": "header"
+                    },
+                    {
+                        "enum": [
+                            "xai",
+                            "openai",
+                            "muse"
+                        ],
+                        "type": "string",
+                        "description": "响应格式，默认 xai",
+                        "name": "protocol",
+                        "in": "query"
+                    },
+                    {
+                        "description": "JSON 或同名 multipart 字段，图片和视频可上传文件",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -1333,13 +1489,77 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
+                            "additionalProperties": true
                         }
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/videos/generations/{request_id}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Videos"
+                ],
+                "summary": "查询视频任务（默认 Muse 格式）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Request ID",
+                        "name": "request_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "enum": [
+                            "xai",
+                            "openai",
+                            "muse"
+                        ],
+                        "type": "string",
+                        "description": "默认 muse；可显式切换",
+                        "name": "protocol",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
@@ -1369,6 +1589,17 @@ const docTemplate = `{
                         "name": "request_id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "enum": [
+                            "xai",
+                            "openai",
+                            "muse"
+                        ],
+                        "type": "string",
+                        "description": "默认使用创建任务时的格式；可显式切换",
+                        "name": "protocol",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -1435,6 +1666,12 @@ const docTemplate = `{
                             "type": "object",
                             "additionalProperties": true
                         }
+                    },
+                    "409": {
+                        "description": "视频生成中"
+                    },
+                    "410": {
+                        "description": "视频文件不可用"
                     }
                 }
             },
@@ -1477,6 +1714,12 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found"
+                    },
+                    "409": {
+                        "description": "视频生成中"
+                    },
+                    "410": {
+                        "description": "视频文件不可用"
                     }
                 }
             }
@@ -1513,8 +1756,20 @@ const docTemplate = `{
                     "type": "string",
                     "example": "auto"
                 },
+                "complexity": {
+                    "type": "string"
+                },
+                "frame_count": {
+                    "type": "integer"
+                },
+                "frame_duration_ms": {
+                    "type": "integer"
+                },
                 "image": {
                     "$ref": "#/definitions/httpserver.SwaggerImageReference"
+                },
+                "image_url": {
+                    "type": "string"
                 },
                 "images": {
                     "type": "array",
@@ -1532,6 +1787,9 @@ const docTemplate = `{
                 "n": {
                     "type": "integer",
                     "example": 1
+                },
+                "output_compression": {
+                    "type": "integer"
                 },
                 "output_format": {
                     "type": "string",
@@ -1578,6 +1836,15 @@ const docTemplate = `{
                     "type": "string",
                     "example": "auto"
                 },
+                "complexity": {
+                    "type": "string"
+                },
+                "frame_count": {
+                    "type": "integer"
+                },
+                "frame_duration_ms": {
+                    "type": "integer"
+                },
                 "model": {
                     "type": "string",
                     "example": "grok-imagine-image-quality"
@@ -1585,6 +1852,9 @@ const docTemplate = `{
                 "n": {
                     "type": "integer",
                     "example": 1
+                },
+                "output_compression": {
+                    "type": "integer"
                 },
                 "output_format": {
                     "type": "string",
@@ -1624,6 +1894,9 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "b64_json": {
+                    "type": "string"
+                },
+                "base64": {
                     "type": "string"
                 },
                 "image_url": {
@@ -1840,6 +2113,14 @@ const docTemplate = `{
                 "image": {
                     "$ref": "#/definitions/httpserver.SwaggerVideoMediaInput"
                 },
+                "input_reference": {
+                    "description": "首帧也可用 image_url 或 reference_image。multipart 支持直接上传图片文件。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/httpserver.SwaggerVideoMediaInput"
+                        }
+                    ]
+                },
                 "keyframes": {
                     "description": "仅 Console 1.5 生成视频：最多 4 个，时间严格在 (0, 实际 duration) 内，且不能落在同一 1/3 秒槽。",
                     "type": "array",
@@ -1887,6 +2168,15 @@ const docTemplate = `{
                     "type": "string",
                     "example": "720p"
                 },
+                "seconds": {
+                    "description": "兼容字段：duration、aspect_ratio、image 优先。尺寸示例 1280x720。",
+                    "type": "string",
+                    "example": "6"
+                },
+                "size": {
+                    "type": "string",
+                    "example": "1280x720"
+                },
                 "video": {
                     "$ref": "#/definitions/httpserver.SwaggerVideoMediaInput"
                 },
@@ -1918,7 +2208,7 @@ const docTemplate = `{
             "properties": {
                 "file_id": {
                     "type": "string",
-                    "example": "file_123"
+                    "example": "input_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
                 },
                 "url": {
                     "type": "string",

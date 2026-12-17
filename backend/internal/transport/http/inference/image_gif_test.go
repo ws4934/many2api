@@ -85,7 +85,7 @@ func TestGIFStreamAndPartialRequestsFailBeforeSubmission(t *testing.T) {
 }
 
 func TestImageGenerationGIFJSONOptions(t *testing.T) {
-	var request imageGenerationRequest
+	var request imageRequest
 	if err := decodeSingleJSON(strings.NewReader(`{"model":"gpt-image-2.6","prompt":"loop","output_format":"gif","frame_count":3,"frame_duration_ms":230,"complexity":"medium","output_compression":0}`), &request, false); err != nil {
 		t.Fatal(err)
 	}

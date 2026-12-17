@@ -30,8 +30,7 @@ export type EndpointDefinition = Example & {
   path: string;
   descriptionKey: string;
   capabilities: Capability[];
-  // Lists only models of these providers, for endpoints a single provider serves.
-  providers?: string[];
+  requiresImageJobs?: boolean;
   fields: FieldDefinition[];
   noteKeys: string[];
   // Function-tool and web-search examples next to the basic one; the same for every provider.

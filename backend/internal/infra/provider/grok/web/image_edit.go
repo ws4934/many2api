@@ -2,7 +2,6 @@ package web
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -304,7 +303,7 @@ func (a *Adapter) streamImageEdit(
 
 func openAIImageEditStreamEvent(eventType string, raw []byte, createdAt int64, size string, partialIndex int) map[string]any {
 	value := map[string]any{
-		"type": eventType, "b64_json": base64.StdEncoding.EncodeToString(raw),
+		"type": eventType, "b64_json": raw,
 		"created_at": createdAt, "size": size, "quality": "auto",
 		"background": "auto", "output_format": imageOutputFormat(raw),
 	}

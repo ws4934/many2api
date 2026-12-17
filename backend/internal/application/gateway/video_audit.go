@@ -50,6 +50,10 @@ func (s *Service) recordVideoAudit(ctx context.Context, job media.Job, durationM
 		createdAt = job.CompletedAt.UTC()
 	}
 	statusCode := resolveVideoAuditStatusCode(job, upstreamStatus, attempts)
+	path := job.Params.VideoPath
+	if path == "" {
+		path = "/v1/videos/generations"
+	}
 	record := audit.Record{
 		EventID: "video_usage_" + job.ID, RequestID: job.RequestID, ClientKeyID: job.ClientKeyID, ClientKeyName: job.ClientKeyName,
 		ClientIP:     job.ClientIP,
@@ -59,7 +63,7 @@ func (s *Service) recordVideoAudit(ctx context.Context, job media.Job, durationM
 		EgressNodeID: job.EgressNodeID, EgressNodeName: job.EgressNodeName, EgressScope: job.EgressScope, EgressMode: audit.EgressMode(job.EgressMode),
 		MediaInputImages: int64(job.InputImageCount),
 		DurationMS:       durationMS, AttemptCount: len(attempts), Attempts: append([]audit.Attempt(nil), attempts...), CreatedAt: createdAt,
-		RequestMethod: http.MethodPost, RequestPath: "/v1/videos/generations",
+		RequestMethod: http.MethodPost, RequestPath: path,
 		RequestParameters: job.RequestParameters,
 	}
 	if job.Status == media.StatusCompleted && job.Seconds > 0 {

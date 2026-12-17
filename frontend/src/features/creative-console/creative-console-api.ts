@@ -67,6 +67,7 @@ class CreativeApiError extends Error {
 }
 
 type RequestOptions = {
+  idempotencyKey?: string;
   accountId?: string;
   method?: "GET" | "POST";
   body?: Record<string, unknown>;
@@ -132,9 +133,9 @@ export async function generateImage(input: {
 export async function submitImageJob(input: { apiKey: string; accountId?: string; model: string; prompt: string; params: ImageParams; requestId?: string; imageURLs?: string[] }): Promise<string> {
   const tool = { type: "image_generation", size: input.params.size || "auto", quality: input.params.quality || "auto" };
   const prompt = input.imageURLs?.length ? [{ role: "user", content: [{ type: "input_text", text: input.prompt }, ...input.imageURLs.map((url) => ({ type: "input_image", image_url: url }))] }] : input.prompt;
-  const payload = await publicApiRequest(input.apiKey, "/responses", { method: "POST", body: { model: input.model, input: prompt, background: true, tools: [tool] }, requestId: input.requestId, accountId: input.accountId });
+  const payload = await publicApiRequest(input.apiKey, "/responses", { method: "POST", body: { model: input.model, input: prompt, background: true, tools: [tool] }, requestId: input.requestId, idempotencyKey: input.requestId ? `image:${input.requestId}` : undefined, accountId: input.accountId });
   const id = isRecord(payload) && typeof payload.id === "string" ? payload.id : "";
-  if (!id) throw new CreativeApiError(200, "The image job response did not contain an id", "invalid_response");
+  if (!id.startsWith("resp_img_")) throw new CreativeApiError(200, "The response did not contain an image job ID", "invalid_response");
   return id;
 }
 
@@ -154,10 +155,13 @@ export async function getImageJob(input: { apiKey: string; id: string; requestId
 
 export function imageJobState(payload: unknown, requestId: string): ImageJobState {
   const status = isRecord(payload) && typeof payload.status === "string" ? payload.status : "";
-  if (status === "completed") return { done: true, succeeded: true };
-  if (status === "failed" || status === "cancelled" || status === "incomplete") {
-    const error = isRecord(payload) && isRecord(payload.error) ? payload.error : {};
-    return { done: true, succeeded: false, error: { message: typeof error.message === "string" && error.message ? error.message : status, code: typeof error.code === "string" ? error.code : undefined, requestId } };
+  // A completed Response can contain a failed call (for example, an expired asset).
+  const failed = isRecord(payload) && Array.isArray(payload.output)
+    ? payload.output.find((part) => isRecord(part) && part.type === "image_generation_call" && part.status === "failed") : undefined;
+  if (status === "completed" && !failed) return { done: true, succeeded: true };
+  if (failed || status === "failed" || status === "cancelled" || status === "canceled" || status === "incomplete") {
+    const error = isRecord(failed) && isRecord(failed.error) ? failed.error : isRecord(payload) && isRecord(payload.error) ? payload.error : {};
+    return { done: true, succeeded: false, error: { message: typeof error.message === "string" && error.message ? error.message : failed ? "Image result unavailable" : status, code: typeof error.code === "string" ? error.code : undefined, requestId } };
   }
   return { done: false, succeeded: false };
 }
@@ -180,11 +184,25 @@ export function imageGenerationBody({ basicProtocol, model, prompt, params }: { 
   return { model, prompt, n: params.count, ...options, response_format: "url" };
 }
 
-export async function createVideo(input: {
+type VideoSubmission = {
   accountId?: string;
   apiKey: string;
   model: string;
   prompt: string;
+  idempotencyKey?: string;
+  signal?: AbortSignal;
+};
+
+async function submitVideo(input: VideoSubmission, operation: "generations" | "edits" | "extensions", body: Record<string, unknown>): Promise<string> {
+  const payload = await publicApiRequest(input.apiKey, `/videos/${operation}`, {
+    method: "POST", body, signal: input.signal, accountId: input.accountId, idempotencyKey: input.idempotencyKey,
+  });
+  const id = isRecord(payload) && firstString(payload.request_id, payload.id, payload.task_id);
+  if (!id) throw new CreativeApiError(200, "The video response did not contain a request ID", "invalid_response");
+  return id;
+}
+
+export async function createVideo(input: VideoSubmission & {
   imageURL?: string;
   imageFileID?: string;
   lastFrame?: { url?: string; fileId?: string };
@@ -197,7 +215,6 @@ export async function createVideo(input: {
   duration: number;
   aspectRatio: string;
   resolution: string;
-  signal?: AbortSignal;
 }): Promise<string> {
   const body: Record<string, unknown> = {
     model: input.model,
@@ -224,84 +241,31 @@ export async function createVideo(input: {
   if (input.referenceVoiceIds && input.referenceVoiceIds.length > 0) {
     body.reference_audios = input.referenceVoiceIds.map((voiceId) => ({ voice_id: voiceId }));
   }
-  const payload = await publicApiRequest(
-    input.apiKey,
-    "/videos/generations",
-    { method: "POST", body, signal: input.signal, accountId: input.accountId },
-  );
-  const requestId = readVideoRequestID(payload);
-  if (!requestId) {
-    throw new CreativeApiError(200, "The video response did not contain a request ID", "invalid_response");
-  }
-  return requestId;
+  return submitVideo(input, "generations", body);
 }
 
-export async function editVideo(input: {
-  accountId?: string;
-  apiKey: string;
-  model: string;
-  prompt: string;
+type VideoChange = VideoSubmission & {
   videoURL?: string;
   videoFileID?: string;
   duration?: number;
   aspectRatio?: string;
   resolution?: string;
-  signal?: AbortSignal;
-}): Promise<string> {
-  const payload = await publicApiRequest(
-    input.apiKey,
-    "/videos/edits",
-    {
-      method: "POST",
-      body: {
-        model: input.model,
-        prompt: input.prompt,
-        video: input.videoFileID ? { file_id: input.videoFileID } : { url: input.videoURL },
-        ...(input.duration ? { duration: input.duration } : {}),
-        ...(input.aspectRatio ? { aspect_ratio: input.aspectRatio } : {}),
-        ...(input.resolution ? { resolution: input.resolution } : {}),
-      },
-      signal: input.signal,
-      accountId: input.accountId,
-    },
-  );
-  const requestId = readVideoRequestID(payload);
-  if (!requestId) {
-    throw new CreativeApiError(200, "The video response did not contain a request ID", "invalid_response");
-  }
-  return requestId;
-}
+};
 
-export async function extendVideo(input: {
-  accountId?: string;
-  apiKey: string;
-  model: string;
-  prompt: string;
-  videoURL?: string;
-  videoFileID?: string;
-  duration?: number;
-  aspectRatio?: string;
-  resolution?: string;
-  signal?: AbortSignal;
-}): Promise<string> {
-  const body: Record<string, unknown> = {
-    model: input.model,
-    prompt: input.prompt,
+function changeVideo(input: VideoChange, operation: "edits" | "extensions") {
+  return submitVideo(input, operation, {
+    model: input.model, prompt: input.prompt,
     video: input.videoFileID ? { file_id: input.videoFileID } : { url: input.videoURL },
-  };
-  if (typeof input.duration === "number") body.duration = input.duration;
-  if (input.aspectRatio) body.aspect_ratio = input.aspectRatio;
-  if (input.resolution) body.resolution = input.resolution;
-  const payload = await publicApiRequest(
-    input.apiKey,
-    "/videos/extensions",
-    { method: "POST", body, signal: input.signal, accountId: input.accountId },
-  );
-  const requestId = readVideoRequestID(payload);
-  if (!requestId) {
-    throw new CreativeApiError(200, "The video response did not contain a request ID", "invalid_response");
-  }
-  return requestId;
+    duration: input.duration, aspect_ratio: input.aspectRatio, resolution: input.resolution,
+  });
+}
+
+export function editVideo(input: VideoChange) {
+  return changeVideo(input, "edits");
+}
+
+export function extendVideo(input: VideoChange) {
+  return changeVideo(input, "extensions");
 }
 
 export async function getVideo(input: {
@@ -470,6 +434,7 @@ async function creativeFetch(apiKey: string, path: string, options: RequestInit 
 async function publicApiRequest(apiKey: string, path: string, options: RequestOptions): Promise<unknown> {
   const headers = new Headers({ Accept: "application/json", Authorization: `Bearer ${apiKey}` });
   if (options.requestId) headers.set("X-Request-ID", options.requestId);
+  if (options.idempotencyKey) headers.set("Idempotency-Key", options.idempotencyKey);
   let body: string | undefined;
   if (options.body) {
     headers.set("Content-Type", "application/json");
@@ -638,10 +603,6 @@ function resolveMediaURL(value: string): string {
   }
 }
 
-function readVideoRequestID(payload: unknown): string {
-  return isRecord(payload) && typeof payload.request_id === "string" ? payload.request_id.trim() : "";
-}
-
 function readResponseText(payload: unknown): string {
   if (!isRecord(payload)) return "";
   if (typeof payload.output_text === "string" && payload.output_text.trim()) return payload.output_text.trim();
@@ -731,38 +692,39 @@ function readImages(payload: unknown): ImageResult[] {
   if (!isRecord(payload) || !Array.isArray(payload.data)) return [];
   return payload.data.flatMap((item) => {
     if (!isRecord(item)) return [];
+    const format = firstString(item.mime_type, item.output_format, payload.output_format).toLowerCase().replace(/^image\//, "");
+    const mime = ["jpeg", "webp", "gif"].includes(format) ? format : format === "jpg" ? "jpeg" : "png";
     const url = typeof item.url === "string" && item.url.trim()
       ? item.url
       : typeof item.b64_json === "string" && item.b64_json.trim()
-        ? `data:image/png;base64,${item.b64_json}`
+        ? `data:image/${mime};base64,${item.b64_json}`
         : "";
     return url ? [{ url, revisedPrompt: typeof item.revised_prompt === "string" ? item.revised_prompt : undefined }] : [];
   });
 }
 
 function readVideoStatus(payload: unknown): VideoStatus {
-  if (!isRecord(payload) || !isVideoStatus(payload.status)) {
+  const status = isRecord(payload) && normalizeVideoStatus(payload.status);
+  if (!status || !isRecord(payload)) {
     throw new CreativeApiError(200, "The video status response was invalid", "invalid_response");
   }
   const result: VideoStatus = {
-    status: payload.status,
-    model: typeof payload.model === "string" ? payload.model : undefined,
-    progress: typeof payload.progress === "number" && Number.isFinite(payload.progress)
-      ? Math.max(0, Math.min(100, payload.progress))
-      : payload.status === "done" ? 100 : 0,
+    status, model: typeof payload.model === "string" ? payload.model : undefined,
+    progress: status === "done" ? 100 : typeof payload.progress === "number" && Number.isFinite(payload.progress)
+      ? Math.max(0, Math.min(99, payload.progress)) : 0,
   };
-  if (isRecord(payload.video) && typeof payload.video.url === "string") {
+  const video = isRecord(payload.video) ? payload.video : {};
+  const url = firstString(video.url, payload.video_url, payload.url);
+  if (status === "done") {
+    if (!url) throw new CreativeApiError(200, "The completed video has no URL", "invalid_response");
+    const seconds = Number(video.duration ?? payload.seconds);
     result.video = {
-      url: payload.video.url,
-      duration: typeof payload.video.duration === "number" ? payload.video.duration : undefined,
-      respectModeration: typeof payload.video.respect_moderation === "boolean" ? payload.video.respect_moderation : undefined,
+      url, duration: Number.isFinite(seconds) && seconds > 0 ? seconds : undefined,
+      respectModeration: typeof video.respect_moderation === "boolean" ? video.respect_moderation : undefined,
     };
   }
   if (isRecord(payload.error) && typeof payload.error.message === "string") {
-    result.error = {
-      code: typeof payload.error.code === "string" ? payload.error.code : undefined,
-      message: payload.error.message,
-    };
+    result.error = { code: firstString(payload.error.reason, payload.error.code) || undefined, message: payload.error.message };
   }
   return result;
 }
@@ -785,8 +747,12 @@ function parseJSON(value: string): unknown {
   }
 }
 
-function isVideoStatus(value: unknown): value is VideoStatus["status"] {
-  return value === "pending" || value === "done" || value === "failed";
+function normalizeVideoStatus(value: unknown): VideoStatus["status"] | undefined {
+  switch (value) {
+    case "pending": case "queued": case "processing": case "in_progress": return "pending";
+    case "done": case "completed": return "done";
+    case "failed": case "canceled": case "uncertain": return "failed";
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

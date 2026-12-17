@@ -1,17 +1,15 @@
 package inference
 
 import (
-	"bytes"
-	"encoding/json"
-	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/chenyme/grok2api/backend/internal/application/gateway"
 	"github.com/gin-gonic/gin"
 )
 
-type imageGenerationRequest struct {
+type imageRequest struct {
 	Complexity        string `json:"complexity"`
 	FrameCount        *int   `json:"frame_count"`
 	FrameDurationMS   *int   `json:"frame_duration_ms"`
@@ -29,121 +27,80 @@ type imageGenerationRequest struct {
 	OutputFormat   string `json:"output_format"`
 	Background     string `json:"background"`
 	Stream         bool   `json:"stream"`
+
+	Image    imageSources `json:"image"`
+	Images   imageSources `json:"images"`
+	ImageURL imageSources `json:"image_url"`
+	Mask     imageSources `json:"mask"`
 }
 
-// imageEditJSONRequest is also filled from multipart fields; image, images,
-// image_url and mask accept every form imageReferences understands.
-type imageEditJSONRequest struct {
-	Complexity        string `json:"complexity"`
-	FrameCount        *int   `json:"frame_count"`
-	FrameDurationMS   *int   `json:"frame_duration_ms"`
-	OutputCompression *int   `json:"output_compression"`
+func (h *Handler) generateImage(c *gin.Context) { h.handleImage(c, false) }
+func (h *Handler) editImage(c *gin.Context)     { h.handleImage(c, true) }
 
-	Model          string          `json:"model"`
-	Prompt         string          `json:"prompt"`
-	Image          json.RawMessage `json:"image"`
-	Images         json.RawMessage `json:"images"`
-	ImageURL       json.RawMessage `json:"image_url"`
-	Mask           json.RawMessage `json:"mask"`
-	Count          *int            `json:"n"`
-	Size           string          `json:"size"`
-	AspectRatio    string          `json:"aspect_ratio"`
-	Resolution     string          `json:"resolution"`
-	Quality        string          `json:"quality"`
-	ResponseFormat string          `json:"response_format"`
-	OutputFormat   string          `json:"output_format"`
-	Background     string          `json:"background"`
-	Stream         bool            `json:"stream"`
-	PartialImages  *int            `json:"partial_images"`
-}
-
-func (h *Handler) generateImage(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, h.maxBodyBytes)
-	if !isJSONRequest(c) {
-		writeOpenAIError(c, http.StatusUnsupportedMediaType, "invalid_request", "图片生成仅支持 application/json")
-		return
-	}
-	body, err := io.ReadAll(c.Request.Body)
-	if err != nil {
+func (h *Handler) handleImage(c *gin.Context, edit bool) {
+	if c.Request.ContentLength > h.maxBodyBytes {
 		writeOpenAIError(c, http.StatusRequestEntityTooLarge, "request_too_large", "请求体超过限制")
 		return
 	}
-	captureRequestParameters(c, body)
-	var request imageGenerationRequest
-	if decodeSingleJSON(bytes.NewReader(body), &request, false) != nil || strings.TrimSpace(request.Model) == "" || strings.TrimSpace(request.Prompt) == "" {
-		writeOpenAIError(c, http.StatusBadRequest, "invalid_request", "图片请求缺少有效 model 或 prompt")
-		return
-	}
-	if normalizeImageOption(request.OutputFormat) == "gif" && request.PartialImages != nil && *request.PartialImages != 0 {
-		writeOpenAIError(c, http.StatusBadRequest, "invalid_request", "GIF output does not support partial_images")
-		return
-	}
-	count, partialImages := imageCounts(request.Count, request.PartialImages, request.Stream)
-	clientKey, requestID, ok := requestIdentity(c)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, h.maxBodyBytes)
+	r, ok := readImageRequest(c, edit)
 	if !ok {
 		return
 	}
-	result, err := h.gateway.GenerateImage(c.Request.Context(), gateway.ImageGenerationInput{
-		RequestID: requestID, ClientKey: clientKey, PublicModel: request.Model, Prompt: request.Prompt,
-		Count: count, Size: request.Size, AspectRatio: request.AspectRatio,
-		Resolution: request.Resolution, Quality: normalizeImageOption(request.Quality), ResponseFormat: request.ResponseFormat,
-		Complexity: normalizeImageOption(request.Complexity), FrameCount: request.FrameCount, FrameDurationMS: request.FrameDurationMS, OutputCompression: request.OutputCompression, OutputFormat: normalizeImageOption(request.OutputFormat), Background: normalizeImageOption(request.Background),
-		Streaming: request.Stream, PartialImages: partialImages,
-		Method: c.Request.Method, Path: c.Request.URL.Path, Headers: c.Request.Header.Clone(),
-	})
+	input, problem := r.input(edit)
+	if problem != "" {
+		writeOpenAIError(c, http.StatusBadRequest, "invalid_request", problem)
+		return
+	}
+	key, id, ok := requestIdentity(c)
+	if !ok {
+		return
+	}
+	input.ClientKey, input.RequestID = key, id
+	input.Method, input.Path, input.Headers = c.Request.Method, c.Request.URL.Path, c.Request.Header.Clone()
+	draw := h.gateway.GenerateImage
+	if edit {
+		draw = h.gateway.EditImage
+	}
+	result, err := draw(c.Request.Context(), input)
 	if err != nil {
 		writeGatewayError(c, err)
 		return
 	}
-	h.writeResult(c, result, request.Stream, streamProtocolImage)
+	h.writeResult(c, result, r.Stream, streamProtocolImage)
 }
 
-func (h *Handler) editImage(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, h.maxBodyBytes)
-	request, imageURLs, maskURLs, ok := readImageEditRequest(c)
-	if !ok {
-		return
+func (r imageRequest) input(edit bool) (gateway.ImageInput, string) {
+	in := gateway.ImageInput{
+		PublicModel: strings.TrimSpace(r.Model), Prompt: strings.TrimSpace(r.Prompt),
+		Size: normalizeImageOption(r.Size), AspectRatio: normalizeImageOption(r.AspectRatio),
+		Resolution: normalizeImageOption(r.Resolution), Quality: normalizeImageOption(r.Quality),
+		ResponseFormat: normalizeImageOption(r.ResponseFormat), OutputFormat: normalizeImageOption(r.OutputFormat),
+		Complexity: normalizeImageOption(r.Complexity), Background: normalizeImageOption(r.Background),
+		FrameCount: r.FrameCount, FrameDurationMS: r.FrameDurationMS, OutputCompression: r.OutputCompression, Streaming: r.Stream,
 	}
-	model := strings.TrimSpace(request.Model)
-	prompt := strings.TrimSpace(request.Prompt)
-	if len(imageURLs) == 0 {
-		writeOpenAIError(c, http.StatusBadRequest, "invalid_request", "图片编辑需要至少一张 image")
-		return
+	// Keep the JSON field precedence and let the selected model set its own
+	// image limit. Multipart references are already ordered by the sender.
+	in.ImageURLs = slices.Concat(r.Image, r.Images, r.ImageURL)
+	if len(r.Mask) > 0 {
+		in.MaskURL = r.Mask[0]
 	}
-	// Providers choose their image budget after model resolution. An early
-	// truncation here loses valid inputs for larger native reference sets.
-	maskURLs = maskURLs[:min(len(maskURLs), 1)]
-	if model == "" || prompt == "" {
-		writeOpenAIError(c, http.StatusBadRequest, "invalid_request", "图片编辑缺少有效 model 或 prompt")
-		return
+	switch {
+	case !edit && (len(in.ImageURLs) > 0 || in.MaskURL != ""):
+		return in, "参考图和蒙版请使用 /v1/images/edits"
+	case edit && len(in.ImageURLs) == 0:
+		return in, "图片编辑需要至少一张 image"
+	case in.PublicModel == "" || in.Prompt == "":
+		return in, "图片请求缺少有效 model 或 prompt"
+	case invalidGIFOptions(in.OutputFormat, r.Stream, r.PartialImages, in.MaskURL != "", r.OutputCompression):
+		return in, errGIFOptions.Error()
 	}
-	if normalizeImageOption(request.OutputFormat) == "gif" && request.PartialImages != nil && *request.PartialImages != 0 {
-		writeOpenAIError(c, http.StatusBadRequest, "invalid_request", "GIF output does not support partial_images")
-		return
-	}
-	count, partialImages := imageCounts(request.Count, request.PartialImages, request.Stream)
-	maskURL := ""
-	if len(maskURLs) == 1 {
-		maskURL = maskURLs[0]
-	}
-	clientKey, requestID, ok := requestIdentity(c)
-	if !ok {
-		return
-	}
-	result, err := h.gateway.EditImage(c.Request.Context(), gateway.ImageEditInput{
-		RequestID: requestID, ClientKey: clientKey, PublicModel: model, Prompt: prompt,
-		ImageURLs: imageURLs, MaskURL: maskURL, Count: count,
-		Size: normalizeImageOption(request.Size), AspectRatio: normalizeImageOption(request.AspectRatio),
-		Resolution: normalizeImageOption(request.Resolution), Quality: normalizeImageOption(request.Quality), ResponseFormat: request.ResponseFormat,
-		Complexity: normalizeImageOption(request.Complexity), FrameCount: request.FrameCount, FrameDurationMS: request.FrameDurationMS, OutputCompression: request.OutputCompression, OutputFormat: normalizeImageOption(request.OutputFormat), Background: normalizeImageOption(request.Background),
-		Streaming: request.Stream, PartialImages: partialImages,
-		Method: c.Request.Method, Path: c.Request.URL.Path, Headers: c.Request.Header.Clone(),
-	})
-	if err != nil {
-		writeGatewayError(c, err)
-		return
-	}
-	h.writeResult(c, result, request.Stream, streamProtocolImage)
+	in.Count, in.PartialImages = imageCounts(r.Count, r.PartialImages, r.Stream)
+	return in, ""
+}
+
+func invalidGIFOptions(format string, stream bool, partial *int, mask bool, compression *int) bool {
+	return normalizeImageOption(format) == "gif" && (stream || partial != nil && *partial != 0 || mask || compression != nil)
 }
 
 // imageCounts maps n and partial_images into the ranges the routes take

@@ -73,6 +73,10 @@ const (
 
 // JobParams are immutable execution and image-output options.
 type JobParams struct {
+	// Empty on existing xAI jobs. Polling must retain the creation dialect after restart.
+	VideoProtocol string `json:"video_protocol,omitempty"`
+	VideoPath     string `json:"video_path,omitempty"`
+
 	Complexity      string `json:"complexity,omitempty"`
 	FrameCount      *int   `json:"frame_count,omitempty"`
 	FrameDurationMS *int   `json:"frame_duration_ms,omitempty"`

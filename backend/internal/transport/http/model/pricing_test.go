@@ -30,8 +30,7 @@ func TestModelResponseCarriesEffectivePrice(t *testing.T) {
 	if price := NewHandler(nil).routePrice(route); price != nil {
 		t.Fatalf("price without a price book = %#v", price)
 	}
-	item := newModelResponse(route)
-	item.Price = NewHandler(nil).WithPrices(prices).routePrice(route)
+	item := NewHandler(nil).WithPrices(prices).newModelResponse(route)
 	encoded, _ := json.Marshal(item.Price)
 	if string(encoded) != `{"source":"official","pricingModel":"grok-4.3","operation":"text","inputTokenUSDPerMillion":"1.25","cachedInputTokenUSDPerMillion":"0.2","outputTokenUSDPerMillion":"2.5"}` {
 		t.Fatalf("official route price = %s", encoded)

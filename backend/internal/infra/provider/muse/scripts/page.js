@@ -246,9 +246,13 @@
   // in a role=status wrapper and Send stays disabled).
   attachmentCount() { return this.composerElements('[role=status] :is(img,video,audio)').length ? -1 : this.removeButtons().length; },
   putChunk(key, b64) {
-    const bin = atob(b64);
-    const u = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    let u;
+    if (Uint8Array.fromBase64) u = Uint8Array.fromBase64(b64);
+    else {
+      const bin = atob(b64);
+      u = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    }
     (window[key] = window[key] || []).push(u);
     return true;
   },
@@ -379,18 +383,28 @@
       for (const type of ['keydown', 'keyup']) viewer.dispatchEvent(new KeyboardEvent(type, { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
     }
   },
-  async grab(src, key) {
+  async grab(src, key, limit) {
     const r = await fetch(src);
-    if (!r.ok) return { error: 'HTTP ' + r.status };
+    if (!r.ok || Number(r.headers.get('Content-Length')) > limit) {
+      await r.body?.cancel();
+      return { error: r.ok ? 'media too large' : 'HTTP ' + r.status };
+    }
+    // Keep a Blob handle, not a second full-length ArrayBuffer in the JS heap.
     const b = await r.blob();
-    window[key] = new Uint8Array(await b.arrayBuffer());
+    if (b.size > limit) return { error: 'media too large' };
+    window[key] = b;
     return { size: b.size, type: b.type };
   },
-  chunk(key, off, n) {
-    const a = window[key].subarray(off, off + n);
-    let s = '';
-    for (let i = 0; i < a.length; i += 32768) s += String.fromCharCode.apply(null, a.subarray(i, i + 32768));
-    return btoa(s);
+  async chunk(key, off, n) {
+    const part = window[key].slice(off, off + n);
+    if (Uint8Array.prototype.toBase64) return new Uint8Array(await part.arrayBuffer()).toBase64();
+    // Older Chromium also has a native Base64 encoder via FileReader.
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(',') + 1));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(part);
+    });
   },
   drop(key) { delete window[key]; return true; },
 

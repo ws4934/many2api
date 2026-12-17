@@ -1,6 +1,7 @@
 package mediafile
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
 	"testing"
@@ -63,6 +64,10 @@ func TestVideoDuration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, ok := VideoDuration(tc.data)
+			fromFile, valid := VideoDurationAt(bytes.NewReader(tc.data), int64(len(tc.data)), VideoType(tc.data))
+			if !valid || fromFile != got {
+				t.Fatalf("file duration=%v,%v memory=%v", fromFile, valid, got)
+			}
 			if !ok || math.Abs(got-tc.want) > 0.000001 {
 				t.Fatalf("duration=%v,%v want %v", got, ok, tc.want)
 			}
@@ -82,6 +87,9 @@ func TestVideoDurationRejectsUnknownAndMalformed(t *testing.T) {
 		durationWebM(-1, 1000000, false, false), durationWebM(0, 1000000, false, false),
 		{0x1a, 0x45, 0xdf, 0xa3, 0xff},
 	} {
+		if _, ok := VideoDurationAt(bytes.NewReader(data), int64(len(data)), VideoType(data)); ok {
+			t.Fatal("invalid file metadata accepted")
+		}
 		if value, ok := VideoDuration(data); ok {
 			t.Fatalf("invalid metadata accepted: duration=%v", value)
 		}

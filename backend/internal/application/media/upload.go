@@ -23,7 +23,7 @@ import (
 
 const (
 	// DefaultMaxVideoBytes 是视频上传与本地视频资产的安全上限（256 MiB）。
-	DefaultMaxVideoBytes = 256 << 20
+	DefaultMaxVideoBytes = mediadomain.MaxVideoBytes
 	// videoUploadTicketTTL 限制票据有效期，过期后不可再写入。
 	videoUploadTicketTTL = 2 * time.Hour
 	// videoUploadWaitInterval 轮询本地资产就绪间隔。
@@ -218,6 +218,13 @@ func (s *Service) ReceiveVideoUpload(ctx context.Context, rawToken string, conte
 
 // SaveVideo 将 Provider 已生成的远程视频流式归档为本地媒体资产。
 func (s *Service) SaveVideo(ctx context.Context, jobID, contentType string, body io.Reader) (mediadomain.Asset, error) {
+	return s.SaveVideoChecked(ctx, jobID, contentType, body, nil)
+}
+
+// SaveVideoChecked permits a provider to reject an echoed input by the digest
+// computed during staging. The callback runs before binding or publishing.
+// A zero duration means the container did not report a usable value.
+func (s *Service) SaveVideoChecked(ctx context.Context, jobID, contentType string, body io.Reader, check func(digest string, duration float64) error) (mediadomain.Asset, error) {
 	mimeType := normalizeVideoMIME(contentType)
 	if mimeType == "" {
 		mimeType = "video/mp4"
@@ -227,6 +234,24 @@ func (s *Service) SaveVideo(ctx context.Context, jobID, contentType string, body
 	}
 	id, err := newVideoAssetID()
 	if err != nil {
+		return mediadomain.Asset{}, err
+	}
+	staged, err := s.stageVideo(ctx, id, mimeType, body, DefaultMaxVideoBytes)
+	if err != nil {
+		return mediadomain.Asset{}, err
+	}
+	defer func() { _ = s.objects.AbortVideoUpload(context.WithoutCancel(ctx), staged.TempPath) }()
+	if check != nil {
+		var duration float64
+		if file, openErr := os.Open(staged.TempPath); openErr == nil {
+			duration, _ = mediafile.VideoDurationAt(file, staged.SizeBytes, staged.MIMEType)
+			_ = file.Close()
+		}
+		if err := check(staged.SHA256, duration); err != nil {
+			return mediadomain.Asset{}, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
 		return mediadomain.Asset{}, err
 	}
 	jobID = strings.TrimSpace(jobID)
@@ -244,11 +269,6 @@ func (s *Service) SaveVideo(ctx context.Context, jobID, contentType string, body
 			_ = s.tickets.BindJobResultAsset(context.WithoutCancel(ctx), jobID, "")
 		}
 	}()
-	staged, err := s.stageVideo(ctx, id, mimeType, body, DefaultMaxVideoBytes)
-	if err != nil {
-		return mediadomain.Asset{}, err
-	}
-	defer func() { _ = s.objects.AbortVideoUpload(context.WithoutCancel(ctx), staged.TempPath) }()
 	asset, err := s.commitStagedVideo(ctx, staged, time.Now().UTC(), nil)
 	if err == nil {
 		saved = true

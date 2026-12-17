@@ -21,34 +21,9 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/pkg/requestparams"
 )
 
-// ImageGenerationInput 表示图片生成用例已经完成协议校验后的输入。
-type ImageGenerationInput struct {
-	Complexity        string
-	FrameCount        *int
-	FrameDurationMS   *int
-	OutputCompression *int
-
-	RequestID      string
-	ClientKey      clientkey.Key
-	PublicModel    string
-	Prompt         string
-	Count          int
-	Size           string
-	AspectRatio    string
-	Resolution     string
-	Quality        string
-	ResponseFormat string
-	OutputFormat   string
-	Background     string
-	Streaming      bool
-	PartialImages  int
-	Method         string
-	Path           string
-	Headers        map[string][]string
-}
-
-// ImageEditInput 表示图片编辑用例已经完成协议校验后的输入；ImageURLs 与 MaskURL 为 data URI 或 https URL。
-type ImageEditInput struct {
+// ImageInput contains the shared Images API parameters. Only an edit has
+// ImageURLs and an optional MaskURL, supplied as data URIs or HTTPS URLs.
+type ImageInput struct {
 	Complexity        string
 	FrameCount        *int
 	FrameDurationMS   *int
@@ -75,6 +50,10 @@ type ImageEditInput struct {
 	Headers        map[string][]string
 }
 
+// Keep the two existing gateway input names for in-process callers.
+type ImageGenerationInput = ImageInput
+type ImageEditInput = ImageInput
+
 // ImageRequestRejectedError carries a provider's client-safe rejection of the
 // image parameters after every same-name route rejected the request.
 type ImageRequestRejectedError struct{ Err error }
@@ -87,26 +66,11 @@ type imageProviderSupport func(accountdomain.Provider) bool
 
 type imageExecution func(context.Context, accountdomain.Provider, accountdomain.Credential, string, provider.ImageRequestOptions) (*provider.Response, error)
 
-// GenerateImage 选择支持图片生成的路由和账号，并返回可统一审计的上游响应。
-func (s *Service) GenerateImage(ctx context.Context, input ImageGenerationInput) (*Result, error) {
-	ctx = requestparams.WithClient(ctx, generatedImageParameters(input))
-	if input.Count > 1 && !input.Streaming {
-		return s.drawImageBatches(ctx, input.Count, s.fansOutImages(ctx, input.PublicModel, input.Count, false), func(ctx context.Context, count int, extra bool) (*Result, error) {
-			single := input
-			single.Count = count
-			return s.generateImage(ctx, single, extra)
-		})
+func (s *Service) GenerateImage(ctx context.Context, input ImageInput) (*Result, error) {
+	if len(input.ImageURLs) > 0 || input.MaskURL != "" {
+		return nil, &ImageRequestRejectedError{Err: errors.New("参考图和蒙版请使用 /v1/images/edits")}
 	}
-	return s.generateImage(ctx, input, false)
-}
-
-func (s *Service) generateImage(ctx context.Context, input ImageGenerationInput, extra bool) (*Result, error) {
-	options := provider.ImageRequestOptions{
-		Count: input.Count, Size: input.Size, AspectRatio: input.AspectRatio, Resolution: input.Resolution, Quality: input.Quality,
-		ResponseFormat: input.ResponseFormat, Complexity: input.Complexity, FrameCount: input.FrameCount, FrameDurationMS: input.FrameDurationMS, OutputCompression: input.OutputCompression, OutputFormat: input.OutputFormat, Background: input.Background,
-		Streaming: input.Streaming, PartialImages: input.PartialImages,
-	}
-	return s.executeImage(ctx, input.RequestID, input.ClientKey, input.PublicModel, input.Prompt, audit.OperationImage, modeldomain.CapabilityImage, func(providerValue accountdomain.Provider) bool {
+	return s.runImages(ctx, input, audit.OperationImage, modeldomain.CapabilityImage, func(providerValue accountdomain.Provider) bool {
 		_, ok := s.providers.ImageGeneration(providerValue)
 		return ok
 	}, func(executionCtx context.Context, providerValue accountdomain.Provider, credential accountdomain.Credential, upstream string, effective provider.ImageRequestOptions) (*provider.Response, error) {
@@ -120,30 +84,11 @@ func (s *Service) generateImage(ctx context.Context, input ImageGenerationInput,
 			ResponseFormat: effective.ResponseFormat, Streaming: effective.Streaming, PartialImages: effective.PartialImages,
 			Complexity: effective.Complexity, FrameCount: effective.FrameCount, FrameDurationMS: effective.FrameDurationMS, OutputCompression: effective.OutputCompression, OutputFormat: effective.OutputFormat, Background: effective.Background,
 		})
-	}, options, input.Method, input.Path, input.Headers, extra)
+	})
 }
 
-// EditImage 选择支持图片编辑的路由和账号，并返回可统一审计的上游响应。
-func (s *Service) EditImage(ctx context.Context, input ImageEditInput) (*Result, error) {
-	ctx = requestparams.WithClient(ctx, editedImageParameters(input))
-	if input.Count > 1 && !input.Streaming {
-		return s.drawImageBatches(ctx, input.Count, s.fansOutImages(ctx, input.PublicModel, input.Count, false), func(ctx context.Context, count int, extra bool) (*Result, error) {
-			single := input
-			single.Count = count
-			return s.editImage(ctx, single, extra)
-		})
-	}
-	return s.editImage(ctx, input, false)
-}
-
-func (s *Service) editImage(ctx context.Context, input ImageEditInput, extra bool) (*Result, error) {
-	options := provider.ImageRequestOptions{
-		Edit: true, Count: input.Count, InputImages: len(input.ImageURLs), HasMask: input.MaskURL != "",
-		Size: input.Size, AspectRatio: input.AspectRatio, Resolution: input.Resolution, Quality: input.Quality,
-		ResponseFormat: input.ResponseFormat, Complexity: input.Complexity, FrameCount: input.FrameCount, FrameDurationMS: input.FrameDurationMS, OutputCompression: input.OutputCompression, OutputFormat: input.OutputFormat, Background: input.Background,
-		Streaming: input.Streaming, PartialImages: input.PartialImages,
-	}
-	return s.executeImage(ctx, input.RequestID, input.ClientKey, input.PublicModel, input.Prompt, audit.OperationImageEdit, modeldomain.CapabilityImageEdit, func(providerValue accountdomain.Provider) bool {
+func (s *Service) EditImage(ctx context.Context, input ImageInput) (*Result, error) {
+	return s.runImages(ctx, input, audit.OperationImageEdit, modeldomain.CapabilityImageEdit, func(providerValue accountdomain.Provider) bool {
 		_, ok := s.providers.ImageEdit(providerValue)
 		return ok
 	}, func(executionCtx context.Context, providerValue accountdomain.Provider, credential accountdomain.Credential, upstream string, effective provider.ImageRequestOptions) (*provider.Response, error) {
@@ -158,7 +103,33 @@ func (s *Service) editImage(ctx context.Context, input ImageEditInput, extra boo
 			Streaming: effective.Streaming, PartialImages: effective.PartialImages,
 			Complexity: effective.Complexity, FrameCount: effective.FrameCount, FrameDurationMS: effective.FrameDurationMS, OutputCompression: effective.OutputCompression, OutputFormat: effective.OutputFormat, Background: effective.Background, MaskURL: input.MaskURL,
 		})
-	}, options, input.Method, input.Path, input.Headers, extra)
+	})
+}
+
+// Build one option set for both auditing and routing. Each parallel batch
+// gets its own count without changing the original requested count.
+func (s *Service) runImages(ctx context.Context, in ImageInput, operation audit.Operation, capability modeldomain.Capability, supports imageProviderSupport, execute imageExecution) (*Result, error) {
+	options := provider.ImageRequestOptions{
+		Edit: operation == audit.OperationImageEdit, Count: in.Count, InputImages: len(in.ImageURLs), HasMask: in.MaskURL != "",
+		Size: in.Size, AspectRatio: in.AspectRatio, Resolution: in.Resolution, Quality: in.Quality,
+		ResponseFormat: in.ResponseFormat, Complexity: in.Complexity, FrameCount: in.FrameCount, FrameDurationMS: in.FrameDurationMS,
+		OutputCompression: in.OutputCompression, OutputFormat: in.OutputFormat, Background: in.Background,
+		Streaming: in.Streaming, PartialImages: in.PartialImages,
+	}
+	params := imageParameters(in.PublicModel, in.Prompt, options)
+	if options.Edit {
+		params["images"], params["mask"] = in.ImageURLs, in.MaskURL
+	}
+	ctx = requestparams.WithClient(ctx, params)
+	draw := func(ctx context.Context, count int, extra bool) (*Result, error) {
+		batch := options
+		batch.Count = count
+		return s.executeImage(ctx, in.RequestID, in.ClientKey, in.PublicModel, in.Prompt, operation, capability, supports, execute, batch, in.Method, in.Path, in.Headers, extra)
+	}
+	if in.Count > 1 && !in.Streaming {
+		return s.drawImageBatches(ctx, in.Count, s.fansOutImages(ctx, in.PublicModel), draw)
+	}
+	return draw(ctx, in.Count, false)
 }
 
 func (s *Service) executeImage(

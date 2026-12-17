@@ -6,9 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"math"
+	"slices"
 	"strings"
 
+	"github.com/chenyme/grok2api/backend/internal/domain/media"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
+	"github.com/chenyme/grok2api/backend/internal/pkg/mediafile"
 )
 
 // videoCheckpoint records the side chat of a sent video prompt, so a restart
@@ -139,6 +144,9 @@ func (a *Adapter) GenerateVideo(ctx context.Context, request provider.VideoReque
 			return nil
 		}
 	}
+	if store, ok := a.assets.(checkedVideoStore); ok {
+		job.storeVideo = streamVideo(store, request.JobID, job)
+	}
 	var file mediaFile
 	err := a.withSession(ctx, request.Credential, func(ctx context.Context, s session) error {
 		var err error
@@ -164,12 +172,62 @@ func (a *Adapter) GenerateVideo(ctx context.Context, request provider.VideoReque
 		}
 		return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStagePoll, 0, err)
 	}
-	job.reportProgress(90) // Downloaded and checked against uploaded originals; storage remains.
-	asset, err := a.assets.SaveVideo(ctx, request.JobID, cmp.Or(file.MIME, "video/mp4"), bytes.NewReader(file.Data))
+	if file.assetID != "" {
+		return provider.VideoResult{AssetID: file.assetID, ContentType: file.MIME, Seconds: file.seconds}, nil
+	}
+	// Engines returning a byte slice and stores without a staging hook.
+	job.reportProgress(90)
+	duration, _ := mediafile.VideoDuration(file.Data)
+	seconds := outputSeconds(duration)
+	contentType := cmp.Or(mediafile.VideoType(file.Data), file.MIME, "video/mp4")
+	asset, err := a.assets.SaveVideo(ctx, request.JobID, contentType, bytes.NewReader(file.Data))
 	if err != nil {
 		return provider.VideoResult{}, provider.NewMediaPostProcessingError(provider.MediaPostProcessingStorage, err)
 	}
-	return provider.VideoResult{AssetID: asset.ID, ContentType: asset.MIMEType}, nil
+	return provider.VideoResult{AssetID: asset.ID, ContentType: asset.MIMEType, Seconds: seconds}, nil
+}
+
+// Keep unknown or malformed metadata outside the media_jobs.seconds range.
+func outputSeconds(duration float64) int {
+	if duration > 0 && math.Round(duration) <= 60 {
+		return max(1, int(math.Round(duration)))
+	}
+	return 0
+}
+
+type checkedVideoStore interface {
+	SaveVideoChecked(context.Context, string, string, io.Reader, func(string, float64) error) (media.Asset, error)
+}
+
+var errEchoedVideo = errors.New("muse returned the original attachment")
+var errVideoPlaceholder = errors.New("muse viewer has no video yet")
+
+func streamVideo(store checkedVideoStore, jobID string, job mediaJob) videoSink {
+	return func(ctx context.Context, header []byte, body io.Reader) (mediaFile, error) {
+		mime := mediafile.VideoType(header)
+		if mime == "" {
+			return mediaFile{}, errVideoPlaceholder
+		}
+		var seconds int
+		asset, err := store.SaveVideoChecked(ctx, jobID, mime, body, func(digest string, duration float64) error {
+			if slices.Contains(job.InputDigests, digest) {
+				return errEchoedVideo
+			}
+			seconds = outputSeconds(duration)
+			job.reportProgress(90)
+			return ctx.Err()
+		})
+		if errors.Is(err, errEchoedVideo) {
+			return mediaFile{echo: true}, nil
+		}
+		if err != nil {
+			if fatal(ctx, err) || provider.IsMediaPostProcessingError(err) {
+				return mediaFile{}, err
+			}
+			return mediaFile{}, provider.NewMediaPostProcessingError(provider.MediaPostProcessingStorage, err)
+		}
+		return mediaFile{assetID: asset.ID, MIME: asset.MIMEType, seconds: seconds}, nil
+	}
 }
 
 // videoPrompt asks for a new video, one that starts from the attached frame,

@@ -17,13 +17,9 @@ var errImageAccountsBusy = errors.New("no free account for an extra image")
 // Match the public JSON transfer limit, including native multi-image batches.
 const maxFannedImageBody = 128 << 20
 
-// fansOutImages reports whether a multi-image request is drawn as single
-// images on separate accounts: it does not stream and every route of the
-// model draws one image per upstream request.
-func (s *Service) fansOutImages(ctx context.Context, publicModel string, count int, streaming bool) bool {
-	if count < 2 || streaming {
-		return false
-	}
+// fansOutImages is called for non-streaming batches. Only single-output
+// providers need a separate upstream request per image.
+func (s *Service) fansOutImages(ctx context.Context, publicModel string) bool {
 	routes, err := s.models.GetByPublicIDCandidates(ctx, publicModel)
 	if err != nil || len(routes) == 0 {
 		return false
