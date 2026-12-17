@@ -285,6 +285,8 @@ Automatic deletion of old `reauthRequired` accounts is available but disabled by
 
 Build models are discovered from each account's actual capabilities. Web, Console, Adobe, and Muse use built-in catalogs. ChatGPT chat models are synced per account; its image and voice models come from a built-in catalog. The **Model Routes** page shows Provider-qualified routes, endpoint capabilities, and supporting-account counts; clients should treat the currently serviceable results from `GET /v1/models` as authoritative.
 
+Public names set in **Model Routes** survive restarts, upgrades and model syncs. Restore the current catalog name to follow future catalog renames. If a new model needs a custom name already in use for the same provider and capability, free the name and restart the service to load the new model.
+
 ### Grok Build
 
 Build does not use one global static model list. Account synchronization reads the upstream `/models` endpoint, and different accounts, subscription tiers, or staged rollouts may expose different models. Routing retains these per-account capabilities instead of replacing the global catalog with one account's response.
@@ -368,13 +370,15 @@ Adobe is a media-only Provider: image generation and editing (Nano Banana, GPT I
 
 ### Muse
 
-[Muse](https://muse.ai) (Meta) has no public API: the web app talks to each account's cloud VM over an encrypted WebSocket. The gateway drives the page through a headless Chrome sidecar (`docker compose --profile muse up -d`), one isolated browser context per request. It is slower than API Providers: page load 2–7 s, first chat text 7–15 s, images about 30 s, video about 1–2 min.
+[Muse](https://muse.ai) (Meta) uses its web app to talk to each account's cloud VM over an encrypted WebSocket. The gateway drives the page through a headless Chrome sidecar (`docker compose --profile muse up -d`), one isolated browser context per request. It is slower than API Providers: page load 2–7 s, first chat text 7–15 s, images about 30 s, video about 1–2 min.
 
 | Model | Type | Gateway endpoint capabilities |
 | :-- | :-- | :-- |
 | `muse-spark` | Chat | Chat Completions, Responses, Messages; replies are converted back to Markdown; images in the last user message are attached; client tools are ignored |
-| `muse-image` | Image, image edit | Images Generations and Edits, one image per request, WebP output; the aspect ratio follows `aspect_ratio` or `size` |
-| `muse-video` | Video | Text, a first frame, up to 4 reference images (`reference_images`), or a first frame with up to 3 references, 720p; 9:16 and 16:9 are honored; the agent renders 5 or 10 seconds |
+| `muse-image-2.0`, `muse-image` | Image generation and editing | Up to 10 input images. Use `@Image1`, `@Image2`, etc. in the prompt. |
+| `muse-video-2.0`, `muse-video` | Video generation, editing and extension | 4–30 seconds (default 6), 720p, six ratios including 21:9. Up to 10 attachments including the first frame, images, clips and audio. |
+
+Both generations of IDs use the same web agent. The shorthand IDs `muse-image-2` and `muse-video-2` resolve to the corresponding 2.0 routes.
 
 All Muse routes spend one weekly usage window read from the account's usage panel. Each account keeps a fixed desktop Chrome identity and a US timezone; the login cookie is renewed a day before it lapses, and a suspended cloud VM is woken at renewal. Setup and limits are described in [PROVIDERS.md](./PROVIDERS.md) (Chinese).
 

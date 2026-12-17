@@ -286,6 +286,12 @@ func (s *Service) GetByPublicIDCandidates(ctx context.Context, publicID string) 
 		return slices.Clone(entry.routes), entry.err
 	}
 	routes, err := s.models.GetByPublicIDCandidates(ctx, publicID)
+	// Explicit public names and administrator aliases always take precedence.
+	if errors.Is(err, repository.ErrNotFound) {
+		if name := museMediaAlias(publicID); name != "" {
+			routes, err = s.models.GetByPublicIDCandidates(ctx, name)
+		}
+	}
 	if err != nil && !errors.Is(err, repository.ErrNotFound) {
 		return nil, err
 	}
@@ -299,6 +305,18 @@ func (s *Service) GetByPublicIDCandidates(ctx context.Context, publicID string) 
 	}
 	s.routeMu.Unlock()
 	return routes, err
+}
+
+// Shorthands are lookup-only: never duplicate catalog, pricing or quota rows.
+func museMediaAlias(name string) string {
+	name = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(name)), "muse/")
+	switch name {
+	case "muse-image2", "muse-image-2", "muse-image-2.0":
+		return "muse/muse-image-2.0"
+	case "muse-video2", "muse-video-2", "muse-video-2.0":
+		return "muse/muse-video-2.0"
+	}
+	return ""
 }
 
 // ApplyInvalidation drops resolved routes after any change to routes, aliases,

@@ -192,6 +192,8 @@ export async function createVideo(input: {
   generateAudio?: boolean;
   referenceImages?: Array<{ url?: string; fileId?: string }>;
   referenceVoiceIds?: string[];
+  referenceVideos?: string[];
+  audioURLs?: string[];
   duration: number;
   aspectRatio: string;
   resolution: string;
@@ -217,6 +219,8 @@ export async function createVideo(input: {
       return { url: item.url };
     });
   }
+  if (input.referenceVideos?.length) body.reference_videos = input.referenceVideos.map((url) => ({ url }));
+  if (input.audioURLs?.length) body.audios = input.audioURLs;
   if (input.referenceVoiceIds && input.referenceVoiceIds.length > 0) {
     body.reference_audios = input.referenceVoiceIds.map((voiceId) => ({ voice_id: voiceId }));
   }
@@ -239,6 +243,7 @@ export async function editVideo(input: {
   prompt: string;
   videoURL?: string;
   videoFileID?: string;
+  duration?: number;
   aspectRatio?: string;
   resolution?: string;
   signal?: AbortSignal;
@@ -252,6 +257,7 @@ export async function editVideo(input: {
         model: input.model,
         prompt: input.prompt,
         video: input.videoFileID ? { file_id: input.videoFileID } : { url: input.videoURL },
+        ...(input.duration ? { duration: input.duration } : {}),
         ...(input.aspectRatio ? { aspect_ratio: input.aspectRatio } : {}),
         ...(input.resolution ? { resolution: input.resolution } : {}),
       },
@@ -274,6 +280,7 @@ export async function extendVideo(input: {
   videoURL?: string;
   videoFileID?: string;
   duration?: number;
+  aspectRatio?: string;
   resolution?: string;
   signal?: AbortSignal;
 }): Promise<string> {
@@ -283,6 +290,7 @@ export async function extendVideo(input: {
     video: input.videoFileID ? { file_id: input.videoFileID } : { url: input.videoURL },
   };
   if (typeof input.duration === "number") body.duration = input.duration;
+  if (input.aspectRatio) body.aspect_ratio = input.aspectRatio;
   if (input.resolution) body.resolution = input.resolution;
   const payload = await publicApiRequest(
     input.apiKey,

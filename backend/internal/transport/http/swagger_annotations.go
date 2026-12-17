@@ -85,7 +85,8 @@ type SwaggerImageEditRequest struct {
 // Muse 与 Adobe kling-3.0-omni 也支持首帧与参考图组合，经典 Console / Build 保留首帧。
 // reference_videos（参考视频，url 或 file_id，单个最多 20 MiB）需提供 prompt。
 // Adobe Seedance 接受最多 3 个 MP4/QuickTime，不能与首尾帧同用；Muse 接受 MP4/MOV/WebM，
-// 每个不超过 120 秒，可与首帧、参考图同用，全部附件合计最多 10 个、100 MiB。
+// 每个不超过 120 秒，可与首帧、参考图、音频同用，全部附件合计最多 10 个、100 MiB。
+// Muse Video 2 支持生成、编辑与延长，4–30 秒（默认 6），720p，比例 21:9、16:9、4:3、1:1、3:4 或 9:16。
 // 编辑与延长（/v1/videos/edits、/v1/videos/extensions）需 prompt 与 video：Grok 走 Console
 // 的 grok-imagine-video（编辑不收 duration、比例、分辨率；延长 2–10 秒，默认 6）；Adobe 的
 // seedance-2.5 支持编辑与延长（延长 4–30 秒），kling-3.0-omni 支持编辑。
@@ -105,9 +106,13 @@ type SwaggerVideoGenerationRequest struct {
 	// Reference images: Console 1.5 accepts 14 alongside image; classic Console accepts 7, Build 8, both exclusive with image. Extra inputs are trimmed.
 	ReferenceImages []SwaggerVideoMediaInput `json:"reference_images,omitempty"`
 	ReferenceAudios []SwaggerVideoAudioInput `json:"reference_audios,omitempty"`
-	// Adobe Seedance: up to 3 MP4/MOV clips, no first/last frame. Muse: MP4/MOV/WebM, up to 120s each; first frame, images and videos total at most 10 attachments / 100 MiB. Each file is limited to 20 MiB.
+	// Adobe Seedance: up to 3 MP4/MOV clips, no first/last frame. Muse: MP4/MOV/WebM, up to 120s each; all inputs total at most 10 attachments / 100 MiB. Each file is limited to 20 MiB.
 	ReferenceVideos []SwaggerVideoMediaInput `json:"reference_videos,omitempty"`
 	Video           *SwaggerVideoMediaInput  `json:"video,omitempty"`
+	// Muse 的 HTTPS 音频地址，按 @Audio1、@Audio2 等引用，不是 voice_id。
+	Audios []string `json:"audios,omitempty"`
+	// 在生成接口用 edit 或 extend 编辑或续拍 video，省略源视频时取 reference_videos 中的第一个。
+	VideoMode string `json:"video_mode,omitempty" enums:"generate,edit,extend"`
 }
 
 // SwaggerVideoKeyframe 表示指定视频内部时刻的固定图片。

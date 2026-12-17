@@ -65,6 +65,30 @@ describe("administrator pinned-account requests", () => {
 });
 
 describe("video generation inputs", () => {
+  it("keeps Muse audio files distinct from voice IDs", async (t) => {
+    t.mock.method(globalThis, "fetch", async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      assert.deepEqual(body.reference_videos, [{ url: "https://example.com/v.mp4" }]);
+      assert.deepEqual(body.audios, ["https://example.com/a.wav"]);
+      assert.equal(body.reference_audios, undefined);
+      return Response.json({ request_id: "test" });
+    });
+    await createVideo({ model: "muse-video-2.0", apiKey: "test", prompt: "@Video1 @Audio1", referenceVideos: ["https://example.com/v.mp4"], audioURLs: ["https://example.com/a.wav"], aspectRatio: "21:9", duration: 30, resolution: "720p" });
+  });
+
+  it("sends Muse edit and extension parameters with the source", async (t) => {
+    const bodies: unknown[] = [];
+    t.mock.method(globalThis, "fetch", async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({ request_id: "test" });
+    });
+    const args = { model: "muse-video-2.0", apiKey: "test", prompt: "scene", videoFileID: "file", aspectRatio: "21:9", duration: 30, resolution: "720p" };
+    await editVideo(args);
+    await extendVideo(args);
+    const expected = { model: args.model, prompt: args.prompt, video: { file_id: "file" }, aspect_ratio: "21:9", duration: 30, resolution: "720p" };
+    assert.deepEqual(bodies, [expected, expected]);
+  });
+
   it("preserves last frames, ordered keyframes and all three audio states", async (t) => {
     for (const generateAudio of [undefined, false, true]) {
       const mock = t.mock.method(globalThis, "fetch", async (_url: string | URL | Request, init?: RequestInit) => {

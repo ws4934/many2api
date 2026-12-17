@@ -53,6 +53,8 @@ type VideoInput struct {
 	GenerateAudio *bool
 	// ReferenceVideoURLs are optional reference videos for generation.
 	ReferenceVideoURLs []string
+	// AudioURLs holds HTTPS audio references, separate from preset voice IDs.
+	AudioURLs []string
 	// ReferenceURLs are style/content references (official "reference_images").
 	ReferenceURLs []string
 	// ReferenceAudios are preset voice_ids for reference-to-video.
@@ -101,7 +103,7 @@ func (s *Service) CreateVideo(ctx context.Context, input VideoInput) (media.Job,
 	}
 	options := provider.VideoRequestOptions{
 		Operation: operation, AspectRatio: input.AspectRatio, Resolution: input.Resolution, HasImage: strings.TrimSpace(input.ImageURL) != "", HasLastFrame: hasLastFrame,
-		ReferenceImages: len(input.ReferenceURLs), ReferenceVideos: len(input.ReferenceVideoURLs), ReferenceAudios: len(input.ReferenceAudios),
+		ReferenceImages: len(input.ReferenceURLs), ReferenceVideos: len(input.ReferenceVideoURLs), ReferenceAudios: len(input.ReferenceAudios), AudioFiles: len(input.AudioURLs),
 		Duration:  input.Duration,
 		Keyframes: len(input.Keyframes), GenerateAudio: input.GenerateAudio,
 	}
@@ -111,7 +113,7 @@ func (s *Service) CreateVideo(ctx context.Context, input VideoInput) (media.Job,
 	}
 	inputs := videoInputs{
 		imageURL: input.ImageURL, lastFrameURL: input.LastFrameURL, referenceURLs: input.ReferenceURLs,
-		referenceVideoURLs: input.ReferenceVideoURLs, referenceAudios: input.ReferenceAudios, videoURL: input.VideoURL,
+		referenceVideoURLs: input.ReferenceVideoURLs, audioURLs: input.AudioURLs, referenceAudios: input.ReferenceAudios, videoURL: input.VideoURL,
 		keyframes: input.Keyframes, generateAudio: input.GenerateAudio,
 	}
 	// 图像与视频输入共用一个预算。

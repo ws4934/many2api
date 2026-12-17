@@ -2,23 +2,31 @@ import type { ModelRouteDTO } from "../../entities/model/types.ts";
 
 type VideoRoute = Pick<ModelRouteDTO, "provider" | "upstreamModel">;
 
+export const museVideoRatios = ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"];
+export const museVideoDurations = Array.from({ length: 27 }, (_, i) => String(i + 4));
+
+export function onlyMuseVideo(routes: readonly VideoRoute[]) {
+  return routes.length > 0 && routes.every((route) => route.provider === "muse");
+}
+
 // Public model names can be aliases, and multiple providers may share one name.
 // Match the actual targets; the gateway prefers routes that retain every input.
-export function videoInputPolicy(routes: readonly VideoRoute[]) {
+export function videoInputPolicy(routes: readonly VideoRoute[], hasFirstFrame = false) {
   const isConsole15 = (route: VideoRoute) => route.provider === "grok_console"
     && route.upstreamModel.replace(/^Console\//, "") === "grok-imagine-video-1.5";
   return {
-    maxReferenceImages: Math.max(1, ...routes.map((route) => route.provider === "grok_console" ? (isConsole15(route) ? 14 : 7) : route.provider === "grok_build" ? 8 : route.provider === "grok_web" ? 7 : 1)),
-    canCombineFirstFrame: routes.some((route) => isConsole15(route) || route.provider === "grok_web"),
+    maxReferenceImages: Math.max(1, ...routes.map((route) => route.provider === "grok_console" ? (isConsole15(route) ? 14 : 7) : route.provider === "grok_build" ? 8 : route.provider === "grok_web" ? 7 : route.provider === "muse" ? (hasFirstFrame ? 9 : 10) : 1)),
+    canCombineFirstFrame: routes.some((route) => isConsole15(route) || route.provider === "grok_web" || route.provider === "muse"),
     canReferenceVoices: routes.some(isConsole15),
     canPinFrames: routes.some(isConsole15),
     canGenerateAudio: routes.some((route) => route.provider === "grok_console"),
-    referenceDurationLimit: routes.length > 0 && routes.every((route) => route.provider === "grok_web" || route.provider === "grok_console" && !isConsole15(route)) ? 10 : 15,
+    referenceDurationLimit: onlyMuseVideo(routes) ? 30 : routes.length > 0 && routes.every((route) => route.provider === "grok_web" || route.provider === "grok_console" && !isConsole15(route)) ? 10 : 15,
   };
 }
 
 // Web uses asset roles, not the Console/API <IMAGE_n> prompt-token contract.
 export function videoReferenceLabel(routes: readonly VideoRoute[], index: number, hasFirstFrame: boolean): string {
+  if (onlyMuseVideo(routes)) return `@Image${index + (hasFirstFrame ? 2 : 1)}`;
   return routes.some((route) => route.provider === "grok_web")
     ? `#${index + 1}`
     : `<IMAGE_${index + (hasFirstFrame ? 1 : 0)}>`;

@@ -74,6 +74,7 @@ describe("unified image references", () => {
     assert.deepEqual(imageReferencePolicy([web20]), { limit: 5 });
     assert.deepEqual(imageReferencePolicy([{ ...web20, upstreamModel: "imagine-image-edit" }]), { limit: 8 });
     assert.deepEqual(imageReferencePolicy([web20, { provider: "grok_console", upstreamModel: "grok-imagine-image-2.0" }]), { limit: 3 });
+    assert.equal(imageReferencePolicy([{ provider: "muse", upstreamModel: "muse-image-2.0" }]).limit, 10);
     assert.equal(imageReferencePolicy([]).limit, 0);
   });
 

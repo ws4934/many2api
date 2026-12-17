@@ -86,26 +86,26 @@ func TestReferenceInputBudgets(t *testing.T) {
 	for i := range refs {
 		refs[i] = referenceURI("image/png", png)
 	}
-	if got, err := a.readInputs(context.Background(), refs, nil); err != nil || len(got) != 10 {
+	if got, err := a.readReferences(context.Background(), imageReferences(refs)); err != nil || len(got) != 10 {
 		t.Fatalf("ten images=%d %v", len(got), err)
 	}
-	if _, err := a.readInputs(context.Background(), append(refs, refs[0]), nil); err == nil {
+	if _, err := a.readReferences(context.Background(), imageReferences(append(refs, refs[0]))); err == nil {
 		t.Fatal("eleven attachments accepted")
 	}
 	large := make([]byte, media.MaxInputAssetBytes+1)
 	copy(large, png)
 	a.fetchRemote = func(context.Context, string) ([]byte, error) { return large, nil }
-	if _, err := a.readInputs(context.Background(), []string{"https://example.test/large.png"}, nil); err == nil {
+	if _, err := a.readReferences(context.Background(), imageReferences([]string{"https://example.test/large.png"})); err == nil {
 		t.Fatal("oversized input accepted")
 	}
 	large = large[:media.MaxInputAssetBytes]
 	for i := range refs {
 		refs[i] = "https://example.test/image.png"
 	}
-	if got, err := a.readInputs(context.Background(), refs[:5], nil); err != nil || len(got) != 5 {
+	if got, err := a.readReferences(context.Background(), imageReferences(refs[:5])); err != nil || len(got) != 5 {
 		t.Fatalf("100 MiB boundary=%d %v", len(got), err)
 	}
-	if _, err := a.readInputs(context.Background(), refs[:6], nil); err == nil {
+	if _, err := a.readReferences(context.Background(), imageReferences(refs[:6])); err == nil {
 		t.Fatal("over 100 MiB accepted")
 	}
 	if _, err := a.readAttachment(context.Background(), referenceURI("image/png", append(large, 0)), mediaImage); err == nil {
@@ -137,7 +137,7 @@ func TestMixedVideoReferencesAndRecovery(t *testing.T) {
 	if len(job.Inputs) != 2 || job.Inputs[0].MIME != "image/png" || job.Inputs[1].MIME != "video/mp4" {
 		t.Fatalf("inputs=%+v", job.Inputs)
 	}
-	if strings.Contains(job.Prompt, "first frame") || !strings.Contains(job.Prompt, "1 image(s), then 1 video(s)") || !strings.Contains(job.Prompt, "[视频N]") {
+	if strings.Contains(job.Prompt, "first frame") || !strings.Contains(job.Prompt, "[图1] / @Image1 = attachment 1") || !strings.Contains(job.Prompt, "[视频1] / @Video1 = attachment 2") {
 		t.Fatalf("prompt=%s", job.Prompt)
 	}
 	var saved videoCheckpoint

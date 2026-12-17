@@ -44,6 +44,14 @@ func badRequest(message string) *museError {
 	return &museError{status: http.StatusBadRequest, code: "invalid_request", message: message, requestScoped: true}
 }
 
+// Both IDs draw on the same rolling allowance. Do not cool down chat/images.
+type videoQuotaError struct{}
+
+func (*videoQuotaError) Error() string                  { return "Muse 视频滚动额度已用完，请稍后重试" }
+func (e *videoQuotaError) PublicErrorMessage() string   { return e.Error() }
+func (*videoQuotaError) HTTPStatusCode() int            { return http.StatusTooManyRequests }
+func (*videoQuotaError) ExhaustedVideoModels() []string { return []string{modelVideo, modelVideo2} }
+
 // classify maps an engine or session error to a museError; unknown errors stay
 // as they are (transport-like: the gateway penalizes the account and fails over).
 func classify(err error) error {

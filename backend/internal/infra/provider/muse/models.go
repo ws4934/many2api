@@ -5,12 +5,14 @@ import (
 	modeldomain "github.com/chenyme/grok2api/backend/internal/domain/model"
 )
 
-// The muse.ai web agent picks its own model, so the catalog names the three
-// things it can do. Every account serves all of them.
+// The versioned IDs and the original IDs use the same Muse web agent.
+// Keep distinct catalog routes so operators can price and enable them independently.
 const (
-	modelChat  = "muse-spark"
-	modelImage = "muse-image"
-	modelVideo = "muse-video"
+	modelChat   = "muse-spark"
+	modelImage  = "muse-image"
+	modelVideo  = "muse-video"
+	modelImage2 = "muse-image-2.0"
+	modelVideo2 = "muse-video-2.0"
 )
 
 // quotaModeWeekly is the weekly usage limit of the Settings → Usage panel,
@@ -29,5 +31,8 @@ func Routes() []modeldomain.Route {
 		route(modelImage, modeldomain.CapabilityImage),
 		route(modelImage, modeldomain.CapabilityImageEdit),
 		route(modelVideo, modeldomain.CapabilityVideo),
+		route(modelImage2, modeldomain.CapabilityImage),
+		route(modelImage2, modeldomain.CapabilityImageEdit),
+		route(modelVideo2, modeldomain.CapabilityVideo),
 	}
 }

@@ -94,6 +94,8 @@ func newTestAdapter(t *testing.T, fake *fakeEngine) (*Adapter, account.Credentia
 	assets := &assetStub{}
 	adapter := NewAdapter(Config{}, infraegress.NewManager(egressRepositoryStub{}, cipher), cipher, assets, nil)
 	adapter.engine = fake
+	// Unit tests must opt in to local HTTP fixtures, never the live endpoints.
+	adapter.sessionURL, adapter.wakeURL = "", ""
 	encrypted, err := adapter.encryptJar(testJar)
 	if err != nil {
 		t.Fatal(err)
@@ -205,7 +207,7 @@ func TestAccountKeepsItsBrowserIdentity(t *testing.T) {
 	defer server.Close()
 	fake := &fakeEngine{chat: func(chatTurn, func(string) error) (string, error) { return "ok", nil }}
 	adapter, credential, _ := newTestAdapter(t, fake)
-	adapter.sessionURL = server.URL
+	adapter.sessionURL, adapter.wakeURL = server.URL, server.URL+"/wake"
 	ctx := context.Background()
 
 	seed, err := adapter.PrepareImportedCredential(ctx, provider.CredentialSeed{SourceKey: "muse:x", RefreshToken: jarJSON(testJar)})

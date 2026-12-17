@@ -66,7 +66,7 @@ import {
 } from "@/features/creative-console/creative-console-history";
 import { resolveVoice } from "@/features/creative-console/creative-console-voice";
 import { imageGenerationParams, imageGenerationPolicy, imageReferencePolicy, parseImageReferenceURLs } from "@/features/creative-console/creative-console-image";
-import { parseVideoReferenceURL, snapshotVideoFrame, videoFrameIssue, videoInputPolicy, videoReferenceLabel, type VideoFrameInput, type VideoKeyframeInput, type VideoReferenceImage } from "@/features/creative-console/creative-console-video";
+import { museVideoDurations, museVideoRatios, onlyMuseVideo, parseVideoReferenceURL, snapshotVideoFrame, videoFrameIssue, videoInputPolicy, videoReferenceLabel, type VideoFrameInput, type VideoKeyframeInput, type VideoReferenceImage } from "@/features/creative-console/creative-console-video";
 import { VideoFrameControls } from "@/features/creative-console/creative-console-video-frames";
 import { getClientKeySecret, listClientKeys, type ClientKeyDTO } from "@/features/client-keys/client-keys-api";
 import { importVideoInputFromURL, listMediaAssets, uploadMediaInput } from "@/features/media/media-api";
@@ -1196,6 +1196,8 @@ function VideoPanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
   const [referenceImages, setReferenceImages] = useState<VideoReferenceImage[]>([]);
   const [referenceError, setReferenceError] = useState("");
   const [referenceVoiceId, setReferenceVoiceId] = useState("");
+  const [videoLinks, setVideoLinks] = useState("");
+  const [audioLinks, setAudioLinks] = useState("");
   const [lastFrame, setLastFrame] = useState<VideoFrameInput>();
   const [keyframes, setKeyframes] = useState<VideoKeyframeInput[]>([]);
   const [generateAudio, setGenerateAudio] = useState<boolean>();
@@ -1219,7 +1221,7 @@ function VideoPanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
   const operationModels = useMemo(() => {
     const eligible = (upstreams: string[]) => {
       const publicIDs = new Set(modelOptions
-        .filter((item) => item.capability === "video" && upstreams.includes(item.upstreamModel))
+        .filter((item) => item.capability === "video" && (item.provider === "muse" || upstreams.includes(item.upstreamModel)))
         .map((item) => item.publicId));
       return generateModels.filter((item) => publicIDs.has(item.publicId));
     };
@@ -1229,21 +1231,21 @@ function VideoPanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
   const activeModel = activeModels.some((item) => item.publicId === model)
     ? model
     : activeModels[0]?.publicId ?? "";
-  // Grok edits and extends without aspect ratio or resolution, by 2–10 s. A public model
-  // without a Grok target is served by Adobe: a resolution for edits and extensions,
-  // an aspect ratio for Kling edits, and 4–30 s extensions.
   const activeTargets = modelOptions.filter((item) => item.publicId === activeModel).map((item) => item.upstreamModel);
   const activeModelRoutes = modelOptions.filter((item) => item.publicId === activeModel);
-  const inputPolicy = videoInputPolicy(activeModelRoutes);
+  const hasFirstFrame = Boolean(imageURL.trim() || imageFileID);
+  const inputPolicy = videoInputPolicy(activeModelRoutes, hasFirstFrame);
+  const museTarget = onlyMuseVideo(activeModelRoutes);
+  const ratios: readonly string[] = museTarget ? museVideoRatios : videoAspectRatios;
+  const selectedRatio = ratios.includes(aspectRatio) ? aspectRatio : "16:9";
   const grokTarget = activeTargets.includes("Console/grok-imagine-video");
-  const extendDurations: readonly string[] = grokTarget ? videoExtendDurations : adobeVideoExtendDurations;
+  const extendDurations: readonly string[] = museTarget ? museVideoDurations : grokTarget ? videoExtendDurations : adobeVideoExtendDurations;
   const selectedExtendDuration = extendDurations.includes(extendDuration) ? extendDuration : "6";
-  const adobeOperation = action !== "generate" && activeModel !== "" && !grokTarget;
+  const adobeOperation = action !== "generate" && activeModel !== "" && !grokTarget && !museTarget;
   const klingEdit = action === "edit" && activeTargets.includes("adobe/kling/kling_v3_omni");
   const operationResolutions: readonly string[] = klingEdit ? ["720p", "1080p"] : ["480p", "720p"];
   const operationResolution = operationResolutions.includes(resolution) ? resolution : "720p";
   const operationAspectRatio = klingEditAspectRatios.includes(aspectRatio) ? aspectRatio : "16:9";
-  const operationParams = adobeOperation ? { resolution: operationResolution, ...(klingEdit ? { aspectRatio: operationAspectRatio } : {}) } : {};
 
   const voicesQuery = useQuery({
     // Same key as the voice panel's grok-voice-latest list, so the two panels share one request.
@@ -1255,7 +1257,6 @@ function VideoPanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
     staleTime: 60_000,
   });
   const voices = useMemo(() => voicesQuery.data ?? [], [voicesQuery.data]);
-  const hasFirstFrame = Boolean(imageURL.trim() || imageFileID);
   const hasReferenceImage = referenceImages.length > 0;
   const hasReferenceAudio = Boolean(referenceVoiceId.trim());
   const unsupportedVoice = hasReferenceAudio && !inputPolicy.canReferenceVoices;
@@ -1264,16 +1265,24 @@ function VideoPanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
     : hasReferenceAudio ? [{ voiceId: referenceVoiceId, name: voices.find((voice) => voice.voiceId === referenceVoiceId)?.name || referenceVoiceId }] : [];
   const hasExtraFrames = Boolean(lastFrame) || keyframes.length > 0;
   const hasPinnedFrame = hasFirstFrame || hasExtraFrames;
-  const isReferenceMode = hasReferenceImage || hasReferenceAudio || hasExtraFrames;
-  const generateResolutions = isReferenceMode ? videoResolutions.filter((item) => item !== "1080p") : videoResolutions;
-  const selectedVideoResolution = isReferenceMode && resolution === "1080p" ? "720p" : resolution;
-  const generateDurations: readonly string[] = isReferenceMode ? videoDurations.filter((value) => Number(value) <= inputPolicy.referenceDurationLimit) : videoDurations;
+  const clips = parseImageReferenceURLs(museTarget ? videoLinks : "");
+  const tracks = parseImageReferenceURLs(museTarget ? audioLinks : "");
+  const mediaCount = clips.urls.length + tracks.urls.length;
+  const mediaError = clips.invalid || tracks.invalid ? t("creativeConsole.mediaLinksInvalid")
+    : museTarget && mediaCount + referenceImages.length + Number(hasFirstFrame) > 10 ? t("creativeConsole.mediaLinksLimit") : "";
+  const isReferenceMode = mediaCount > 0 || hasReferenceImage || hasReferenceAudio || hasExtraFrames;
+  const generateResolutions = museTarget ? ["720p"] : isReferenceMode ? videoResolutions.filter((item) => item !== "1080p") : videoResolutions;
+  const selectedVideoResolution = museTarget || (isReferenceMode && resolution === "1080p") ? "720p" : resolution;
+  const generateDurations: readonly string[] = museTarget ? museVideoDurations : isReferenceMode ? videoDurations.filter((value) => Number(value) <= inputPolicy.referenceDurationLimit) : videoDurations;
   const selectedVideoDuration = generateDurations.includes(duration) ? duration : generateDurations.at(-1) ?? "6";
+  const operationParams = museTarget
+    ? { resolution: "720p", aspectRatio: selectedRatio, ...(action === "edit" ? { duration: Number(selectedVideoDuration) } : {}) }
+    : adobeOperation ? { resolution: operationResolution, ...(klingEdit ? { aspectRatio: operationAspectRatio } : {}) } : {};
   const inputConflict = hasFirstFrame && isReferenceMode && !inputPolicy.canCombineFirstFrame;
   const tooManyReferences = referenceImages.length > inputPolicy.maxReferenceImages;
   const frameIssue = videoFrameIssue(lastFrame, keyframes, Number(selectedVideoDuration), inputPolicy.canPinFrames);
   const unsupportedAudio = generateAudio !== undefined && !inputPolicy.canGenerateAudio;
-  const frameError = frameIssue ? t(`creativeConsole.videoFrameIssues.${frameIssue}`, { duration: selectedVideoDuration }) : unsupportedAudio ? t("creativeConsole.videoAudioUnsupported") : "";
+  const frameError = mediaError || (frameIssue ? t(`creativeConsole.videoFrameIssues.${frameIssue}`, { duration: selectedVideoDuration }) : unsupportedAudio ? t("creativeConsole.videoAudioUnsupported") : "");
 
   // Variables are the history record ID; the request itself reads the composer state captured at submit.
   const createMutation = useMutation<string, Error, string>({
@@ -1318,9 +1327,11 @@ function VideoPanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
           keyframes: stagedKeyframes,
           generateAudio,
           referenceImages: stagedReferences,
+          referenceVideos: clips.urls,
+          audioURLs: tracks.urls,
           referenceVoiceIds: nextReferenceVoice ? [nextReferenceVoice] : undefined,
           duration: Number(selectedVideoDuration),
-          aspectRatio,
+          aspectRatio: selectedRatio,
           resolution: selectedVideoResolution,
         });
       }
@@ -1368,7 +1379,7 @@ function VideoPanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
     const { params } = record;
     setAction(record.action);
     setPrompt(record.prompt);
-    if (record.action === "generate" && params.duration) setDuration(String(params.duration));
+    if (record.action !== "extend" && params.duration) setDuration(String(params.duration));
     if (params.aspectRatio) setAspectRatio(params.aspectRatio);
     if (params.resolution) setResolution(params.resolution);
     if (record.action === "extend" && params.duration) setExtendDuration(String(params.duration));
@@ -1435,12 +1446,14 @@ function VideoPanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
     },
   });
 
+  const hasVideoPrompt = Boolean(prompt.trim() || (hasPinnedFrame && !mediaCount));
+
   function submit(event: FormEvent): void {
     event.preventDefault();
     if (!apiKey || !activeModel || createMutation.isPending || uploadMutation.isPending || videoUploadMutation.isPending) return;
     if (action === "generate") {
       if (inputConflict || unsupportedVoice || tooManyReferences || referenceURL.trim() || frameError) return;
-      if ((!prompt.trim() && !hasPinnedFrame) || !validDuration(selectedVideoDuration)) return;
+      if (!hasVideoPrompt) return;
     } else {
       if (!prompt.trim() || (!sourceVideoURL.trim() && !sourceVideoFileID)) return;
     }
@@ -1451,7 +1464,7 @@ function VideoPanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
       prompt: prompt.trim(),
       model: activeModel,
       params: action === "generate"
-        ? { duration: Number(selectedVideoDuration), aspectRatio, resolution: selectedVideoResolution,
+        ? { duration: Number(selectedVideoDuration), aspectRatio: selectedRatio, resolution: selectedVideoResolution,
           ...(lastFrame ? { lastFrame: snapshotVideoFrame(lastFrame) } : {}),
           ...(keyframes.length ? { keyframes: keyframes.map((frame) => ({ ...snapshotVideoFrame(frame), timestampSeconds: Number(frame.timestamp) })) } : {}),
           ...(generateAudio !== undefined ? { generateAudio } : {}),
@@ -1481,7 +1494,7 @@ function VideoPanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
       : t("creativeConsole.extendVideo");
   const canSubmit = Boolean(apiKey && activeModel && !createMutation.isPending && !uploadMutation.isPending && !videoUploadMutation.isPending
     && (action === "generate"
-      ? ((prompt.trim() || hasPinnedFrame) && validDuration(selectedVideoDuration) && !inputConflict && !unsupportedVoice && !tooManyReferences && !referenceURL.trim() && !frameError)
+      ? (hasVideoPrompt && !inputConflict && !unsupportedVoice && !tooManyReferences && !referenceURL.trim() && !frameError)
       : prompt.trim() && (sourceVideoURL.trim() || sourceVideoFileID)));
 
   return (
@@ -1634,7 +1647,24 @@ function VideoPanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
                   <SelectTrigger className={cn("h-8 w-auto gap-1.5 border-0 bg-transparent px-2 shadow-none", generateAudio === false && "bg-secondary/70")} aria-label={t("creativeConsole.videoAudio")}><AudioLines className="size-3.5" /><SelectValue /></SelectTrigger>
                   <SelectContent><SelectItem value="auto">{t("creativeConsole.videoAudioAuto")}</SelectItem><SelectItem value="true" disabled={!inputPolicy.canGenerateAudio}>{t("creativeConsole.videoAudioOn")}</SelectItem><SelectItem value="false" disabled={!inputPolicy.canGenerateAudio}>{t("creativeConsole.videoAudioOff")}</SelectItem></SelectContent>
                 </Select> : null}
-                <Select value={referenceVoiceId || "__none__"} onValueChange={(value) => setReferenceVoiceId(value === "__none__" ? "" : value)} disabled={!inputPolicy.canReferenceVoices && !hasReferenceAudio}>
+                {museTarget ? (
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <Button type="button" variant="ghost" size="sm" className={cn("h-8 gap-1.5 px-2 font-normal", mediaCount > 0 && "bg-secondary/70")}>
+                        <Video />{t("creativeConsole.mediaLinks")}{mediaCount ? ` · ${mediaCount}` : ""}
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent align="start" className="grid w-80 gap-2 p-3">
+                      <label className="text-sm font-medium" htmlFor="muse-clips">{t("creativeConsole.referenceClips")} · @Video1</label>
+                      <Textarea id="muse-clips" value={videoLinks} onChange={(e) => setVideoLinks(e.target.value)} placeholder="https://…/clip.mp4" className="min-h-16 text-sm" />
+                      <label className="text-sm font-medium" htmlFor="muse-tracks">{t("creativeConsole.referenceTracks")} · @Audio1</label>
+                      <Textarea id="muse-tracks" value={audioLinks} onChange={(e) => setAudioLinks(e.target.value)} placeholder="https://…/track.mp3" className="min-h-16 text-sm" />
+                      <p className="text-xs text-muted-foreground">{t("creativeConsole.mediaLinksHint")}</p>
+                      {mediaError ? <p role="alert" className="text-sm text-destructive">{mediaError}</p> : null}
+                    </PopoverContent>
+                  </Popover>
+                ) : null}
+                {inputPolicy.canReferenceVoices || hasReferenceAudio ? <Select value={referenceVoiceId || "__none__"} onValueChange={(value) => setReferenceVoiceId(value === "__none__" ? "" : value)} disabled={!inputPolicy.canReferenceVoices && !hasReferenceAudio}>
                   <SelectTrigger className={cn("h-8 w-auto gap-1.5 border-0 bg-transparent px-2 shadow-none", hasReferenceAudio && "bg-secondary/70")} aria-label={t("creativeConsole.referenceVoice")}>
                     <AudioLines className="size-3.5" />
                     <SelectValue placeholder={t("creativeConsole.referenceVoiceShort")} />
@@ -1645,7 +1675,7 @@ function VideoPanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
                       <SelectItem key={voice.voiceId} value={voice.voiceId} disabled={!inputPolicy.canReferenceVoices}>{voice.name || voice.voiceId}</SelectItem>
                     ))}
                   </SelectContent>
-                </Select>
+                </Select> : null}
                 </>
               ) : (
                 <Popover>
@@ -1686,12 +1716,14 @@ function VideoPanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
                   </PopoverContent>
                 </Popover>
               )}
-              {action === "generate" ? (
-                <>
-                  <CompactSelect value={selectedVideoDuration} options={generateDurations} onChange={setDuration} ariaLabel={t("creativeConsole.duration")} suffix="s" icon={<Clock3 />} />
-                  <CompactSelect value={aspectRatio} options={videoAspectRatios} onChange={setAspectRatio} ariaLabel={t("creativeConsole.aspectRatio")} icon={<TvMinimal />} />
-                  <CompactSelect value={selectedVideoResolution} options={generateResolutions} onChange={setResolution} ariaLabel={t("creativeConsole.resolution")} icon={<ImageUpscale />} />
-                </>
+              {action === "generate" || (museTarget && action === "edit") ? (
+                <CompactSelect value={selectedVideoDuration} options={generateDurations} onChange={setDuration} ariaLabel={t("creativeConsole.duration")} suffix="s" icon={<Clock3 />} />
+              ) : null}
+              {action === "generate" || museTarget ? (
+                <CompactSelect value={selectedRatio} options={ratios} onChange={setAspectRatio} ariaLabel={t("creativeConsole.aspectRatio")} icon={<TvMinimal />} />
+              ) : null}
+              {action === "generate" && !museTarget ? (
+                <CompactSelect value={selectedVideoResolution} options={generateResolutions} onChange={setResolution} ariaLabel={t("creativeConsole.resolution")} icon={<ImageUpscale />} />
               ) : null}
               {action === "extend" ? (
                 <CompactSelect value={selectedExtendDuration} options={extendDurations} onChange={setExtendDuration} ariaLabel={t("creativeConsole.extendDuration")} suffix="s" icon={<Clock3 />} />
@@ -2248,11 +2280,6 @@ function RetryableError({ message, onRetry }: { message: string; onRetry: () => 
 function isUsableKey(key: ClientKeyDTO): boolean {
   if (!key.enabled) return false;
   return !key.expiresAt || new Date(key.expiresAt).getTime() > Date.now();
-}
-
-function validDuration(value: string): boolean {
-  const duration = Number(value);
-  return Number.isInteger(duration) && duration >= 1 && duration <= 15;
 }
 
 // Grok routes speak the xAI dialect (search tools, reasoning controls, aspect_ratio/resolution images);

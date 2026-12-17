@@ -21,7 +21,7 @@
 | Grok Console | `grok_console` | Responses、Chat Completions、Messages | 支持 | 无 | 生成；经典视频模型另支持编辑、延长 | TTS、STT、Realtime |
 | ChatGPT | `chatgpt` | Responses、Chat Completions、Messages | 支持 | Web 图片支持；`codex-*` 图片不支持 | 无 | TTS、STT |
 | Adobe Firefly | `adobe` | 无 | 支持 | 支持 | 生成；部分模型支持编辑、延长 | 无 |
-| Muse | `muse` | Responses、Chat Completions、Messages | 支持 | 无 | 生成，可凭对话路径恢复 | 无；对话可读取音频附件 |
+| Muse | `muse` | Responses、Chat Completions、Messages | 支持 | 无 | 生成、编辑、续拍，可凭对话路径恢复 | 无；对话可读取音频附件 |
 
 “可恢复图片任务”指实现了 `AsyncImageAdapter` 的持久任务，不是 SSE 流式响应。所有视频生成通过异步视频任务接口提交；是否能安全恢复还取决于 Provider 是否已记录上游任务或对话。
 
@@ -203,7 +203,7 @@ Build 从上游 `/v1/models` 同步模型。以下条目是代码的已知模型
 
 | 模型 | 能力 | 编辑输入图上限 | API 目标输出 `n` | 比例／尺寸 | 流式／蒙版 |
 |---|---|---:|---|---|---|
-| `muse-image` | 生成＋编辑 | 10 | 1–10；每次网页请求 1 张，网关拆分 | 通过提示词表达比例、size、resolution；不承诺固定像素 | 均不支持 |
+| `muse-image-2.0`、`muse-image` | 生成＋编辑 | 10 | 1–10；每次网页请求 1 张，网关拆分 | 通过提示词表达比例、size、resolution；不承诺固定像素 | 均不支持 |
 
 超过 10 张保留前 10 张。历史运行记录有约 1600 像素宽的 WebP 成品，不能据此把任意 `size` 参数当成硬尺寸保证。音频、文档附件支持在 Muse 对话入口，尚未扩展为 Images API 的编辑素材。
 
@@ -221,13 +221,13 @@ Build 从上游 `/v1/models` 同步模型。以下条目是代码的已知模型
 | Web：`grok-imagine-video` | 1–15；默认 8；有参考图最多 10 | 480p／720p；默认 720p | 首帧 1；无尾帧、关键帧 | 参考图 ≤7，可与首帧同用，图片合计最多 8；不收参考视频 | 均不支持 |
 | Console：`grok-imagine-video` | 文生／首帧模式 1–15；参考图模式 1–10；默认 8 | 480p／720p；默认 720p | 首帧 1；无尾帧、关键帧 | 参考图 ≤7；不能与首帧同用；不收参考视频 | 编辑支持；延长 2–10，默认 6 |
 | Console：`grok-imagine-video-1.5` | 1–15；默认 8 | 480p／720p；纯文本或仅首帧可 1080p | 首帧 1、尾帧 1、内部关键帧 ≤4 | 参考图 ≤14，可叠加首尾帧／关键帧，图片合计最多 20；不收参考视频 | 均不支持 |
-| Muse：`muse-video` | 请求对齐到 1–15；默认 5；实际由 agent 决定 | 按 720p 处理 | 显式首帧 1；无尾帧、关键帧 | 首帧＋参考图＋参考视频合计 ≤10 | 均不支持 |
+| Muse：`muse-video-2.0`、`muse-video` | 请求对齐到 4–30；默认 6；实际由 agent 决定 | 按 720p 处理 | 显式首帧 1；无尾帧、关键帧 | 首帧、参考图、视频、音频合计 ≤10 | 编辑、延长均支持 |
 
 共同与例外规则：
 
 - Muse 视频使用可观察阶段映射进度：提示已发送／恢复会话为 20，收到 agent 回复为 40，结果附件出现为 60，成品下载且排除上传原件后为 90；归档并完成任务后才为 100。这些是阶段值，不是上游渲染百分比。
 - Muse 同样使用后端平滑，最多领先最近阶段值 15 个百分点，未完成最多 99%。没有新阶段就停在当前上限；“已生成”的回复文字不会被当成文件交付。新生成重置进度，恢复原任务不重复提交，也不回退已记录进度。
-- Grok 视频比例：`1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3`；默认 `16:9`。Muse 为 `16:9, 9:16, 1:1, 4:3, 3:4`。
+- Grok 视频比例：`1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3`；默认 `16:9`。Muse 为 `21:9, 16:9, 4:3, 1:1, 3:4, 9:16`。
 - **Build 视频 1.5 要求 Super**，Free／Unknown 账号能力同步时会移除该模型；Console 视频 1.5 的目录不要求付费套餐，但仍受账号预算和上游授权限制。
 - Build 与经典 Console 同时收到首帧、参考素材时，归一化保留首帧并清掉参考模式。Build 可发送最多 3 个 `reference_audios.voice_id`，不能与首帧同用，实际权限由上游决定。
 - Console 1.5 可发送最多 3 个 `voice_id`，可单独使用或与图片输入组合；该权限可能需要上游团队开通。经典 Console 忽略参考音色。**voice ID 不是音频文件 URL。**
@@ -235,7 +235,7 @@ Build 从上游 `/v1/models` 同步模型。以下条目是代码的已知模型
 - 只有 Console 生成视频开放 `generate_audio`：true 有声、false 静音，省略用上游默认。其他渠道不能据“视频可能有音轨”推断该开关可用。
 - **Web Basic 账号实际时长还受 `provider.web.freeVideoDurationCap` 限制，默认最多 6 秒，可配置 1–15。**有参考图时仍最多 10 秒；按更小上限执行。
 - Web 不使用 `reference_audios`；单张参考图仍发送 `useFirstFrame=false`，不会自动变成首帧。
-- Muse 参考视频支持 MP4／MOV／WebM，每个最长 120 秒。纯图片超量会截断；包含参考视频且总附件超过 10 个则报错。参考音色忽略；生成时长与输出尺寸不能硬保证，历史记录中请求 5 秒也曾得到 10 秒。
+- Muse 参考视频支持 MP4／MOV／WebM，每个最长 120 秒。纯图片超量会截断；包含视频或音频且总附件超过 10 个则报错。`audios` 接收 HTTPS 音频地址，忽略预设音色；生成时长与输出尺寸不能硬保证，历史记录中请求 5 秒也曾得到 10 秒。
 - 经典 Console 视频编辑不接受 duration、比例、分辨率作为有效控制参数；延长不使用比例、分辨率。编辑／延长均以 `video` 提供源视频。
 
 来源：[Grok 视频公共映射](backend/internal/infra/provider/grok/video.go)、[Build 视频](backend/internal/infra/provider/grok/cli/video.go)、[Web 视频](backend/internal/infra/provider/grok/web/video.go)、[Console 策略](backend/internal/infra/provider/grok/console/definition.go)、[Muse 视频](backend/internal/infra/provider/muse/video.go)。
@@ -312,7 +312,7 @@ ChatGPT 语音路由会加入所有账号的可调度能力；实际请求仍可
 
 ## 7. 覆盖范围与维护
 
-- 固定目录：Grok Web **9** 个、Grok Console **15** 个、ChatGPT 图片／语音 **10** 个、Adobe **15** 个、Muse **3** 个，共 **52** 个渠道模型条目。一个模型同时支持生成与编辑时只算一个名称。
+- 固定目录：Grok Web **9** 个、Grok Console **15** 个、ChatGPT 图片／语音 **10** 个、Adobe **15** 个、Muse **5** 个，共 **54** 个渠道模型条目。一个模型同时支持生成与编辑时只算一个名称。
 - Build 对话、ChatGPT 对话按账号动态发现；部署新增的自定义路由不在固定表中。
 - `-low`／`-medium`／`-high`／`-xhigh` 等 effort 别名，以及旧版 `*-console` 等兼容名，不作为独立能力模型重复计数。别名只在对应渠道／模型确实支持时生效。
 - 新增模型或修改限制时，同步更新本表、对应 Provider 的目录／归一化测试。目录与接口组织方式见 [PROVIDERS.md](PROVIDERS.md)。

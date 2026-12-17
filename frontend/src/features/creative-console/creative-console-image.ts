@@ -38,7 +38,7 @@ export function imageGenerationPolicy(routes: readonly ImageRoute[]): ImageGener
 export function imageReferencePolicy(editRoutes: readonly ImageRoute[]) {
   return {
     limit: editRoutes.length === 0 ? 0 : Math.min(...editRoutes.map((route) => route.provider === "grok_console" ? 3
-      : route.provider === "grok_web" && route.upstreamModel === "grok-imagine-image-2.0" ? 5 : route.provider === "muse" ? 4 : 8)),
+      : route.provider === "grok_web" && route.upstreamModel === "grok-imagine-image-2.0" ? 5 : route.provider === "muse" ? 10 : 8)),
   };
 }
 

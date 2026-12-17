@@ -40,12 +40,12 @@ func (a *Adapter) GenerateImage(ctx context.Context, request provider.ImageGener
 
 func (a *Adapter) EditImage(ctx context.Context, request provider.ImageEditRequest) (*provider.Response, error) {
 	// Keep the first images when a caller sends more than the composer takes.
-	refs := request.ImageURLs[:min(len(request.ImageURLs), maxInputAttachments)]
-	inputs, err := a.readInputs(ctx, refs, nil)
+	refs := imageReferences(request.ImageURLs[:min(len(request.ImageURLs), maxInputAttachments)])
+	inputs, err := a.readReferences(ctx, refs)
 	if err != nil {
 		return failureResponse("", err)
 	}
-	prompt := "Edit the image attached to this message as described below. Use only the attached images, not earlier pictures. Reply with the edited image."
+	prompt := "Edit the image attached to this message as described below. Use only the attached images, not earlier pictures. Reply with the edited image." + referenceLegend(refs)
 	return a.drawImage(ctx, request.Credential, withShape(prompt, request.AspectRatio, request.Size, request.Resolution)+"\n\n"+request.Prompt, inputs, request.ResponseFormat)
 }
 

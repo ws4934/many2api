@@ -260,6 +260,8 @@ Web 账号工具支持接受协议、设置对应 20–40 岁的随机生日和�
 
 Build 模型根据每个账号的实际能力动态发现；Web、Console、Adobe、Muse 使用内置目录；ChatGPT 的对话模型按账号同步，图片和语音模型使用内置目录。管理端“模型路由”展示 Provider 前缀、接口能力和支持账号数；客户端应以 `GET /v1/models` 返回的当前可服务模型为准。
 
+在“模型路由”修改公开名后，重启、升级和模型同步都会保留该名称。改回当前目录默认名后，路由会重新跟随目录改名。如果新增模型与自定义名称在同一来源、同一能力下重名，请先改名让出该名称，再重启服务加载新模型。
+
 ### Grok Build
 
 Build 不使用全局固定模型清单。账号同步会读取上游 `/models`，不同账号、订阅等级或灰度批次可能返回不同模型，网关按账号能力参与调度，不会用单个账号覆盖全局目录。
@@ -330,13 +332,15 @@ Adobe 是纯媒体 Provider：图片生成与编辑（Nano Banana、GPT Image）
 
 ### Muse
 
-[Muse](https://muse.ai)（Meta）没有公开 API：网页与每个账号的云端 VM 之间走加密 WebSocket。网关通过无头 Chrome sidecar（`docker compose --profile muse up -d`）驱动网页，每个请求使用独立的浏览器上下文。比 API 类 Provider 慢：页面加载 2–7 秒，对话首字 7–15 秒，生图约 30 秒，视频约 1–2 分钟。
+[Muse](https://muse.ai)（Meta）的网页与每个账号的云端 VM 之间走加密 WebSocket。网关通过无头 Chrome sidecar（`docker compose --profile muse up -d`）驱动网页，每个请求使用独立的浏览器上下文。比 API 类 Provider 慢：页面加载 2–7 秒，对话首字 7–15 秒，生图约 30 秒，视频约 1–2 分钟。
 
 | 模型 | 类型 | 网关接口能力 |
 | :-- | :-- | :-- |
 | `muse-spark` | 对话 | Chat Completions、Responses、Messages；回复转回 Markdown；最后一条用户消息里的图片作为附件上传；忽略客户端工具 |
-| `muse-image` | 图片、图片编辑 | Images Generations 与 Edits，每次一张，输出 WebP；比例取自 `aspect_ratio` 或 `size` |
-| `muse-video` | 视频 | 文生视频、首帧图片、最多 4 张参考图片（`reference_images`），或首帧加最多 3 张参考图，720p；支持 9:16 与 16:9；时长由 agent 决定，为 5 或 10 秒 |
+| `muse-image-2.0`、`muse-image` | 图片生成、编辑 | 最多 10 张输入图，可在提示词里用 `@Image1`、`@Image2` 等指定图片 |
+| `muse-video-2.0`、`muse-video` | 视频生成、编辑、续拍 | 4–30 秒（默认 6 秒），720p，支持 21:9 等六种画幅。首帧、图片、视频、音频共计最多 10 个附件 |
+
+新旧 ID 共用 Muse 网页通道，模型由网页自动选择。`muse-image-2` 和 `muse-video-2` 分别指向对应的 2.0 路由。
 
 所有 Muse 路由消费同一个每周用量窗口，数值读自账号的用量面板。每个账号固定一个桌面 Chrome 身份和一个美国时区；登录 Cookie 在过期前约一天自动续期，续期时顺带唤醒挂起的云端 VM。部署和限制见 [PROVIDERS.md](./PROVIDERS.md)。
 

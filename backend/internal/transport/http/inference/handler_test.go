@@ -2077,3 +2077,19 @@ func TestVideoContentHeadRequiresAuthAndSkipsBody(t *testing.T) {
 		}
 	}
 }
+
+func TestMuseVideoMode(t *testing.T) {
+	for mode, want := range map[string]string{"edit": "edit", "RESTYLE": "edit", "续拍": "extend", "extend": "extend"} {
+		r := videoGenerationRequest{VideoMode: mode, Videos: []videoGenerationImage{{URL: "source"}, {URL: "ref"}}, Images: []videoGenerationImage{{URL: "image"}}}.adapted()
+		op, err := r.applyVideoMode()
+		if err != nil || op != want || r.Video == nil || r.Video.URL != "source" || len(r.ReferenceVideos) != 1 || r.ReferenceVideos[0].URL != "ref" || len(r.ReferenceImages) != 1 {
+			t.Fatalf("%s: %+v %v", mode, r, err)
+		}
+	}
+	for _, mode := range []string{"edit", "extend", "bogus"} {
+		r := videoGenerationRequest{VideoMode: mode}
+		if _, err := r.applyVideoMode(); err == nil {
+			t.Fatalf("%s accepted without source", mode)
+		}
+	}
+}

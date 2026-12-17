@@ -1821,6 +1821,13 @@ const docTemplate = `{
                     "type": "string",
                     "example": "16:9"
                 },
+                "audios": {
+                    "description": "Muse 的 HTTPS 音频地址，按 @Audio1、@Audio2 等引用，不是 voice_id。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "duration": {
                     "type": "integer",
                     "example": 8
@@ -1870,7 +1877,7 @@ const docTemplate = `{
                     }
                 },
                 "reference_videos": {
-                    "description": "Adobe Seedance: up to 3 MP4/MOV clips, no first/last frame. Muse: MP4/MOV/WebM, up to 120s each; first frame, images and videos total at most 10 attachments / 100 MiB. Each file is limited to 20 MiB.",
+                    "description": "Adobe Seedance: up to 3 MP4/MOV clips, no first/last frame. Muse: MP4/MOV/WebM, up to 120s each; all inputs total at most 10 attachments / 100 MiB. Each file is limited to 20 MiB.",
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/httpserver.SwaggerVideoMediaInput"
@@ -1882,6 +1889,15 @@ const docTemplate = `{
                 },
                 "video": {
                     "$ref": "#/definitions/httpserver.SwaggerVideoMediaInput"
+                },
+                "video_mode": {
+                    "description": "在生成接口用 edit 或 extend 编辑或续拍 video，省略源视频时取 reference_videos 中的第一个。",
+                    "type": "string",
+                    "enum": [
+                        "generate",
+                        "edit",
+                        "extend"
+                    ]
                 }
             }
         },

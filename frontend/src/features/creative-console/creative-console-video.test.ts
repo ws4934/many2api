@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { parseVideoReferenceURL, snapshotVideoFrame, videoFrameIssue, videoInputPolicy, videoReferenceLabel } from "./creative-console-video.ts";
+import { museVideoDurations, museVideoRatios, onlyMuseVideo, parseVideoReferenceURL, snapshotVideoFrame, videoFrameIssue, videoInputPolicy, videoReferenceLabel } from "./creative-console-video.ts";
 
 describe("video reference input policy", () => {
   const console15 = { provider: "grok_console", upstreamModel: "Console/grok-imagine-video-1.5" };
@@ -71,4 +71,17 @@ describe("pinned video frames", () => {
     assert.deepEqual(snapshotVideoFrame({ url: "data:image/png;base64,AAAA" }), {});
     assert.deepEqual(snapshotVideoFrame(image), image);
   });
+});
+
+it("offers Muse Video 2 shapes and numbers references after the first frame", () => {
+  const routes = [{ provider: "muse", upstreamModel: "muse/muse-video-2.0" }];
+  assert.ok(onlyMuseVideo(routes));
+  assert.equal(videoInputPolicy(routes).maxReferenceImages, 10);
+  assert.equal(videoInputPolicy(routes, true).maxReferenceImages, 9);
+  assert.ok(videoInputPolicy(routes).canCombineFirstFrame);
+  assert.equal(videoReferenceLabel(routes, 0, true), "@Image2");
+  assert.deepEqual(museVideoRatios, ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]);
+  assert.equal(museVideoDurations[0], "4");
+  assert.equal(museVideoDurations.at(-1), "30");
+  assert.equal(onlyMuseVideo([...routes, { provider: "grok_web", upstreamModel: "grok-imagine-video" }]), false);
 });

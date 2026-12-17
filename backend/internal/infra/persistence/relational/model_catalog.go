@@ -13,6 +13,11 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+type catalogRouteKey struct {
+	value      string
+	capability model.Capability
+}
+
 func (r *ModelRepository) UpsertDiscovered(ctx context.Context, provider account.Provider, upstreamModels []string) error {
 	changed := false
 	err := r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -20,14 +25,13 @@ func (r *ModelRepository) UpsertDiscovered(ctx context.Context, provider account
 		if err := tx.Where("provider = ?", provider).Find(&existing).Error; err != nil {
 			return err
 		}
-		type managedRouteKey struct {
-			publicID   string
-			capability model.Capability
-		}
-		publicIDs := make(map[managedRouteKey]bool, len(existing))
+		publicIDs := make(map[catalogRouteKey]bool, len(existing))
+		upstreams := make(map[catalogRouteKey]bool, len(existing))
 		for _, row := range existing {
 			if row.Origin != string(model.OriginManual) {
-				publicIDs[managedRouteKey{publicID: row.PublicID, capability: model.Capability(row.Capability)}] = true
+				capability := model.Capability(row.Capability)
+				publicIDs[catalogRouteKey{row.PublicID, capability}] = true
+				upstreams[catalogRouteKey{row.UpstreamModel, capability}] = true
 			}
 		}
 		rows := make([]modelRouteModel, 0, len(upstreamModels))
@@ -37,10 +41,10 @@ func (r *ModelRepository) UpsertDiscovered(ctx context.Context, provider account
 			if !ok {
 				return fmt.Errorf("Provider %s 发现了无效模型 ID %q", provider, localID)
 			}
-			// Managed routes are idempotent by canonical public_id and capability.
-			// Manual targets with the same name remain independent pool members.
-			key := managedRouteKey{publicID: publicID, capability: capability}
-			if publicIDs[key] {
+			// Renaming one capability of a shared name leaves no compatibility
+			// alias. Its managed upstream is still present; never recreate it.
+			key := catalogRouteKey{publicID, capability}
+			if publicIDs[key] || upstreams[catalogRouteKey{upstreamModel, capability}] {
 				continue
 			}
 			// A discovered model whose canonical public ID is already reserved as
@@ -54,7 +58,7 @@ func (r *ModelRepository) UpsertDiscovered(ctx context.Context, provider account
 				return err
 			}
 			publicIDs[key] = true
-			rows = append(rows, modelRouteModel{PublicID: publicID, Provider: string(provider), UpstreamModel: upstreamModel, Capability: string(capability), Origin: string(model.OriginDiscovered), Enabled: true})
+			rows = append(rows, modelRouteModel{PublicID: publicID, CatalogPublicID: publicID, Provider: string(provider), UpstreamModel: upstreamModel, Capability: string(capability), Origin: string(model.OriginDiscovered), Enabled: true})
 		}
 		if len(rows) > 0 {
 			// Concurrent discovery is guarded by the managed-route partial unique index.
@@ -145,8 +149,15 @@ func (r *ModelRepository) UpsertRoutes(ctx context.Context, values []model.Route
 				return fmt.Errorf("模型路由目录包含无效条目")
 			}
 			var existing modelRouteModel
-			err := tx.Where("public_id = ? AND capability = ? AND origin <> ?", value.PublicID, value.Capability, model.OriginManual).First(&existing).Error
+			err := tx.Where("provider = ? AND capability = ? AND origin <> ?", value.Provider, value.Capability, model.OriginManual).
+				Where("public_id = ? OR catalog_public_id = ? OR (catalog_public_id = '' AND upstream_model = ?)", value.PublicID, value.PublicID, value.UpstreamModel).
+				First(&existing).Error
 			if err == nil {
+				if existing.CatalogPublicID == "" {
+					if err := tx.Model(&existing).UpdateColumn("catalog_public_id", value.PublicID).Error; err != nil {
+						return err
+					}
+				}
 				continue
 			}
 			if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -159,7 +170,7 @@ func (r *ModelRepository) UpsertRoutes(ctx context.Context, values []model.Route
 			if value.Provider == account.ProviderWeb {
 				fallbackOrigin = model.OriginCatalog
 			}
-			row := modelRouteModel{PublicID: value.PublicID, Provider: string(value.Provider), UpstreamModel: value.UpstreamModel, Capability: string(value.Capability), Origin: string(normalizeRouteOrigin(value.Origin, fallbackOrigin)), Enabled: value.Enabled}
+			row := modelRouteModel{PublicID: value.PublicID, CatalogPublicID: value.PublicID, Provider: string(value.Provider), UpstreamModel: value.UpstreamModel, Capability: string(value.Capability), Origin: string(normalizeRouteOrigin(value.Origin, fallbackOrigin)), Enabled: value.Enabled}
 			if err := tx.Create(&row).Error; err != nil {
 				return mapError(err)
 			}
@@ -173,6 +184,49 @@ func (r *ModelRepository) UpsertRoutes(ctx context.Context, values []model.Route
 		}
 	}
 	return err
+}
+
+// Before catalog_public_id existed, renaming retained the old name as an
+// alias, or left it on a sibling capability. Use that evidence only for rows
+// without a baseline; arbitrary historical aliases are not naming preferences.
+func inferLegacyCatalogNames(tx *gorm.DB, rows []modelRouteModel, catalog []model.Route) error {
+	legacy := make(map[uint64]string)
+	type nameOwner struct{ publicID, upstream string }
+	owners := make(map[nameOwner]bool)
+	for _, row := range rows {
+		owners[nameOwner{row.PublicID, row.UpstreamModel}] = true
+		if row.CatalogPublicID == "" && row.Origin != string(model.OriginManual) {
+			legacy[row.ID] = row.UpstreamModel
+		}
+	}
+	if len(legacy) == 0 {
+		return nil
+	}
+	var aliases []modelRouteAliasModel
+	if err := tx.Where("model_route_id IN (?)", tx.Model(&modelRouteModel{}).
+		Select("id").Where("provider = ? AND catalog_public_id = ''", rows[0].Provider)).Find(&aliases).Error; err != nil {
+		return err
+	}
+	for _, alias := range aliases {
+		if upstream, ok := legacy[alias.ModelRouteID]; ok {
+			owners[nameOwner{alias.Alias, upstream}] = true
+		}
+	}
+	defaults := make(map[catalogRouteKey]string)
+	for _, value := range catalog {
+		if owners[nameOwner{value.PublicID, value.UpstreamModel}] {
+			defaults[catalogRouteKey{value.UpstreamModel, value.Capability}] = value.PublicID
+		}
+	}
+	for i, row := range rows {
+		if _, ok := legacy[row.ID]; ok {
+			rows[i].CatalogPublicID = row.PublicID
+			if name := defaults[catalogRouteKey{row.UpstreamModel, model.Capability(row.Capability)}]; name != "" {
+				rows[i].CatalogPublicID = name
+			}
+		}
+	}
+	return nil
 }
 
 func (r *ModelRepository) ReplaceProviderRoutes(ctx context.Context, provider account.Provider, values []model.Route) error {
@@ -195,19 +249,18 @@ func (r *ModelRepository) ReplaceProviderRoutes(ctx context.Context, provider ac
 			return err
 		}
 
-		type catalogRouteKey struct {
-			value      string
-			capability model.Capability
+		if err := inferLegacyCatalogNames(tx, existing, values); err != nil {
+			return err
 		}
-		byPublicID := make(map[catalogRouteKey]modelRouteModel, len(existing))
+		byCatalogID := make(map[catalogRouteKey]modelRouteModel, len(existing))
 		byUpstreamNonManual := make(map[catalogRouteKey][]modelRouteModel, len(existing))
 		for _, row := range existing {
 			if row.Origin == string(model.OriginManual) {
 				continue
 			}
-			publicKey := catalogRouteKey{value: row.PublicID, capability: model.Capability(row.Capability)}
-			if current, exists := byPublicID[publicKey]; !exists || row.ID < current.ID {
-				byPublicID[publicKey] = row
+			publicKey := catalogRouteKey{value: row.CatalogPublicID, capability: model.Capability(row.Capability)}
+			if current, exists := byCatalogID[publicKey]; !exists || row.ID < current.ID {
+				byCatalogID[publicKey] = row
 			}
 			upstreamKey := catalogRouteKey{value: row.UpstreamModel, capability: model.Capability(row.Capability)}
 			byUpstreamNonManual[upstreamKey] = append(byUpstreamNonManual[upstreamKey], row)
@@ -216,7 +269,7 @@ func (r *ModelRepository) ReplaceProviderRoutes(ctx context.Context, provider ac
 		usedIDs := make(map[uint64]bool, len(values))
 		for index, value := range values {
 			publicKey := catalogRouteKey{value: value.PublicID, capability: value.Capability}
-			if row, ok := byPublicID[publicKey]; ok && !usedIDs[row.ID] {
+			if row, ok := byCatalogID[publicKey]; ok && !usedIDs[row.ID] {
 				matched[index] = row
 				usedIDs[row.ID] = true
 				continue
@@ -245,6 +298,17 @@ func (r *ModelRepository) ReplaceProviderRoutes(ctx context.Context, provider ac
 			}
 			if err := tx.Delete(&modelRouteModel{}, row.ID).Error; err != nil {
 				return err
+			}
+		}
+		// Match on catalog identity first. Only untouched names follow a
+		// provider rename. Alias promotion below must use the effective names.
+		catalogIDs := make([]string, len(values))
+		overrides := make(map[catalogRouteKey]bool)
+		for index, value := range values {
+			catalogIDs[index] = value.PublicID
+			if row, ok := matched[index]; ok && row.PublicID != row.CatalogPublicID {
+				values[index].PublicID = row.PublicID
+				overrides[catalogRouteKey{row.PublicID, value.Capability}] = true
 			}
 		}
 		// A catalog name may have multiple capability rows. When a previous
@@ -311,10 +375,11 @@ func (r *ModelRepository) ReplaceProviderRoutes(ctx context.Context, provider ac
 		}
 		for index, value := range values {
 			updates := map[string]any{
-				"public_id":      value.PublicID,
-				"upstream_model": value.UpstreamModel,
-				"capability":     value.Capability,
-				"origin":         model.OriginCatalog,
+				"catalog_public_id": catalogIDs[index],
+				"public_id":         value.PublicID,
+				"upstream_model":    value.UpstreamModel,
+				"capability":        value.Capability,
+				"origin":            model.OriginCatalog,
 			}
 			if row, ok := matched[index]; ok {
 				if err := tx.Model(&modelRouteModel{}).Where("id = ?", row.ID).Updates(updates).Error; err != nil {
@@ -327,7 +392,12 @@ func (r *ModelRepository) ReplaceProviderRoutes(ctx context.Context, provider ac
 				}
 				continue
 			}
-			row := modelRouteModel{PublicID: value.PublicID, Provider: string(provider), UpstreamModel: value.UpstreamModel, Capability: string(value.Capability), Origin: string(model.OriginCatalog), Enabled: value.Enabled}
+			// A newly introduced product may use an administrator's chosen name.
+			// Leave it pending until the name is free rather than hijacking that route.
+			if overrides[catalogRouteKey{value.PublicID, value.Capability}] {
+				continue
+			}
+			row := modelRouteModel{PublicID: value.PublicID, CatalogPublicID: catalogIDs[index], Provider: string(provider), UpstreamModel: value.UpstreamModel, Capability: string(value.Capability), Origin: string(model.OriginCatalog), Enabled: value.Enabled}
 			if err := tx.Create(&row).Error; err != nil {
 				return mapError(err)
 			}

@@ -41,6 +41,32 @@ func attachmentLabels(refs []attachmentReference) string {
 	return strings.Join(labels, " ")
 }
 
+// Both forms number each type independently, starting at one.
+func referenceLegend(refs []attachmentReference) string {
+	if len(refs) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(" Attachment order:")
+	counts := make(map[mediaKind]int)
+	for i, ref := range refs {
+		var label, tag string
+		switch ref.Kind {
+		case mediaImage:
+			label, tag = "图", "Image"
+		case mediaVideo:
+			label, tag = "视频", "Video"
+		case mediaAudio:
+			label, tag = "音频", "Audio"
+		default:
+			continue
+		}
+		counts[ref.Kind]++
+		fmt.Fprintf(&b, " [%s%d] / @%s%d = attachment %d.", label, counts[ref.Kind], tag, counts[ref.Kind], i+1)
+	}
+	return b.String()
+}
+
 const (
 	maxInputAttachments = 10
 	maxInputTotalBytes  = 100 << 20
@@ -50,19 +76,12 @@ func (a *Adapter) readInput(ctx context.Context, ref string) (attachment, error)
 	return a.readAttachment(ctx, ref, mediaImage)
 }
 
-// readInputs validates the whole prompt before opening a browser or spending usage.
-// Keep the gateway's 20 MiB per-file ceiling; Muse's 100 MiB total is additional.
-func (a *Adapter) readInputs(ctx context.Context, images, videos []string) ([]attachment, error) {
-	refs := make([]attachmentReference, 0, len(images)+len(videos))
-	for _, group := range []struct {
-		refs []string
-		kind mediaKind
-	}{{images, mediaImage}, {videos, mediaVideo}} {
-		for _, ref := range group.refs {
-			refs = append(refs, attachmentReference{URL: ref, Kind: group.kind})
-		}
+func imageReferences(images []string) []attachmentReference {
+	refs := make([]attachmentReference, len(images))
+	for i, url := range images {
+		refs[i] = attachmentReference{URL: url, Kind: mediaImage}
 	}
-	return a.readReferences(ctx, refs)
+	return refs
 }
 
 func (a *Adapter) readReferences(ctx context.Context, refs []attachmentReference) ([]attachment, error) {

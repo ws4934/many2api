@@ -230,7 +230,7 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 			Prompt:    job.Prompt, Duration: job.Seconds, AspectRatio: job.Size, Resolution: job.Quality,
 			ImageURL: inputs.imageURL, LastFrameURL: inputs.lastFrameURL, ReferenceURLs: inputs.referenceURLs,
 			Keyframes: inputs.keyframes, GenerateAudio: inputs.generateAudio,
-			ReferenceVideoURLs: inputs.referenceVideoURLs, ReferenceAudios: inputs.referenceAudios, VideoURL: inputs.videoURL,
+			ReferenceVideoURLs: inputs.referenceVideoURLs, AudioURLs: inputs.audioURLs, ReferenceAudios: inputs.referenceAudios, VideoURL: inputs.videoURL,
 			Checkpoint: job.Checkpoint,
 			SaveCheckpoint: func(value string) error {
 				next := job
@@ -288,7 +288,15 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 		safeCreateFailure := hasStage && stage == provider.VideoStageCreate && !job.Submitted && !resuming
 		status, hasStatus := provider.ErrorHTTPStatus(err)
 		classifiedFailure := ProviderUpstreamFailure(err, lease.Credential.ID, lease.Credential.DisplayName())
-		if hasStage && stage == provider.VideoStageResultRejected && !job.Submitted && !resuming {
+		var videoQuota interface{ ExhaustedVideoModels() []string }
+		if status == http.StatusTooManyRequests && errors.As(err, &videoQuota) {
+			// No reset timestamp is available. Recheck after an hour without
+			// reconciling the weekly window or replaying the submitted job.
+			for _, name := range videoQuota.ExhaustedVideoModels() {
+				s.selector.MarkModelQuotaExhausted(failureCtx, lease.Credential, lease.Billing, name, time.Hour)
+			}
+			failureHandled = true
+		} else if hasStage && stage == provider.VideoStageResultRejected && !job.Submitted && !resuming {
 			s.selector.MarkFailure(failureCtx, lease.Credential, http.StatusBadGateway, 0)
 			if lease.QuotaMode != "" {
 				s.accounts.QueueQuotaRefresh(lease.Credential.ID, lease.QuotaMode)

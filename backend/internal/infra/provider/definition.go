@@ -83,6 +83,10 @@ type MediaSurface struct {
 	// VideoReferenceVideos: video generation accepts reference videos; the
 	// registry rejects them for every other provider.
 	VideoReferenceVideos bool
+	// VideoAudioFiles accepts audio references, not provider-specific voice IDs.
+	VideoAudioFiles bool
+	// VideoOperationReferences accepts additional attachments with an edit/extension.
+	VideoOperationReferences bool
 }
 
 // CredentialSurface 描述号池凭据的接入和维护方式。

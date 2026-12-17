@@ -24,6 +24,9 @@ func editedImageParameters(input ImageEditInput) map[string]any {
 
 func videoParameters(input VideoInput) map[string]any {
 	values := map[string]any{"model": input.PublicModel, "prompt": input.Prompt, "operation": input.Operation, "duration": input.Duration, "aspect_ratio": input.AspectRatio, "resolution": input.Resolution, "image": input.ImageURL, "last_frame": input.LastFrameURL, "reference_images": input.ReferenceURLs, "reference_videos": input.ReferenceVideoURLs, "reference_audios": input.ReferenceAudios, "video": input.VideoURL}
+	if len(input.AudioURLs) > 0 {
+		values["audio_files"] = len(input.AudioURLs)
+	}
 	if len(input.Keyframes) > 0 {
 		values["keyframes"] = input.Keyframes
 	}

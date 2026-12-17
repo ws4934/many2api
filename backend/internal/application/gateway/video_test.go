@@ -1686,3 +1686,15 @@ func TestVideoInputsFittedToKeepTheFirstReferences(t *testing.T) {
 		t.Fatalf("fitted = %+v", got)
 	}
 }
+
+func TestVideoReferenceAudioFilesSurviveQueue(t *testing.T) {
+	in := videoInputs{videoURL: "https://example.test/source.mp4", referenceURLs: []string{"https://example.test/scene.jpg"}, audioURLs: []string{"https://example.test/track.wav"}}
+	encoded, err := encodeVideoInputs(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := (&Service{}).checkVideoJobInputs(t.Context(), provider.VideoOperationExtend, encoded)
+	if err != nil || len(got.audioURLs) != 1 || got.audioURLs[0] != in.audioURLs[0] || len(got.referenceAudios) != 0 || got.videoURL != in.videoURL {
+		t.Fatalf("decoded %+v %v", got, err)
+	}
+}

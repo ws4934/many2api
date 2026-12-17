@@ -76,15 +76,25 @@ type videoGenerationRequest struct {
 	// Other video APIs' names, mapped onto the xAI fields: seconds (duration),
 	// size (aspect ratio and resolution), quality (resolution) and
 	// input_reference (first frame).
-	Seconds        json.RawMessage       `json:"seconds"`
-	Size           string                `json:"size"`
-	Quality        string                `json:"quality"`
-	InputReference *videoGenerationImage `json:"input_reference"`
+	VideoMode      string                 `json:"video_mode"`
+	Images         []videoGenerationImage `json:"images"`
+	Videos         []videoGenerationImage `json:"videos"`
+	Audios         []videoGenerationImage `json:"audios"`
+	Seconds        json.RawMessage        `json:"seconds"`
+	Size           string                 `json:"size"`
+	Quality        string                 `json:"quality"`
+	InputReference *videoGenerationImage  `json:"input_reference"`
 }
 
 // adapted maps other video APIs' field names onto the xAI ones the client
 // left empty.
 func (r videoGenerationRequest) adapted() videoGenerationRequest {
+	if r.ReferenceImages == nil {
+		r.ReferenceImages = r.Images
+	}
+	if r.ReferenceVideos == nil {
+		r.ReferenceVideos = r.Videos
+	}
 	if !hasJSONValue(r.Duration) {
 		r.Duration = r.Seconds
 	}
@@ -102,6 +112,48 @@ func (r videoGenerationRequest) adapted() videoGenerationRequest {
 		r.Image = r.InputReference
 	}
 	return r
+}
+
+// Muse clients use the first reference video as the source for video_mode.
+// Normalize to the gateway's existing operations, including job recovery.
+func (r *videoGenerationRequest) applyVideoMode() (string, error) {
+	var op string
+	switch strings.ToLower(strings.TrimSpace(r.VideoMode)) {
+	case "", "auto", "generate":
+		return gatewayVideoOperationGenerate, nil
+	case "edit", "restyle", "编辑":
+		op = gatewayVideoOperationEdit
+	case "extend", "continue", "续拍", "延长":
+		op = gatewayVideoOperationExtend
+	default:
+		return "", fmt.Errorf("video_mode 只支持 generate、edit 或 extend")
+	}
+	// An edit has a source clip, not a pinned first frame.
+	if r.Image != nil {
+		r.ReferenceImages = append([]videoGenerationImage{*r.Image}, r.ReferenceImages...)
+		r.Image = nil
+	}
+	if r.Video == nil {
+		if len(r.ReferenceVideos) == 0 {
+			return "", fmt.Errorf("video_mode 编辑或续拍需要 video 或 reference_videos")
+		}
+		r.Video, r.ReferenceVideos = &r.ReferenceVideos[0], r.ReferenceVideos[1:]
+	}
+	return op, nil
+}
+
+func namedVideoRatio(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "ultrawide", "ultra-wide", "cinema", "超宽":
+		return "21:9"
+	case "landscape", "horizontal", "横屏":
+		return "16:9"
+	case "portrait", "vertical", "竖屏":
+		return "9:16"
+	case "square", "正方形", "方形":
+		return "1:1"
+	}
+	return ""
 }
 
 func (h *Handler) generateVideo(c *gin.Context) {
@@ -136,6 +188,15 @@ func (h *Handler) handleVideoCreate(c *gin.Context, operation, label string) {
 		return
 	}
 	request = request.adapted()
+	fromGeneration := operation == gatewayVideoOperationGenerate
+	if fromGeneration {
+		op, err := request.applyVideoMode()
+		if err != nil {
+			writeOpenAIError(c, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+		operation = op
+	}
 	model := strings.TrimSpace(request.Model)
 	prompt := strings.TrimSpace(request.Prompt)
 	if model == "" {
@@ -177,7 +238,7 @@ func (h *Handler) handleVideoCreate(c *gin.Context, operation, label string) {
 	if strings.EqualFold(aspectRatio, "auto") {
 		aspectRatio = "auto"
 	} else if w, _ := provider.ImagePair(aspectRatio); w == 0 {
-		aspectRatio = ""
+		aspectRatio = namedVideoRatio(aspectRatio)
 	}
 	resolution := strings.ToLower(strings.TrimSpace(request.Resolution))
 	if _, err := strconv.Atoi(resolution); err == nil {
@@ -187,6 +248,51 @@ func (h *Handler) handleVideoCreate(c *gin.Context, operation, label string) {
 		resolution = ""
 	}
 
+	var audioURLs []string
+	if len(request.Audios) > maxVideoAudioFiles {
+		writeOpenAIError(c, http.StatusBadRequest, "invalid_request", "audios 最多 10 个附件")
+		return
+	}
+	for _, audio := range request.Audios {
+		raw := strings.TrimSpace(audio.URL)
+		u, err := url.Parse(raw)
+		if err != nil || !strings.HasPrefix(raw, "https://") || u.Hostname() == "" || u.User != nil || audio.FileID != "" {
+			writeOpenAIError(c, http.StatusBadRequest, "invalid_request", "audios 仅支持 HTTPS 音频地址")
+			return
+		}
+		audioURLs = append(audioURLs, raw)
+	}
+	if fromGeneration {
+		// Inputs beyond the gateway's limits are dropped, the first ones kept;
+		// the route's provider then keeps what its upstream takes.
+		request.ReferenceImages = request.ReferenceImages[:min(len(request.ReferenceImages), mediadomain.MaxVideoReferenceImages)]
+		request.ReferenceAudios = request.ReferenceAudios[:min(len(request.ReferenceAudios), maxVideoReferenceAudios)]
+		request.ReferenceVideos = request.ReferenceVideos[:min(len(request.ReferenceVideos), mediadomain.MaxReferenceVideos)]
+		referenceURLs = make([]string, 0, len(request.ReferenceImages))
+		for _, input := range request.ReferenceImages {
+			value, ok := parseVideoImage(input, "reference_images")
+			if !ok {
+				return
+			}
+			referenceURLs = append(referenceURLs, value)
+		}
+		referenceAudios = make([]string, 0, len(request.ReferenceAudios))
+		for i, input := range request.ReferenceAudios {
+			voiceID := strings.TrimSpace(input.VoiceID)
+			if voiceID == "" {
+				writeOpenAIError(c, http.StatusBadRequest, "invalid_request", fmt.Sprintf("reference_audios[%d].voice_id 不能为空", i))
+				return
+			}
+			referenceAudios = append(referenceAudios, voiceID)
+		}
+		for _, input := range request.ReferenceVideos {
+			value, ok := parseVideoImage(input, "reference_videos")
+			if !ok {
+				return
+			}
+			referenceVideoURLs = append(referenceVideoURLs, value)
+		}
+	}
 	if operation == gatewayVideoOperationGenerate {
 		if request.Image != nil {
 			value, ok := parseVideoImage(*request.Image, "image")
@@ -217,37 +323,8 @@ func (h *Handler) handleVideoCreate(c *gin.Context, operation, label string) {
 			}
 			keyframes = append(keyframes, mediadomain.VideoKeyframe{ImageURL: value, TimestampSeconds: frame.TimestampSeconds})
 		}
-		// Inputs beyond the gateway's limits are dropped, the first ones kept;
-		// the route's provider then keeps what its upstream takes.
-		request.ReferenceImages = request.ReferenceImages[:min(len(request.ReferenceImages), mediadomain.MaxVideoReferenceImages)]
-		request.ReferenceAudios = request.ReferenceAudios[:min(len(request.ReferenceAudios), maxVideoReferenceAudios)]
-		request.ReferenceVideos = request.ReferenceVideos[:min(len(request.ReferenceVideos), mediadomain.MaxReferenceVideos)]
-		referenceURLs = make([]string, 0, len(request.ReferenceImages))
-		for _, input := range request.ReferenceImages {
-			value, ok := parseVideoImage(input, "reference_images")
-			if !ok {
-				return
-			}
-			referenceURLs = append(referenceURLs, value)
-		}
-		referenceAudios = make([]string, 0, len(request.ReferenceAudios))
-		for i, input := range request.ReferenceAudios {
-			voiceID := strings.TrimSpace(input.VoiceID)
-			if voiceID == "" {
-				writeOpenAIError(c, http.StatusBadRequest, "invalid_request", fmt.Sprintf("reference_audios[%d].voice_id 不能为空", i))
-				return
-			}
-			referenceAudios = append(referenceAudios, voiceID)
-		}
-		for _, input := range request.ReferenceVideos {
-			value, ok := parseVideoImage(input, "reference_videos")
-			if !ok {
-				return
-			}
-			referenceVideoURLs = append(referenceVideoURLs, value)
-		}
-		if len(referenceVideoURLs) > 0 && prompt == "" {
-			writeOpenAIError(c, http.StatusBadRequest, "invalid_request", "参考视频生成必须提供 prompt")
+		if (len(referenceVideoURLs) > 0 || len(audioURLs) > 0) && prompt == "" {
+			writeOpenAIError(c, http.StatusBadRequest, "invalid_request", "参考视频或音频生成必须提供 prompt")
 			return
 		}
 		hasReferenceMode := len(referenceURLs) > 0 || len(referenceAudios) > 0
@@ -278,8 +355,12 @@ func (h *Handler) handleVideoCreate(c *gin.Context, operation, label string) {
 			return
 		}
 		videoURL = value
-		if request.Image != nil || request.LastFrame != nil || len(request.Keyframes) > 0 || request.GenerateAudio != nil || len(request.ReferenceImages) > 0 || len(request.ReferenceAudios) > 0 || len(request.ReferenceVideos) > 0 {
-			writeOpenAIError(c, http.StatusBadRequest, "invalid_request", label+"不支持 image、last_frame、keyframes、generate_audio、reference_images、reference_videos 或 reference_audios")
+		if request.Image != nil || request.LastFrame != nil || len(request.Keyframes) > 0 || request.GenerateAudio != nil || len(request.ReferenceAudios) > 0 {
+			writeOpenAIError(c, http.StatusBadRequest, "invalid_request", label+"不支持 image、last_frame、keyframes、generate_audio 或 reference_audios")
+			return
+		}
+		if !fromGeneration && (len(request.ReferenceImages) > 0 || len(request.ReferenceVideos) > 0 || len(audioURLs) > 0) {
+			writeOpenAIError(c, http.StatusBadRequest, "invalid_request", label+"接口不支持 reference_images、reference_videos 或 audios；Muse 多素材请使用生成接口的 video_mode")
 			return
 		}
 	}
@@ -303,7 +384,7 @@ func (h *Handler) handleVideoCreate(c *gin.Context, operation, label string) {
 		Prompt:    prompt, Duration: duration, AspectRatio: aspectRatio, Resolution: resolution,
 		ImageURL: imageURL, LastFrameURL: lastFrameURL, ReferenceURLs: referenceURLs, ReferenceVideoURLs: referenceVideoURLs,
 		Keyframes: keyframes, GenerateAudio: request.GenerateAudio,
-		ReferenceAudios: referenceAudios, VideoURL: videoURL,
+		ReferenceAudios: referenceAudios, AudioURLs: audioURLs, VideoURL: videoURL,
 	})
 	if err != nil {
 		writeGatewayError(c, err)
@@ -417,6 +498,9 @@ func normalizeVideoResponseContentType(value string) (string, bool) {
 
 // maxVideoReferenceAudios is the most reference voices the xAI video API takes.
 const maxVideoReferenceAudios = 3
+
+// Audio files are independent from the voice ID array.
+const maxVideoAudioFiles = 10
 
 // parseVideoDuration 解析可选的 duration；没传时返回 0，由路由的 Provider 取模型默认值。
 func parseVideoDuration(durationRaw json.RawMessage) (int, error) {

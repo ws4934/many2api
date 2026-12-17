@@ -200,6 +200,9 @@ type modelRouteModel struct {
 	Enabled       bool      `gorm:"not null"`
 	CreatedAt     time.Time `gorm:"not null"`
 	UpdatedAt     time.Time `gorm:"not null"`
+	// The last managed name is independent of the administrator's public ID.
+	// Empty on manual routes and on rows not yet reconciled after upgrade.
+	CatalogPublicID string `gorm:"size:255;not null;default:''"`
 }
 
 func (modelRouteModel) TableName() string { return "model_routes" }

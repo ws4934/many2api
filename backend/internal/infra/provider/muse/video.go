@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
+	"strings"
 
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 )
@@ -19,49 +19,74 @@ type videoCheckpoint struct {
 	InputDigests []string `json:"input_digests,omitempty"`
 }
 
-// museVideoRatios are the shapes the agent renders.
-var museVideoRatios = []string{"16:9", "9:16", "1:1", "4:3", "3:4"}
+// Muse Video 2 is selected by the web agent for both public IDs.
+var museVideoRatios = []string{"21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}
 
-// NormalizeVideoRequest: the agent renders 720p and picks the final length
-// itself; the requested duration and shape go into the prompt. Other values
-// map to the closest it takes: a ratio it lacks, a duration outside 1–15 s,
-// and image-only requests beyond 10 attachments keep the first ones. Mixed
-// image/video requests must fit together; never silently drop a reference video.
-// Reference audios (voice IDs) remain unsupported and are dropped.
 func (a *Adapter) NormalizeVideoRequest(options provider.VideoRequestOptions) (provider.VideoRequestOptions, error) {
-	if options.Operation != provider.VideoOperationGenerate {
-		return options, nil
-	}
 	options.AspectRatio = cmp.Or(provider.ClosestImageRatio(options.AspectRatio, museVideoRatios), "16:9")
 	options.Resolution = "720p"
-	options.Duration = min(max(cmp.Or(options.Duration, 5), 1), 15)
-	limit := maxInputAttachments
-	if options.HasImage {
-		limit--
-	}
-	options.ReferenceAudios = 0
-	if options.ReferenceVideos > 0 {
-		if options.ReferenceImages+options.ReferenceVideos > limit {
-			return options, fmt.Errorf("%w: Muse 首帧、参考图片和参考视频合计不能超过 10 个", provider.ErrVideoParameterInvalid)
+	options.Duration = min(max(cmp.Or(options.Duration, 6), 4), 30)
+	options.ReferenceAudios = 0 // Grok voice IDs are not audio files.
+	// Keep legacy truncation for images alone. Never silently drop a numbered
+	// attachment in a mixed prompt, including the edit/extension source.
+	if options.Operation == provider.VideoOperationGenerate && options.ReferenceVideos == 0 && options.AudioFiles == 0 {
+		limit := maxInputAttachments
+		if options.HasImage {
+			limit--
 		}
-	} else {
 		options.ReferenceImages = min(options.ReferenceImages, limit)
 	}
 	return options, nil
 }
 
 func (a *Adapter) ValidateVideoRequest(options provider.VideoRequestOptions) error {
-	if options.Operation != provider.VideoOperationGenerate {
+	count := options.ReferenceImages + options.ReferenceVideos + options.AudioFiles
+	switch options.Operation {
+	case provider.VideoOperationGenerate:
+		if options.HasImage {
+			count++
+		}
+	case provider.VideoOperationEdit, provider.VideoOperationExtend:
+		if options.HasImage {
+			return fmt.Errorf("%w: 视频编辑或续拍请用 reference_images 而非首帧", provider.ErrVideoParameterInvalid)
+		}
+		count++ // source video
+	default:
 		return provider.ErrVideoOperationUnsupported
 	}
-	count := options.ReferenceImages + options.ReferenceVideos
-	if options.HasImage {
-		count++
-	}
 	if count > maxInputAttachments {
-		return fmt.Errorf("%w: Muse 首帧、参考图片和参考视频合计不能超过 10 个", provider.ErrVideoParameterInvalid)
+		return fmt.Errorf("%w: Muse 每条消息最多支持 10 个输入附件", provider.ErrVideoParameterInvalid)
 	}
 	return nil
+}
+
+// Number the exact upload order once. Edits must put the base clip first;
+// extensions retain image-first ordering and identify the source as @Video1.
+func videoReferences(r provider.VideoRequest) []attachmentReference {
+	var refs []attachmentReference
+	add := func(kind mediaKind, urls ...string) {
+		for _, url := range urls {
+			refs = append(refs, attachmentReference{Kind: kind, URL: url})
+		}
+	}
+	videos := func() {
+		if r.VideoURL != "" {
+			add(mediaVideo, r.VideoURL)
+		}
+		add(mediaVideo, r.ReferenceVideoURLs...)
+	}
+	if r.Operation == provider.VideoOperationEdit {
+		videos()
+	}
+	if r.ImageURL != "" {
+		add(mediaImage, r.ImageURL)
+	}
+	add(mediaImage, r.ReferenceURLs...)
+	if r.Operation != provider.VideoOperationEdit {
+		videos()
+	}
+	add(mediaAudio, r.AudioURLs...)
+	return refs
 }
 
 func (a *Adapter) GenerateVideo(ctx context.Context, request provider.VideoRequest) (provider.VideoResult, error) {
@@ -69,7 +94,7 @@ func (a *Adapter) GenerateVideo(ctx context.Context, request provider.VideoReque
 	if err := request.LoadCheckpoint(&checkpoint, &checkpoint.Thread); err != nil {
 		return provider.VideoResult{}, err
 	}
-	job := mediaJob{Kind: mediaVideo, Prompt: videoPrompt(request), Thread: checkpoint.Thread, InputDigests: checkpoint.InputDigests}
+	job := mediaJob{Kind: mediaVideo, Thread: checkpoint.Thread, InputDigests: checkpoint.InputDigests}
 	if request.Progress != nil {
 		lastProgress := 0
 		job.OnProgress = func(value int) {
@@ -81,16 +106,16 @@ func (a *Adapter) GenerateVideo(ctx context.Context, request provider.VideoReque
 	}
 	sent := false
 	if job.Thread == "" {
-		// The first frame goes first: the prompt names it as the first image.
-		refs := request.ReferenceURLs
-		if request.ImageURL != "" {
-			refs = append([]string{request.ImageURL}, refs...)
+		if (request.Operation == provider.VideoOperationEdit || request.Operation == provider.VideoOperationExtend) && strings.TrimSpace(request.VideoURL) == "" {
+			return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStagePrepare, 0, badRequest("视频编辑或续拍需要源视频"))
 		}
+		refs := videoReferences(request)
 		var err error
-		job.Inputs, err = a.readInputs(ctx, refs, request.ReferenceVideoURLs)
+		job.Inputs, err = a.readReferences(ctx, refs)
 		if err != nil {
 			return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStagePrepare, 0, err)
 		}
+		job.Prompt = videoPrompt(request, refs)
 		job.InputDigests = inputDigests(job.Inputs)
 		markSubmitting := func() error {
 			if err := provider.SaveVideoCheckpoint(request, videoCheckpoint{Submitting: true, InputDigests: job.InputDigests}); err != nil {
@@ -150,16 +175,20 @@ func (a *Adapter) GenerateVideo(ctx context.Context, request provider.VideoReque
 // videoPrompt asks for a new video, one that starts from the attached frame,
 // or one guided by reference images/videos. Only the explicit ImageURL pins
 // a first frame; a reference image must stay a reference when videos accompany it.
-func videoPrompt(request provider.VideoRequest) string {
-	shape := map[string]string{"16:9": "16:9 landscape", "9:16": "9:16 portrait", "1:1": "1:1 square", "4:3": "4:3", "3:4": "3:4 portrait"}[request.AspectRatio]
+func videoPrompt(request provider.VideoRequest, refs []attachmentReference) string {
+	shape := map[string]string{"21:9": "21:9 ultra-wide cinematic landscape", "16:9": "16:9 landscape", "9:16": "9:16 portrait", "1:1": "1:1 square", "4:3": "4:3 landscape", "3:4": "3:4 portrait"}[request.AspectRatio]
 	specs := " Aspect ratio: " + cmp.Or(shape, "16:9 landscape") + "."
 	if request.Duration > 0 {
-		specs += " Duration: " + strconv.Itoa(request.Duration) + " seconds."
+		specs += fmt.Sprintf(" Duration: %d seconds.", request.Duration)
 	}
 	lead := "Create a brand-new video from scratch based only on the description below (text to video; do not use earlier images)."
 	switch {
-	case len(request.ReferenceVideoURLs) > 0:
-		lead = "Create a new video using the videos and images attached to this message as references for the subjects, action, scene and style. Use only these attachments, not earlier media. Do not return an uploaded reference as the result."
+	case request.Operation == provider.VideoOperationEdit:
+		lead = "Edit @Video1, do not continue it. Follow its action, camera motion and timing except for the requested changes. Use other attachments only as references."
+	case request.Operation == provider.VideoOperationExtend:
+		lead = "Continue seamlessly from the end of @Video1. Keep characters, scene, lighting and sound consistent. Return only the new continuation, without replaying the source."
+	case len(request.ReferenceVideoURLs) > 0 || len(request.AudioURLs) > 0:
+		lead = "Create a new video using the files attached to this message as references for the subjects, action, scene and style. Use only these attachments, not earlier media. Do not return an uploaded reference as the result."
 		if request.ImageURL != "" {
 			lead += " Use the first attached image as the first frame, and the remaining attachments as references."
 		}
@@ -170,12 +199,5 @@ func videoPrompt(request provider.VideoRequest) string {
 	case len(request.ReferenceURLs) > 0:
 		lead = "Create a video that uses the images attached to this message as references for the subjects, scene and style and follows the description below. Use only the attached images."
 	}
-	if len(request.ReferenceVideoURLs) > 0 {
-		images := len(request.ReferenceURLs)
-		if request.ImageURL != "" {
-			images++
-		}
-		lead += fmt.Sprintf(" Attachment order: %d image(s), then %d video(s). [图N] means image N; [视频N] means video N (attachment %d+N).", images, len(request.ReferenceVideoURLs), images)
-	}
-	return lead + specs + " Reply with the video.\n\n" + request.Prompt
+	return lead + specs + " Reply with the video." + referenceLegend(refs) + "\n\n" + request.Prompt
 }

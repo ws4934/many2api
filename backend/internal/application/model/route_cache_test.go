@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	modeldomain "github.com/chenyme/grok2api/backend/internal/domain/model"
 	"github.com/chenyme/grok2api/backend/internal/infra/persistence/relational"
+	"github.com/chenyme/grok2api/backend/internal/infra/provider/muse"
 	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
@@ -114,4 +116,42 @@ func TestRouteResolutionCacheFollowsInvalidation(t *testing.T) {
 	service.ApplyInvalidation(repository.InvalidationEvent{Kind: repository.InvalidationAccountHealthChanged, Provider: account.ProviderBuild, AccountID: credential.ID})
 	service.ApplyInvalidation(repository.InvalidationEvent{Kind: repository.InvalidationAccountQuotaChanged, AccountID: credential.ID})
 	resolve(false, 7)
+}
+
+func TestMuseV2CatalogAndAliases(t *testing.T) {
+	ctx := t.Context()
+	db, err := relational.OpenSQLite(ctx, filepath.Join(t.TempDir(), "muse.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err = db.InitializeSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	models, accounts := relational.NewModelRepository(db), relational.NewAccountRepository(db)
+	if err = models.ReplaceProviderRoutes(ctx, account.ProviderMuse, muse.Routes()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = accounts.UpsertByIdentity(ctx, account.Credential{Provider: account.ProviderMuse, AuthType: account.AuthTypeOAuth, Name: "muse", SourceKey: "muse:test", EncryptedAccessToken: "test", Enabled: true, AuthStatus: account.AuthStatusActive}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewService(models, accounts, nil, nil)
+	for alias, canonical := range map[string]string{
+		"muse-image": "muse-image", "muse-video": "muse-video", "muse-image-2": "muse-image-2.0",
+		"muse-video-2": "muse-video-2.0", "muse-image2": "muse-image-2.0", "muse/muse-video2": "muse-video-2.0", "Muse-Video-2.0": "muse-video-2.0",
+	} {
+		routes, err := s.GetByPublicIDCandidates(ctx, alias)
+		want := 1
+		if strings.HasPrefix(canonical, "muse-image") {
+			want = 2
+		}
+		if err != nil || len(routes) != want {
+			t.Fatalf("%s: got %d routes, want %d: %v", alias, len(routes), want, err)
+		}
+		for _, route := range routes {
+			if route.UpstreamModel != canonical || route.Provider != account.ProviderMuse {
+				t.Fatalf("%s: %+v %v", alias, route, err)
+			}
+		}
+	}
 }

@@ -70,10 +70,19 @@ func explicitNoOutput(text string) bool {
 	return noOutput.MatchString(text) && !possibleOutput.MatchString(text) && !mediaReport.MatchString(noOutput.ReplaceAllString(text, ""))
 }
 
+// A daily video rejection is distinct from the account-wide weekly limit.
+// Require an explicit exhaustion statement, not a reminder or reset notice.
+var videoQuotaText = regexp.MustCompile(`(?i)(?:滚动\s*24\s*小时|视频|今日|今天|每日|每天|24\s*小时)[^。！？!?\n]{0,24}(?:额度|配额|限额|次数)[^。！？!?\n]{0,12}(?:已耗尽|仍在耗尽周期|已用完|已经用完|已用尽|达到上限|已满|不足)|` +
+	`\b(?:rolling\s*24[ -]*h(?:our)?|daily|24[ -]*h(?:our)?|video)\s*(?:video\s*)?(?:quota|limit|allowance|credits?)\s+(?:is\s+)?(?:exhausted|reached|used\s*up|exceeded|depleted)\b`)
+
 // Keep observing during backoff so a late attachment takes precedence over
 // prose. Never replay a resumed, ambiguous or already retried turn.
 func (w *mediaTextWait) failure(ctx context.Context, st mediaState, now time.Time, job mediaJob, reported bool) error {
-	if !w.textOnly(st, now) {
+	textOnly := w.textOnly(st, now)
+	if job.Kind == mediaVideo && !w.sawAttachment && now.Sub(w.changed) >= mediaQuietPeriod && videoQuotaText.MatchString(st.MD) {
+		return &videoQuotaError{}
+	}
+	if !textOnly {
 		return nil
 	}
 	if !mediaOutage(st.MD) {
