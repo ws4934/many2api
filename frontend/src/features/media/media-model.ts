@@ -16,6 +16,11 @@ export const mediaJobSchema = z.object({
   prompt: z.string(),
   status: z.enum(mediaJobStatuses),
   progress: z.number(),
+  phase: z.string().optional(),
+  elapsedMs: z.number().nonnegative().optional(),
+  downloadAttempt: z.number().nonnegative().optional(),
+  downloadBytes: z.number().nonnegative().optional(),
+  downloadTotal: z.number().nonnegative().optional(),
   seconds: z.number(),
   size: z.string(),
   quality: z.string(),
@@ -138,6 +143,17 @@ export function isTerminalJob(status: MediaJobStatus): boolean {
 }
 
 // The server decides cancel/retry; deleting a job must also preserve its pending settlement.
+// The upstream generation estimate is not the download percentage.
+// Unknown-length streams show bytes received rather than a fictitious 99%.
+export function mediaProgress(job: Pick<MediaJobDTO, "phase" | "status" | "downloadBytes" | "downloadTotal" | "progress">): number | null {
+  if (job.phase === "expired" || (job.status === "failed" && job.phase === "archiving")) return null;
+  if ((job.status === "in_progress" || job.status === "failed") && job.phase === "downloading") {
+    return job.downloadTotal ? Math.min(100, Math.floor(100 * (job.downloadBytes ?? 0) / job.downloadTotal)) : null;
+  }
+  if (job.status === "in_progress" && ["archiving", "retrying", "waiting_upload"].includes(job.phase ?? "")) return null;
+  return Math.max(0, Math.min(100, job.progress));
+}
+
 // A retryable uncertain job is resubmitted as a new job; a retryable failed job fetches the result the upstream already drew.
 export function mediaJobActions(job: Pick<MediaJobDTO, "status" | "cancellable" | "retryable" | "assetIds" | "usagePending">) {
   const terminal = isTerminalJob(job.status);

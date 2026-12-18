@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { galleryQuery, localDayStart, mediaAssetPath, mediaAssetSchema, mediaJobActions, mediaJobSchema, mediaJobsQuery, mediaJobsRefetchInterval, pageSchema, retriedMediaJobSchema, type MediaJobStatus } from "./media-model.ts";
+import { galleryQuery, localDayStart, mediaAssetPath, mediaAssetSchema, mediaJobActions, mediaProgress, mediaJobSchema, mediaJobsQuery, mediaJobsRefetchInterval, pageSchema, retriedMediaJobSchema, type MediaJobStatus } from "./media-model.ts";
 
 describe("media jobs query", () => {
   it("sends only set filters and pairs sort fields", () => {
@@ -123,5 +123,16 @@ describe("media asset path", () => {
   it("routes by kind and escapes the id", () => {
     assert.equal(mediaAssetPath("image", "a/b"), "/v1/media/images/a%2Fb");
     assert.equal(mediaAssetPath("video", "v1"), "/v1/media/videos/v1");
+  });
+});
+
+describe("media transfer progress", () => {
+  it("keeps generation estimates separate from measured transfer progress", () => {
+    const job = { status: "in_progress", progress: 99, phase: "downloading", downloadBytes: 16 } as const;
+    assert.equal(mediaProgress(job), null);
+    assert.equal(mediaProgress({ ...job, downloadTotal: 64 }), 25);
+    assert.equal(mediaProgress({ ...job, phase: "waiting_upload" }), null);
+    assert.equal(mediaProgress({ ...job, status: "completed", phase: "expired" }), null);
+    assert.equal(mediaProgress({ ...job, phase: "generating" }), 99);
   });
 });

@@ -103,7 +103,22 @@ func (h *Handler) listQualityGuard(c *gin.Context) {
 	}
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "200"))
 	_, pageSize = repository.NormalizePage(1, pageSize, repository.DefaultCursorPageSize)
-	result, err := h.service.ListCursor(c.Request.Context(), c.Query("cursor"), pageSize, "", "24h", auditapp.ListFilter{})
+	var result auditapp.CursorResult
+	var err error
+	if raw, incremental := c.GetQuery("afterId"); incremental {
+		var after *uint64
+		if raw != "latest" {
+			id, parseErr := strconv.ParseUint(raw, 10, 63)
+			if parseErr != nil {
+				response.Error(c, http.StatusBadRequest, "invalidCursor", "审计游标无效")
+				return
+			}
+			after = &id
+		}
+		result, err = h.service.GuardAudits(c.Request.Context(), after, h.qualityGuardClientKeyID, pageSize)
+	} else {
+		result, err = h.service.ListCursor(c.Request.Context(), c.Query("cursor"), pageSize, "", "24h", auditapp.ListFilter{})
+	}
 	if errors.Is(err, auditapp.ErrInvalidCursor) {
 		response.Error(c, http.StatusBadRequest, "invalidCursor", "审计游标无效")
 		return

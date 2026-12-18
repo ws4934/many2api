@@ -259,7 +259,7 @@ func TestAdminDeleteJobsRemovesTerminalVideoAssetAndTicket(t *testing.T) {
 	jobs := relational.NewMediaJobRepository(database)
 	tickets := relational.NewMediaUploadTicketRepository(database)
 	service := NewServiceWithTickets(assets, jobs, tickets, objects, nil, Config{MaxTotalBytes: 1 << 30})
-	payload := append([]byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, bytes.Repeat([]byte{3}, 64)...)
+	payload := testVideoBytes(3)
 	asset, err := service.SaveVideo(ctx, "", "video/mp4", bytes.NewReader(payload))
 	if err != nil {
 		t.Fatal(err)
@@ -722,5 +722,36 @@ func TestStaticSVGIsOutputOnly(t *testing.T) {
 	data, err := io.ReadAll(reader)
 	if err != nil || !bytes.Equal(data, doc) {
 		t.Fatal("SVG changed", err)
+	}
+}
+
+func TestCleanupContinuesPastMissingObject(t *testing.T) {
+	db, obj, _, cleanup := openUploadTestDeps(t)
+	defer cleanup()
+	ctx := t.Context()
+	raw, _ := base64.StdEncoding.DecodeString(onePixelPNG)
+	repo := relational.NewMediaAssetRepository(db)
+	s := NewService(repo, relational.NewMediaJobRepository(db), obj, nil, Config{MaxImageBytes: 1 << 20, MaxTotalBytes: int64(2 * len(raw)), CleanupThresholdPercent: 50, CleanupInterval: time.Minute})
+	a, err := s.SaveImage(ctx, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := s.SaveImage(ctx, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = obj.Delete(ctx, a.StorageKey); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.Cleanup(ctx)
+	if n != 1 || !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("cleanup", n, err)
+	}
+	if _, err = repo.GetMediaAsset(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err = s.Cleanup(ctx); n != 0 || !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("over-evicted", n, err)
 	}
 }

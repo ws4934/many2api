@@ -259,3 +259,46 @@ func (s *Service) clearQualityLeasesForNodes(ctx context.Context, nodeIDs []uint
 	_, err := s.qualityLeases.DeleteEgressLeaseBlocksByNodes(ctx, uniqueIDs(nodeIDs))
 	return err
 }
+
+type qualityHoldStore interface {
+	ChangeQualityHold(context.Context, domain.Node, domain.QualityHold, int) error
+	BuildCapacity(context.Context) (domain.BuildCapacity, error)
+}
+
+func (s *Service) BuildCapacity(ctx context.Context) (domain.BuildCapacity, error) {
+	store, ok := s.repository.(qualityHoldStore)
+	if !ok {
+		return domain.BuildCapacity{}, ErrQualityProbeUnavailable
+	}
+	return store.BuildCapacity(ctx)
+}
+
+func (s *Service) ChangeQualityHold(ctx context.Context, id, version uint64, reason string, seconds, minimum int) (domain.QualityHold, error) {
+	hold := domain.QualityHold{QualityVersion: version, QualityReason: strings.TrimSpace(reason)}
+	if id == 0 || seconds < 0 || seconds > 8*86400 || minimum < 0 || len(hold.QualityReason) > 80 || (seconds == 0) != (hold.QualityReason == "") {
+		return hold, ErrInvalidInput
+	}
+	store, ok := s.repository.(qualityHoldStore)
+	if !ok {
+		return hold, ErrQualityProbeUnavailable
+	}
+	node, err := s.repository.GetEgressNode(ctx, id)
+	if err != nil {
+		return hold, err
+	}
+	if node.Scope != domain.ScopeBuild || !node.Enabled || node.EncryptedProxyURL == "" || s.accountBoundProxy(node) || node.QualityVersion != version {
+		return hold, repository.ErrConflict
+	}
+	if seconds > 0 {
+		until := time.Now().UTC().Add(time.Duration(seconds) * time.Second)
+		hold.QualityUntil = &until
+		// Zero is reserved for failClosed; ordinary profiles require >= 1.
+		hold.QualityFailClosed = minimum == 0
+	}
+	if err = store.ChangeQualityHold(ctx, node, hold, minimum); err != nil {
+		return hold, err
+	}
+	s.forgetClearance(id)
+	hold.QualityVersion++
+	return hold, nil
+}

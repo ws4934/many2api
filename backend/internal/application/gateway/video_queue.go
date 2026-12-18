@@ -124,7 +124,7 @@ func (s *Service) processMediaJob(ctx context.Context, id string) {
 	var route model.Route
 	original := account.Provider(job.Provider)
 	upstream, valid := model.NormalizeUpstreamModel(original, job.UpstreamModel)
-	if job.Kind == media.KindVideo && job.Submitted && provider.HasVideoCheckpoint(job.Checkpoint) && valid {
+	if job.Kind == media.KindVideo && (job.UpstreamURL != "" || job.Submitted && provider.HasVideoCheckpoint(job.Checkpoint)) && valid {
 		route = model.Route{ID: job.ModelRouteID, Provider: original, UpstreamModel: upstream, PublicID: job.Model, Capability: model.CapabilityVideo}
 	} else {
 		route, err = s.models.Get(ctx, job.ModelRouteID)
@@ -146,6 +146,10 @@ func (s *Service) processMediaJob(ctx context.Context, id string) {
 		end(media.StatusFailed, "model_not_found", errors.New("模型路由不存在"))
 	case job.Generation-job.ResumeGeneration > mediaJobMaxClaims:
 		status := media.StatusFailed
+		if job.UpstreamURL != "" || job.Kind == media.KindVideo && job.ResumeGeneration > 0 {
+			end(status, "download_failed", errors.New("视频下载恢复次数已耗尽"))
+			return
+		}
 		if job.Submitted {
 			status = media.StatusUncertain
 		}

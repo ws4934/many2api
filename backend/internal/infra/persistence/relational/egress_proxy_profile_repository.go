@@ -100,6 +100,9 @@ func (r *EgressRepository) UpdateEgressProxyProfile(ctx context.Context, value e
 			return nil
 		}
 		now := time.Now().UTC()
+		if err := tx.Table("egress_nodes").Where("id IN ? AND proxy_profile_id = ?", nodeIDs, value.ID).Updates(resetQualityHold()).Error; err != nil {
+			return err
+		}
 		return tx.Model(&egressNodeModel{}).Where("id IN ? AND proxy_profile_id = ?", nodeIDs, value.ID).Updates(map[string]any{
 			"encrypted_proxy_url":           value.EncryptedProxyURL,
 			"encrypted_cloudflare_cookie":   "",

@@ -57,6 +57,7 @@ type blobReader struct {
 	key          string
 	size, offset int
 	buf, pending []byte
+	report       func(int64, int64)
 }
 
 func (r *blobReader) chunk(dst []byte) error {
@@ -100,6 +101,9 @@ func (r *blobReader) Read(dst []byte) (int, error) {
 	}
 	n := copy(dst, r.pending)
 	r.pending = r.pending[n:]
+	if r.report != nil {
+		r.report(int64(r.offset-len(r.pending)), int64(r.size))
+	}
 	return n, nil
 }
 

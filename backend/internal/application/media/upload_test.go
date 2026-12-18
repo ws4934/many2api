@@ -41,8 +41,8 @@ func TestIssueAndReceiveVideoUploadOnce(t *testing.T) {
 		t.Fatalf("token entropy length = %d", len(token))
 	}
 
-	// Minimal ftyp box so content sniff accepts MP4.
-	payload := append([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, bytes.Repeat([]byte{0x01}, 64)...)
+	// Complete MP4 container.
+	payload := testVideoBytes(1)
 	asset, err := service.ReceiveVideoUpload(ctx, token, "video/mp4", bytes.NewReader(payload))
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +74,7 @@ func TestSaveVideoArchivesProviderResultWithoutUploadTicket(t *testing.T) {
 		relational.NewMediaAssetRepository(database), relational.NewMediaJobRepository(database), binding, objects, nil,
 		Config{PublicBaseURL: "https://api.example", MaxImageBytes: 32 << 20, MaxTotalBytes: 1 << 30, CleanupThresholdPercent: 80, CleanupInterval: time.Minute},
 	)
-	payload := append([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, bytes.Repeat([]byte{0x02}, 64)...)
+	payload := testVideoBytes(2)
 	asset, err := service.SaveVideo(ctx, "video_job_direct", "video/mp4", bytes.NewReader(payload))
 	if err != nil {
 		t.Fatal(err)
@@ -195,7 +195,7 @@ func TestReceiveVideoUploadConcurrentOnlyOneSucceeds(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := strings.TrimPrefix(uploadURL, "https://api.example/v1/media/uploads/")
-	payload := append([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2'}, bytes.Repeat([]byte{2}, 128)...)
+	payload := testVideoBytes(2)
 
 	var wg sync.WaitGroup
 	results := make(chan error, 8)
@@ -605,7 +605,7 @@ func TestReceiveVideoUploadCommitFailureReleasesTicketForRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := strings.TrimPrefix(uploadURL, "https://api.example/v1/media/uploads/")
-	payload := append([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, bytes.Repeat([]byte{0x03}, 48)...)
+	payload := testVideoBytes(3)
 
 	_, err = service.ReceiveVideoUpload(ctx, token, "video/mp4", bytes.NewReader(payload))
 	if err == nil || !strings.Contains(err.Error(), "injected commit failure") {
@@ -678,3 +678,87 @@ var (
 	_ = io.EOF
 	_ = os.ErrNotExist
 )
+
+func TestDelayedUploadCannotReplaceDeliveredAsset(t *testing.T) {
+	db, objects, tickets, cleanup := openUploadTestDeps(t)
+	defer cleanup()
+	ctx := t.Context()
+	jobs := relational.NewMediaJobRepository(db)
+	s := NewServiceWithTickets(relational.NewMediaAssetRepository(db), jobs, tickets, objects, nil, Config{PublicBaseURL: "https://api.example", MaxTotalBytes: 1 << 30, CleanupThresholdPercent: 80})
+	j := createOriginTestJob(t, db, "video_late_put", mediadomain.StatusInProgress, "", "{}")
+	u, _, err := s.IssueVideoUpload(ctx, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := s.SaveVideo(ctx, j.ID, "video/mp4", bytes.NewReader(testVideoBytes(3)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Status, j.ResultAssetID, j.Progress = mediadomain.StatusCompleted, current.ID, 100
+	now := time.Now().UTC()
+	j.CompletedAt = &now
+	if err = jobs.UpdateMediaJob(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.ReceiveVideoUpload(ctx, strings.TrimPrefix(u, "https://api.example/v1/media/uploads/"), "video/mp4", bytes.NewReader(testVideoBytes(4)))
+	if !errors.Is(err, ErrUploadTicketConsumed) {
+		t.Fatal("late PUT accepted", err)
+	}
+	got, err := jobs.GetMediaJob(ctx, j.ID, j.ClientKeyID)
+	if err != nil || got.ResultAssetID != current.ID {
+		t.Fatal("asset overwritten", err)
+	}
+}
+
+func TestRejectTruncatedContainerBeforeTicketConsumption(t *testing.T) {
+	s, _, cleanup := newUploadTestService(t)
+	defer cleanup()
+	ctx := t.Context()
+	u, _, err := s.IssueVideoUpload(ctx, "video_truncated")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.TrimPrefix(u, "https://api.example/v1/media/uploads/")
+	data := testVideoBytes(1)
+	if _, err = s.ReceiveVideoUpload(ctx, token, "video/mp4", bytes.NewReader(data[:len(data)-1])); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatal("partial accepted", err)
+	}
+	if _, err = s.ReceiveVideoUpload(ctx, token, "video/mp4", bytes.NewReader(data)); err != nil {
+		t.Fatal("retry failed", err)
+	}
+}
+
+type delayedTicketBody struct {
+	r      io.Reader
+	expiry time.Time
+}
+
+func (b *delayedTicketBody) Read(p []byte) (int, error) {
+	time.Sleep(time.Until(b.expiry))
+	return b.r.Read(p)
+}
+
+func TestTicketExpiryIsRecheckedAfterStreaming(t *testing.T) {
+	s, tickets, cleanup := newUploadTestService(t)
+	defer cleanup()
+	ctx := t.Context()
+	u, _, err := s.IssueVideoUpload(ctx, "video_slow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.TrimPrefix(u, "https://api.example/v1/media/uploads/")
+	ticket, err := tickets.GetUploadTicketByHash(ctx, hashUploadToken(token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = tickets.DeleteUploadTicketByHash(ctx, ticket.TokenHash); err != nil {
+		t.Fatal(err)
+	}
+	ticket.ExpiresAt = time.Now().UTC().Add(100 * time.Millisecond)
+	if err = tickets.CreateUploadTicket(ctx, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ReceiveVideoUpload(ctx, token, "video/mp4", &delayedTicketBody{bytes.NewReader(testVideoBytes(1)), ticket.ExpiresAt}); !errors.Is(err, ErrUploadTicketExpired) {
+		t.Fatal("expired PUT accepted", err)
+	}
+}

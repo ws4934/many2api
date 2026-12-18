@@ -104,9 +104,11 @@ func (m *Manager) loadOperationsConfig(ctx context.Context, now time.Time) (doma
 			return domain.OperationsConfig{}, err
 		}
 		m.operationsMu.Lock()
-		if version == m.operationsConfigVer {
-			m.operationsConfig = cachedOperationsConfig{value: value, expiresAt: checkTime.Add(operationsConfigSnapshotTTL)}
+		if version != m.operationsConfigVer {
+			m.operationsMu.Unlock()
+			return domain.OperationsConfig{}, errNodeSnapshotInvalidated
 		}
+		m.operationsConfig = cachedOperationsConfig{value: value, expiresAt: checkTime.Add(operationsConfigSnapshotTTL)}
 		m.operationsMu.Unlock()
 		return value, nil
 	})
@@ -126,6 +128,9 @@ func (m *Manager) fixedFallbackNode(ctx context.Context, scope domain.Scope, nod
 	}
 	if !domain.SupportsScope(selected.Scope, scope) {
 		return domain.Node{}, fmt.Errorf("固定回退节点 %d 与 %s 作用域不兼容", nodeID, scope)
+	}
+	if selected.Isolated(time.Now()) {
+		return domain.Node{}, fmt.Errorf("固定回退节点 %d 正在质量隔离", nodeID)
 	}
 	if !selected.Enabled {
 		return domain.Node{}, fmt.Errorf("固定回退节点 %d 已禁用", nodeID)

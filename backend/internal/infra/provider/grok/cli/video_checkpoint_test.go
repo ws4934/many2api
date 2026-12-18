@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
@@ -148,5 +149,46 @@ func TestBuildXAIVideoCheckpointResumesOnFallbackWithUploadAsset(t *testing.T) {
 	if primaryCreates.Load() != 1 || xaiCreates.Load() != 1 || issuer.issued.Load() != 1 || issuer.waitCalls.Load() != 1 || len(saved) != 4 {
 		t.Fatalf("primary creates = %d xai creates = %d issued = %d waits = %d saved = %v",
 			primaryCreates.Load(), xaiCreates.Load(), issuer.issued.Load(), issuer.waitCalls.Load(), saved)
+	}
+}
+
+type delayedUpload struct{ uploadIssuerStub }
+
+func (*delayedUpload) WaitVideoUpload(ctx context.Context, id string) (string, error) {
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func TestXAIUploadLeavesTimeForCDN(t *testing.T) {
+	a, enc := newFallbackTestAdapter(t)
+	a.SetVideoUploadIssuer(&delayedUpload{})
+	a.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodGet {
+			t.Fatal("unexpected create")
+		}
+		return jsonResponse(200, `{"status":"done","video":{"url":"https://cdn.x.ai/completed.mp4"}}`, r), nil
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
+	defer cancel()
+	waiting := false
+	got, err := a.GenerateVideo(ctx, provider.VideoRequest{Credential: account.Credential{ID: 15, Provider: account.ProviderBuild, EncryptedAccessToken: enc, BuildSuperEntitled: true}, JobID: "video_xai", Prompt: "waves", Duration: 6, Resolution: "720p", WaitingUpload: func() { waiting = true }, Checkpoint: `{"request_id":"job_xai","xai":true,"asset_id":"vid_xai"}`})
+	if err != nil || got.URL == "" || ctx.Err() != nil || !waiting {
+		t.Fatal(got, err, ctx.Err(), waiting)
+	}
+}
+
+func TestProcessingWithPreviewIsNotComplete(t *testing.T) {
+	for _, status := range []string{"processing", "queued", "in_progress", "pending", "generating"} {
+		res, done, err := parseVideoStatusResponse([]byte(`{"status":"`+status+`","progress":15,"url":"https://cdn.x.ai/preview.mp4"}`), nil, false)
+		if done || res.URL != "" || err != nil {
+			t.Fatal(status, res, err)
+		}
+	}
+}
+
+func TestProcessingWithNestedPreviewIsNotComplete(t *testing.T) {
+	_, done, err := parseVideoStatusResponse([]byte(`{"status":"processing","data":{"url":"https://cdn.x.ai/preview.mp4"}}`), nil, false)
+	if err != nil || done {
+		t.Fatal(done, err)
 	}
 }

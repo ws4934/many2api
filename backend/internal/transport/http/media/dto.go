@@ -28,17 +28,22 @@ type imageStatsDTO struct {
 }
 
 type mediaJobDTO struct {
-	ID        string `json:"id"`
-	Kind      string `json:"kind"`
-	Provider  string `json:"provider"`
-	Model     string `json:"model"`
-	Operation string `json:"operation"`
-	Prompt    string `json:"prompt"`
-	Status    string `json:"status"`
-	Progress  int    `json:"progress"`
-	Seconds   int    `json:"seconds"`
-	Size      string `json:"size"`
-	Quality   string `json:"quality"`
+	Phase           string `json:"phase"`
+	DownloadAttempt int    `json:"downloadAttempt"`
+	DownloadBytes   int64  `json:"downloadBytes"`
+	DownloadTotal   int64  `json:"downloadTotal"`
+	ElapsedMS       int64  `json:"elapsedMs"`
+	ID              string `json:"id"`
+	Kind            string `json:"kind"`
+	Provider        string `json:"provider"`
+	Model           string `json:"model"`
+	Operation       string `json:"operation"`
+	Prompt          string `json:"prompt"`
+	Status          string `json:"status"`
+	Progress        int    `json:"progress"`
+	Seconds         int    `json:"seconds"`
+	Size            string `json:"size"`
+	Quality         string `json:"quality"`
 	// AssetID is the video result; AssetIDs/AssetURLs list every result.
 	AssetID       string   `json:"assetId"`
 	AssetIDs      []string `json:"assetIds"`
@@ -50,7 +55,7 @@ type mediaJobDTO struct {
 	ErrorCode     string   `json:"errorCode"`
 	ErrorMessage  string   `json:"errorMessage"`
 	Cancellable   bool     `json:"cancellable"`
-	// Retryable: an uncertain job (retried as a new job) or a failed image job
+	// Retryable: an uncertain job (retried as a new job) or a failed job
 	// whose drawn image can be fetched again (resumed in place).
 	Retryable    bool `json:"retryable"`
 	UsagePending bool `json:"usagePending"`

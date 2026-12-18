@@ -5,6 +5,7 @@ import stat
 import sys
 import tempfile
 import time
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -309,6 +310,12 @@ class ConfigTests(unittest.TestCase):
 
 
 class ApiClientTests(unittest.TestCase):
+    def test_wrong_probe_id_or_malformed_success_is_not_an_anomaly(self):
+        api = quality_guard.ApiClient(config())
+        for payload in ({}, {"statusCode": 200, "nodeId": "2", "expectedMatched": False, "outputTokens": 200}):
+            with mock.patch.object(api, "_request", return_value=payload), self.assertRaises(ValueError):
+                api.quality_test("1")
+
     def test_list_nodes_reads_every_page(self):
         client = quality_guard.ApiClient(config())
         requested_pages = []
@@ -434,7 +441,123 @@ class FakeApi:
         return True
 
 
+class VersionedApi(FakeApi):
+    def __init__(self, nodes, results, audit_pages=None):
+        super().__init__(nodes, results, audit_pages)
+        for n in nodes:
+            n.update(qualityVersion="0", qualityIsolated=False)
+        self.drop_reply = False
+
+    def change_hold(self, node_id, version, reason, seconds):
+        node = next(n for n in self.nodes if n["id"] == node_id)
+        if node["qualityVersion"] != version or not node["enabled"]:
+            raise quality_guard.ApiError(409, "qualityHoldConflict", "stale")
+        node.update(qualityVersion=str(int(version)+1), qualityIsolated=bool(seconds),
+                    qualityUntil=time.time()+seconds, qualityReason=reason)
+        if self.drop_reply:
+            self.drop_reply = False
+            raise TimeoutError()
+        return node["qualityVersion"]
+
+    def set_enabled(self, *args):
+        raise AssertionError("quality guard must not toggle admin enablement")
+
+
 class GuardTests(unittest.TestCase):
+    def guard(self, api, **kwargs):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        return quality_guard.Guard(config(state_file=Path(folder.name) / "state.json", **kwargs), api)
+
+    def test_control_failures_do_not_isolate_or_rotate(self):
+        for code in ("qualityGuardUnavailable", "egressQualityProbeUpstream", "invalidRequest"):
+            api = VersionedApi(self.nodes(), [quality_guard.ApiError(503, code, "down") for _ in range(10)])
+            guard = self.guard(api, fail_closed=True, consecutive_errors=1)
+            guard.run_active_cycle()
+            self.assertFalse(any(n["qualityIsolated"] for n in api.nodes))
+            self.assertEqual(api.rotation_calls, [])
+            self.assertEqual(guard._state_for("1")["error_strikes"], 0)
+
+    def test_versioned_hold_lost_response_restart_and_admin_override(self):
+        healthy = {"expectedMatched": True, "outputTokens": 100, "reasoningTokens": 40, "outputTokensPerSecond": 80, "generationMs": 1500}
+        api = VersionedApi(self.nodes(), [healthy], [
+            {"nextCursor": "0"}, {"items": [self.audit("1", "1", 2000)], "nextCursor": "1"}])
+        guard = self.guard(api)
+        guard.run_passive_cycle()
+        api.drop_reply = True
+        guard.run_passive_cycle()
+        self.assertTrue(api.nodes[0]["enabled"])
+        self.assertTrue(api.nodes[0]["qualityIsolated"])
+        api.nodes[0]["qualityUntil"] = time.time()-1
+        restarted = quality_guard.Guard(guard.config, api)
+        restarted.run_passive_cycle()
+        self.assertFalse(api.nodes[0]["qualityIsolated"])
+        self.assertEqual(api.nodes[0]["qualityVersion"], "2")
+        self.assertEqual(api.quality_calls, ["1"])
+        api.nodes[0].update(enabled=False, qualityIsolated=True, qualityUntil=time.time()-1)
+        restarted.run_passive_cycle()
+        self.assertEqual(api.quality_calls, ["1"])
+        self.assertFalse(api.nodes[0]["enabled"])
+
+    def test_reserved_and_cooling_nodes_do_not_count_as_healthy(self):
+        api = VersionedApi(self.nodes(4), [], [
+            {"nextCursor": "0"}, {"items": [self.audit("1", "1", 2000)], "nextCursor": "1"}])
+        api.fixed_fallback_ids = {"4"}
+        api.nodes[1]["cooldownUntil"] = "2099-01-01T00:00:00Z"
+        guard = self.guard(api, min_healthy_nodes=2)
+        guard.run_passive_cycle()
+        guard.run_passive_cycle()
+        self.assertFalse(api.nodes[0]["qualityIsolated"])
+
+    def test_incremental_budget_resumes_at_first_unread_id(self):
+        api = VersionedApi(self.nodes(), [], [{"nextCursor": "0"}] + [
+            {"items": [self.audit(str(i), "1", 50) for i in range(start, start+200)],
+             "nextCursor": str(start+199), "hasMore": True} for start in range(1,2001,200)
+        ] + [{"items": [self.audit("2001", "1", 1200)], "nextCursor":"2001"}])
+        guard = self.guard(api)
+        guard.run_passive_cycle()
+        guard.run_passive_cycle()
+        self.assertEqual(guard.state["audit_cursor"], "2000")
+        guard = quality_guard.Guard(guard.config, api)
+        guard.run_passive_cycle()
+        self.assertEqual(guard.state["audit_cursor"], "2001")
+        self.assertTrue(api.nodes[0]["qualityIsolated"])
+        self.assertEqual(guard.state["statistics"]["passive"]["total"], 2001)
+
+    def test_balanced_soft_retests_before_isolating(self):
+        for speed in (80, 650):
+            api = VersionedApi(self.nodes(), [{"expectedMatched": True, "outputTokens": 100, "reasoningTokens": 40, "outputTokensPerSecond": speed, "generationMs": 1500}], [
+                {"nextCursor":"0"}, {"items": [self.audit("1", "2", 650)], "nextCursor":"1"}])
+            guard = self.guard(api, passive_policy="balanced")
+            guard.run_passive_cycle()
+            guard.run_passive_cycle()
+            self.assertEqual(api.quality_calls, ["2"])
+            self.assertEqual(api.nodes[1]["qualityIsolated"], speed > 500)
+
+    def test_slow_active_probes_do_not_block_passive_or_undo_isolation(self):
+        gate = threading.Event()
+        api = VersionedApi(self.nodes(9), [], [{"nextCursor":"0"}, {"items":[self.audit("1","1",1300)],"nextCursor":"1"}])
+        def slow(*args):
+            gate.wait(5)
+            return {"expectedMatched":True, "outputTokens":100, "reasoningTokens":40, "outputTokensPerSecond":80, "generationMs":1500}
+        api.quality_test = slow
+        guard = self.guard(api)
+        with quality_guard.ThreadPoolExecutor(max_workers=4) as pool:
+            guard.pool = pool
+            try:
+                guard.run_active_cycle()
+                self.assertEqual(len(guard._pending), 4)
+                guard.run_passive_cycle()
+                guard.run_passive_cycle()
+                self.assertTrue(api.nodes[0]["qualityIsolated"])
+            finally:
+                gate.set()
+            for future, _ in guard._pending.values():
+                future.result(timeout=2)
+            guard.pump()
+            self.assertTrue(api.nodes[0]["qualityIsolated"])
+            self.assertTrue(guard._state_for("1")["disabled_by_guard"])
+
     @staticmethod
     def nodes(count=5):
         return [{"id": str(index), "name": f"node-{index}", "enabled": True, "proxyConfigured": True} for index in range(1, count + 1)]
@@ -721,7 +844,7 @@ class GuardTests(unittest.TestCase):
             class FailingApi(FakeApi):
                 def set_enabled(self, node_id, enabled):
                     self.enabled_calls.append((node_id, enabled))
-                    raise RuntimeError("backend unavailable")
+                    raise quality_guard.ApiError(409,"qualityHoldConflict","refused")
 
             bad = {"expectedMatched": True, "outputTokens": 100, "reasoningTokens": 40, "outputTokensPerSecond": 1200, "generationMs": 1500}
             api = FailingApi(self.nodes(3), [bad])
@@ -830,8 +953,8 @@ class GuardTests(unittest.TestCase):
                 "generationMs": 1500,
             }
             api = FakeApi(self.nodes(3), [
-                RuntimeError("temporary"), RuntimeError("still failing"),
-                RuntimeError("new IP still failing"), good,
+                *[quality_guard.ApiError(502, "egressQualityProbeTransport", "proxy failed") for _ in range(2)],
+                quality_guard.ApiError(502, "egressQualityProbeTransport", "new IP still failing"), good,
             ])
             guard = quality_guard.Guard(cfg, api)
 
@@ -880,7 +1003,8 @@ class GuardTests(unittest.TestCase):
             state = guard.state["nodes"]["1"]
             state["disabled_by_guard"] = True
             recovery_at = state["quarantined_until"]
-            guard._recover_quarantined(api.nodes[0], recovery_at, rotate=False)
+            with mock.patch.object(quality_guard.time, "time", return_value=recovery_at):
+                guard._recover_quarantined(api.nodes[0], recovery_at, rotate=False)
             self.assertEqual(api.enabled_calls, [])
             self.assertEqual(api.rotation_calls, [])
             self.assertEqual(state["last_reason"], "probe_no_account")
@@ -934,7 +1058,7 @@ class GuardTests(unittest.TestCase):
             }
             api = FakeApi(self.nodes(3), [ambiguous, ambiguous.copy()])
             guard = quality_guard.Guard(cfg, api)
-            guard._probe_active(api.nodes, api.nodes[0], 1.0)
+            guard.run_active_cycle()
             self.assertEqual(api.enabled_calls, [("1", False)])
             self.assertEqual(api.rotation_calls, [("1", "")])
             self.assertTrue(guard.state["nodes"]["1"]["disabled_by_guard"])
@@ -987,8 +1111,7 @@ class GuardTests(unittest.TestCase):
             guard = quality_guard.Guard(cfg, api)
             guard.run_passive_cycle()
             self.assertEqual(api.enabled_calls, [])
-            self.assertTrue(guard.state["passive_initialized"])
-            self.assertIn("old", guard.state["seen_audit_ids"])
+            self.assertIn("audit_cursor", guard.state)
 
     def test_passive_hard_signal_quarantines_immediately_and_ignores_guard_key(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1115,7 +1238,7 @@ class GuardTests(unittest.TestCase):
             api = FakeApi(nodes, [good])
             guard = quality_guard.Guard(cfg, api)
             guard._state_for("2").update({"disabled_by_guard": True, "quarantined_until": 0})
-            guard._recover_quarantined(nodes[1], time.time(), rotate=False)
+            guard.run_passive_cycle()
             self.assertEqual(api.quality_profile_calls, [quality_guard.QUALITY_MARKER_PROFILE_ID])
             self.assertEqual(api.enabled_calls, [("2", True)])
 

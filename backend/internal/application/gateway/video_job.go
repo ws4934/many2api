@@ -22,7 +22,8 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 	parent = WithCreativeAccount(parent, job.Params.PinnedAccountID)
 	ctx, lose := context.WithCancelCause(parent)
 	defer lose(nil)
-	ctx, cancel := context.WithTimeout(ctx, videoJobTimeout)
+	ctx, cancel := context.WithTimeout(ctx, videoJobTimeout+videoDeliveryTimeout)
+	ctx = media.WithClaim(ctx, job)
 	ctx, egressTrace := infraegress.WithTrace(ctx)
 	// The adapter reads staged inputs from disk only while it uploads them.
 	// Set before the heartbeat goroutine captures ctx.
@@ -37,6 +38,10 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 		<-heartbeat
 	}()
 	startedAt := time.Now()
+	downloadOnly := job.UpstreamURL != "" || job.ResumeGeneration > 0
+	if !downloadOnly {
+		job.Phase = "generating"
+	}
 	job.Progress = max(job.Progress, 1)
 	if err := s.saveMediaJob(ctx, &job); err != nil {
 		if !errors.Is(err, errJobLost) {
@@ -44,8 +49,8 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 		}
 		return // No verified claim: leave recovery to the next owner.
 	}
-	resuming := job.Submitted
-	if resuming != provider.HasVideoCheckpoint(job.Checkpoint) {
+	resuming := job.Submitted || downloadOnly
+	if !downloadOnly && resuming != provider.HasVideoCheckpoint(job.Checkpoint) {
 		s.endVideoJob(parent, job, media.StatusUncertain, "submission_uncertain", errors.New("视频任务提交记录不一致，已停止自动重发"), 0, nil)
 		return
 	}
@@ -108,6 +113,8 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 	}()
 	var result provider.VideoResult
 	var lastErr error
+	generationCtx, stopGeneration := context.WithTimeout(ctx, videoJobTimeout)
+	defer stopGeneration()
 
 	for attempt := 0; attemptPolicy.allows(attempt); attempt++ {
 		attemptStarted := time.Now()
@@ -135,6 +142,10 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 			if resumeErr != nil {
 				if parent.Err() != nil {
 					s.deferVideoJob(parent, job)
+					return
+				}
+				if downloadOnly {
+					s.failVideoJob(parent, job, "download_failed", resumeErr, 0, nil)
 					return
 				}
 				s.endVideoJob(parent, job, media.StatusUncertain, "account_unavailable", errors.New("提交任务的账号已不可用，无法恢复上游任务"), 0, nil)
@@ -223,34 +234,67 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 		}
 
 		lastProgress := job.Progress
-		originCtx := media.WithOrigin(ctx, media.JobOrigin(job, string(audit.OperationVideo)))
-		result, err = adapter.GenerateVideo(originCtx, provider.VideoRequest{
-			Credential: lease.Credential, Billing: lease.Billing, JobID: job.ID, Model: route.UpstreamModel,
-			Operation: operation,
-			Prompt:    job.Prompt, Duration: job.Seconds, AspectRatio: job.Size, Resolution: job.Quality,
-			ImageURL: inputs.imageURL, LastFrameURL: inputs.lastFrameURL, ReferenceURLs: inputs.referenceURLs,
-			Keyframes: inputs.keyframes, GenerateAudio: inputs.generateAudio,
-			ReferenceVideoURLs: inputs.referenceVideoURLs, AudioURLs: inputs.audioURLs, ReferenceAudios: inputs.referenceAudios, VideoURL: inputs.videoURL,
-			Checkpoint: job.Checkpoint,
-			SaveCheckpoint: func(value string) error {
-				next := job
-				next.Checkpoint, next.Submitted = value, value != ""
-				if err := s.saveMediaJob(ctx, &next); err != nil {
-					return err
-				}
-				job = next
-				return nil
-			},
-			Progress: func(value int) {
-				value = min(99, max(1, value))
-				if value-lastProgress < 5 {
-					return
-				}
-				lastProgress = value
-				job.Progress = value
-				_ = s.saveMediaJob(ctx, &job)
-			},
-		})
+		origin := media.JobOrigin(job, string(audit.OperationVideo))
+		originCtx := media.WithOrigin(ctx, origin)
+		if downloadOnly && job.ResultAssetID != "" && s.mediaAssets != nil {
+			// The prior worker may have committed the file immediately before
+			// losing its claim. Do not download a second copy.
+			asset, reader, openErr := s.mediaAssets.OpenVideo(ctx, job.ResultAssetID)
+			if openErr == nil && reader != nil {
+				_ = reader.Close()
+				result = provider.VideoResult{AssetID: asset.ID, URL: job.UpstreamURL, ContentType: asset.MIMEType}
+				break
+			}
+		}
+		if job.UpstreamURL != "" {
+			result = provider.VideoResult{URL: job.UpstreamURL, ContentType: job.ContentType}
+		} else if downloadOnly {
+			fetch, ok := adapter.(provider.VideoResultFetcher)
+			if !ok || !job.Submitted || !provider.HasVideoCheckpoint(job.Checkpoint) {
+				s.failVideoJob(parent, job, "video_result_invalid", provider.ErrInvalidVideoSource, 0, nil)
+				return
+			}
+			fetchCtx, stop := context.WithTimeout(originCtx, videoDeliveryTimeout)
+			result, err = fetch.FetchVideoResult(fetchCtx, lease.Credential, job.ID, job.Checkpoint, s.videoTransferReporter(originCtx, &job))
+			stop()
+			if err != nil {
+				err = provider.NewMediaPostProcessingError(provider.MediaPostProcessingDownload, err)
+			}
+		} else {
+			result, err = adapter.GenerateVideo(media.WithOrigin(generationCtx, origin), provider.VideoRequest{
+				OnTransfer: s.videoTransferReporter(originCtx, &job),
+				WaitingUpload: func() {
+					job.Phase = "waiting_upload"
+					job.Progress = 99
+					_ = s.saveMediaJob(ctx, &job)
+				},
+				Credential: lease.Credential, Billing: lease.Billing, JobID: job.ID, Model: route.UpstreamModel,
+				Operation: operation,
+				Prompt:    job.Prompt, Duration: job.Seconds, AspectRatio: job.Size, Resolution: job.Quality,
+				ImageURL: inputs.imageURL, LastFrameURL: inputs.lastFrameURL, ReferenceURLs: inputs.referenceURLs,
+				Keyframes: inputs.keyframes, GenerateAudio: inputs.generateAudio,
+				ReferenceVideoURLs: inputs.referenceVideoURLs, AudioURLs: inputs.audioURLs, ReferenceAudios: inputs.referenceAudios, VideoURL: inputs.videoURL,
+				Checkpoint: job.Checkpoint,
+				SaveCheckpoint: func(value string) error {
+					next := job
+					next.Checkpoint, next.Submitted = value, value != ""
+					if err := s.saveMediaJob(ctx, &next); err != nil {
+						return err
+					}
+					job = next
+					return nil
+				},
+				Progress: func(value int) {
+					value = min(99, max(1, value))
+					if value-lastProgress < 5 {
+						return
+					}
+					lastProgress = value
+					job.Progress = value
+					_ = s.saveMediaJob(ctx, &job)
+				},
+			})
+		}
 		if err == nil && result.AssetID == "" && result.URL == "" {
 			err = provider.WrapVideoStage(provider.VideoStageSubmitted, 0, errors.New("上游未返回可取回的视频结果"))
 		}
@@ -262,8 +306,46 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 				quotaUnits = units
 			}
 		}
+		if generated && result.Seconds > 0 && result.Seconds != job.Seconds {
+			// Record actual output. A longer-than-requested clip is not permission
+			// to increase the client's reserved quote.
+			if result.Seconds < job.Seconds {
+				if pricing, ok := s.resolveVideoPricing(operation, route.Provider, route.UpstreamModel, job.Quality, result.Seconds, job.InputImageCount); ok && (job.Price == nil || pricing.CostInUSDTicks <= job.Price.CostInUSDTicks) {
+					job.Price = &pricing
+				}
+			}
+			job.Seconds = result.Seconds
+		}
 		if err == nil && result.AssetID == "" && result.URL != "" {
-			result, err = s.persistRemoteVideo(originCtx, job.ID, adapter, lease.Credential, result)
+			stopGeneration()
+			job.UpstreamURL, job.ContentType, job.Submitted = result.URL, result.ContentType, true
+			job.Phase = "downloading"
+			// Persist the accepted result before any download. From this
+			// point even a crash cannot take the generation branch again.
+			if err = s.saveMediaJob(ctx, &job); err != nil {
+				s.logger.Warn("video_delivery_checkpoint_failed", "job_id", job.ID, "error", err)
+				return
+			}
+			result, err = s.persistRemoteVideo(originCtx, &job, adapter, lease.Credential, result)
+			if err != nil {
+				if errors.Is(err, errJobLost) || errors.Is(context.Cause(ctx), errJobLost) {
+					return
+				}
+				if parent.Err() != nil {
+					s.deferVideoJob(parent, job)
+					return
+				}
+				code := "download_failed"
+				if permanentDownloadFailure(err) {
+					code = "video_result_invalid"
+				}
+				// Delivery errors must not disable a valid API credential,
+				// trigger generation failover or charge upstream quota twice.
+				if s.endVideoJob(parent, job, media.StatusFailed, code, err, provider.ErrorHTTPStatusOrZero(err), failureAttempts.snapshot()) && job.ResumeGeneration == 0 && quotaUnits > 0 {
+					s.consumeMediaQuota(route, job.AccountID, lease.QuotaMode, quotaUnits)
+				}
+				return
+			}
 		}
 		if err == nil {
 			break
@@ -378,9 +460,17 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 			// shutdown or lost claim leaves this same upstream job resumable.
 			finish := func(status media.Status, code string, cause error, upstream int) {
 				if s.endVideoJob(parent, job, status, code, cause, upstream, failureAttempts.snapshot()) &&
-					quotaUnits > 0 && (generated || job.Submitted) {
+					quotaUnits > 0 && (generated || job.Submitted) && job.ResumeGeneration == 0 {
 					s.consumeMediaQuota(route, job.AccountID, lease.QuotaMode, quotaUnits)
 				}
+			}
+			if _, ok := adapter.(provider.VideoResultFetcher); ok && job.Submitted && provider.HasVideoCheckpoint(job.Checkpoint) && provider.IsMediaPostProcessingError(err) {
+				code := "download_failed"
+				if permanentDownloadFailure(err) {
+					code = "video_result_invalid"
+				}
+				finish(media.StatusFailed, code, err, provider.ErrorHTTPStatusOrZero(err))
+				return
 			}
 			if hasStage && (stage == provider.VideoStageSubmitted || (stage == provider.VideoStageCreate && !safeCreateFailure)) {
 				finish(media.StatusUncertain, "submission_uncertain", err, provider.ErrorHTTPStatusOrZero(err))
@@ -418,16 +508,6 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 		return
 	}
 
-	if result.Seconds > 0 && result.Seconds != job.Seconds {
-		// Record actual output. A longer-than-requested clip is not permission
-		// to increase the client's reserved quote.
-		if result.Seconds < job.Seconds {
-			if pricing, ok := s.resolveVideoPricing(operation, route.Provider, route.UpstreamModel, job.Quality, result.Seconds, job.InputImageCount); ok && (job.Price == nil || pricing.CostInUSDTicks <= job.Price.CostInUSDTicks) {
-				job.Price = &pricing
-			}
-		}
-		job.Seconds = result.Seconds
-	}
 	now := time.Now().UTC()
 	job.Status, job.Progress, job.UpstreamURL, job.ContentType = media.StatusCompleted, 100, result.URL, result.ContentType
 	// 成功终态必须清空历史错误字段，避免管理端/恢复路径把中间失败文案当成最终结果。
@@ -442,47 +522,14 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 		return
 	}
 	s.selector.markSuccess(context.Background(), lease.Credential, lease.QuotaProbe)
-	s.consumeMediaQuota(route, job.AccountID, lease.QuotaMode, max(1, quotaUnits))
+	if job.ResumeGeneration == 0 {
+		s.consumeMediaQuota(route, job.AccountID, lease.QuotaMode, max(1, quotaUnits))
+	}
 	if err := s.recordVideoAudit(context.Background(), job, time.Since(startedAt).Milliseconds(), http.StatusOK, failureAttempts.snapshot()); err != nil {
-		s.logger.Error("video_usage_record_failed", "job_id", job.ID, "event_id", "video_usage_"+job.ID, "error", err)
+		s.logger.Error("video_usage_record_failed", "job_id", job.ID, "event_id", videoEventID(job), "error", err)
 	}
 	// 输入回收放在账号状态、计费和审计收尾之后，存储抖动不得延迟关键终态逻辑。
 	s.releaseJobInputs(job)
-}
-
-// persistRemoteVideo 只重试已经生成的视频结果下载与本地归档，不重新调用生成接口，
-// 且所有尝试固定使用创建任务的同一凭据。
-func (s *Service) persistRemoteVideo(ctx context.Context, jobID string, adapter provider.VideoAdapter, credential account.Credential, result provider.VideoResult) (provider.VideoResult, error) {
-	if s.mediaAssets == nil {
-		return result, provider.NewMediaPostProcessingError(provider.MediaPostProcessingStorage, errors.New("视频媒体存储未配置"))
-	}
-	downloader, ok := adapter.(provider.VideoContentDownloader)
-	if !ok {
-		return result, provider.NewMediaPostProcessingError(provider.MediaPostProcessingDownload, errors.New("Provider 不支持视频内容下载"))
-	}
-	var lastErr error
-	for attempt := 0; attempt < videoOutputAttempts; attempt++ {
-		body, contentType, _, downloadErr := downloader.DownloadVideo(ctx, credential, result.URL)
-		if downloadErr != nil {
-			lastErr = provider.NewMediaPostProcessingError(provider.MediaPostProcessingDownload, downloadErr)
-		} else {
-			asset, saveErr := s.mediaAssets.SaveVideo(ctx, jobID, contentType, body)
-			_ = body.Close()
-			if saveErr == nil {
-				result.AssetID = asset.ID
-				result.ContentType = asset.MIMEType
-				return result, nil
-			}
-			lastErr = provider.NewMediaPostProcessingError(provider.MediaPostProcessingStorage, saveErr)
-		}
-		if ctx.Err() != nil || attempt+1 >= videoOutputAttempts {
-			break
-		}
-		if waitErr := waitVideoOutputRetry(ctx, attempt); waitErr != nil {
-			return result, waitErr
-		}
-	}
-	return result, lastErr
 }
 
 func waitVideoOutputRetry(ctx context.Context, attempt int) error {
@@ -510,15 +557,19 @@ func (s *Service) endVideoJob(ctx context.Context, job media.Job, status media.S
 	}
 	now := time.Now().UTC()
 	job.Status, job.ErrorCode, job.ErrorMessage = status, code, jobErrorMessage(err)
+	if code == "download_failed" {
+		// Transport errors can include a signed result URL.
+		job.ErrorMessage = "上游已生成视频，但下载或归档失败。可仅重试下载。"
+	}
 	job.LeaseUntil, job.UpdatedAt, job.CompletedAt = nil, now, &now
 	if updateErr := s.persistVideoJobWithRetry(ctx, job); updateErr != nil {
 		s.logger.Error("video_job_terminal_write_failed", "job_id", job.ID, "error", updateErr)
 		return false
 	}
 	if auditErr := s.recordVideoAudit(context.Background(), job, max(int64(0), now.Sub(job.CreatedAt).Milliseconds()), upstreamStatus, attempts); auditErr != nil {
-		s.logger.Error("video_usage_record_failed", "job_id", job.ID, "event_id", "video_usage_"+job.ID, "error", auditErr)
+		s.logger.Error("video_usage_record_failed", "job_id", job.ID, "event_id", videoEventID(job), "error", auditErr)
 	}
-	s.cancelBillingReservation("video_usage_" + job.ID)
+	s.cancelBillingReservation(videoEventID(job))
 	if status != media.StatusUncertain {
 		s.releaseJobInputs(job)
 	}

@@ -473,6 +473,9 @@ func (s *Service) validateFixedFallbackNode(scope domain.Scope, node domain.Node
 	if node.ProxyPool {
 		return fmt.Errorf("%w: 固定回退节点不能使用代理池模式", ErrInvalidInput)
 	}
+	if node.Isolated(time.Now()) {
+		return fmt.Errorf("%w: 质量隔离中的节点不能作为固定回退", ErrInvalidInput)
+	}
 	if rejectCooldown && node.CooldownUntil != nil && time.Now().UTC().Before(*node.CooldownUntil) {
 		return fmt.Errorf("%w: 固定回退节点正在冷却", ErrInvalidInput)
 	}

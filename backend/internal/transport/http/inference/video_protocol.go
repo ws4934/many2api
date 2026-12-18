@@ -105,6 +105,9 @@ func videoOutputSize(job mediadomain.Job) string {
 func videoGenerationResponse(job mediadomain.Job, contentURLs ...string) gin.H {
 	switch job.Status {
 	case mediadomain.StatusCompleted:
+		if job.ResultAssetID == "" && job.UpstreamURL == "" {
+			return gin.H{"status": "failed", "error": gin.H{"code": "output_unavailable", "reason": "output_unavailable", "message": "任务已完成，但视频文件已过期或不可用"}}
+		}
 		videoURL := job.UpstreamURL
 		if len(contentURLs) > 0 && contentURLs[0] != "" {
 			videoURL = contentURLs[0]

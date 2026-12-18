@@ -277,3 +277,34 @@ func (r *AuditRepository) PurgeOlderThan(ctx context.Context, cutoff time.Time) 
 		}
 	}
 }
+
+// GuardAudits uses ingestion order, not request duration or wall-clock order.
+// A nil cursor establishes a baseline without replaying historical requests.
+func (r *AuditRepository) GuardAudits(ctx context.Context, after *uint64, keyID uint64, limit int) ([]audit.Record, uint64, bool, error) {
+	query := r.db.db.WithContext(ctx).Model(&requestAuditModel{})
+	var high uint64
+	if err := query.Select("COALESCE(MAX(id),0)").Scan(&high).Error; err != nil {
+		return nil, 0, false, err
+	}
+	if after == nil || *after >= high {
+		return nil, high, false, nil
+	}
+	var rows []requestAuditModel
+	err := r.db.db.WithContext(ctx).Select("id,request_id,provider,account_id,egress_node_id,egress_node_name,status_code,streaming,output_tokens,reasoning_tokens,first_token_ms,duration_ms").
+		Where("id > ? AND id <= ? AND created_at >= ?", *after, high, time.Now().UTC().Add(-24*time.Hour)).
+		Where("provider = ? AND streaming = ? AND client_key_id <> ? AND egress_node_id IS NOT NULL AND first_token_ms IS NOT NULL AND output_tokens >= 32 AND operation <> ?", "grok_build", true, keyID, "compaction").
+		Where(auditSuccessPredicate).Order("id ASC").Limit(limit + 1).Find(&rows).Error
+	if err != nil {
+		return nil, 0, false, err
+	}
+	more := len(rows) > limit
+	if more {
+		rows = rows[:limit]
+		high = rows[limit-1].ID
+	}
+	records := make([]audit.Record, 0, len(rows))
+	for _, row := range rows {
+		records = append(records, toAuditDomain(row))
+	}
+	return records, high, more, nil
+}

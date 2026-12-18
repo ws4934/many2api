@@ -264,6 +264,13 @@ func TestQualityProbeRoutesKeepAdminAndSidecarContractsSeparate(t *testing.T) {
 
 	internalRouter := gin.New()
 	handler.RegisterQualityGuard(internalRouter.Group(""))
+	for path, expected := range map[string]int{"/egress-nodes/batch": 404, "/egress-nodes/1/quality-hold": 400} {
+		recorded := httptest.NewRecorder()
+		internalRouter.ServeHTTP(recorded, httptest.NewRequest("PATCH", path, nil))
+		if recorded.Code != expected {
+			t.Fatalf("guard route %s: %d", path, recorded.Code)
+		}
+	}
 	internalRecorder := httptest.NewRecorder()
 	internalRouter.ServeHTTP(internalRecorder, httptest.NewRequest("POST", "/egress-nodes/1/quality-test", nil))
 	if internalRecorder.Code != 503 || !strings.Contains(internalRecorder.Body.String(), `"code":"qualityGuardUnavailable"`) {
@@ -470,7 +477,7 @@ func TestUpdateQualityGuardConfigWritesPrivateAtomicFile(t *testing.T) {
 	}
 	recorder := httptest.NewRecorder()
 	context, _ := gin.CreateTestContext(recorder)
-	context.Request = httptest.NewRequest("PUT", "/egress-quality-guard/config", bytes.NewBufferString(`{"mode":"passive","activeIntervalSeconds":3600,"passivePollSeconds":10,"softTPS":400,"hardTPS":900,"consecutiveSoft":3,"consecutiveErrors":4,"quarantineSeconds":600,"minHealthyNodes":2}`))
+	context.Request = httptest.NewRequest("PUT", "/egress-quality-guard/config", bytes.NewBufferString(`{"passivePolicy":"balanced","mode":"passive","activeIntervalSeconds":3600,"passivePollSeconds":10,"softTPS":400,"hardTPS":900,"consecutiveSoft":3,"consecutiveErrors":4,"quarantineSeconds":600,"minHealthyNodes":2}`))
 	context.Request.Header.Set("Content-Type", "application/json")
 	NewHandler(nil, statePath, configPath).updateQualityGuardConfig(context)
 	if recorder.Code != 200 || !strings.Contains(recorder.Body.String(), `"saved":true`) {
@@ -480,7 +487,7 @@ func TestUpdateQualityGuardConfigWritesPrivateAtomicFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), `"passive_poll_seconds":10`) || strings.Contains(string(data), "prompt") {
+	if !strings.Contains(string(data), `"passive_policy":"balanced"`) || !strings.Contains(string(data), `"passive_poll_seconds":10`) || strings.Contains(string(data), "prompt") {
 		t.Fatalf("runtime config = %s", data)
 	}
 	info, err := os.Stat(configPath)

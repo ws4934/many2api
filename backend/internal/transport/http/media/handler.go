@@ -340,14 +340,28 @@ func (h *Handler) jobDTO(job mediadomain.Job) mediaJobDTO {
 	if message != "" {
 		message = provider.LocalizePublicErrorMessage(http.StatusBadGateway, job.ErrorCode, message)
 	}
+	phase := job.Phase
+	switch {
+	case job.ResultMissing || job.Status == mediadomain.StatusCompleted && job.ResultAssetID == "" && job.UpstreamURL == "":
+		phase = "expired"
+	case job.Status == mediadomain.StatusCompleted || job.Status == mediadomain.StatusQueued || job.Status == mediadomain.StatusCanceled:
+		phase = string(job.Status)
+	case phase == "":
+		phase = "generating"
+	}
+	end := time.Now()
+	if job.CompletedAt != nil {
+		end = *job.CompletedAt
+	}
 	return mediaJobDTO{
+		Phase: phase, DownloadAttempt: job.DownloadAttempt, DownloadBytes: job.DownloadBytes, DownloadTotal: job.DownloadTotal, ElapsedMS: max(0, end.Sub(job.CreatedAt).Milliseconds()),
 		ID: job.ID, Kind: string(job.Kind), Provider: job.Provider, Model: job.Model, Operation: string(job.Operation),
 		Prompt: job.Prompt, Status: string(job.Status), Progress: job.DisplayProgress(time.Now()), Seconds: job.Seconds, Size: job.Size, Quality: job.Quality,
 		AccountName: job.AccountName, ClientKeyName: job.ClientKeyName,
 		CreatedAt: job.CreatedAt.Format("2006-01-02T15:04:05Z"), CompletedAt: completedAt,
 		ErrorCode: job.ErrorCode, ErrorMessage: message, AssetID: assetID, AssetIDs: assetIDs, AssetURLs: assetURLs,
 		Cancellable:  job.Status == mediadomain.StatusQueued || (job.Kind == mediadomain.KindImage && job.Status == mediadomain.StatusInProgress && !job.Submitted),
-		Retryable:    job.Status == mediadomain.StatusUncertain || gateway.ImageJobResumable(job),
+		Retryable:    job.Status == mediadomain.StatusUncertain || gateway.ImageJobResumable(job) || job.CanRetryDownload(),
 		UsagePending: job.UsagePending(),
 	}
 }

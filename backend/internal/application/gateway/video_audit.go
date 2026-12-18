@@ -39,6 +39,13 @@ func (s *Service) reconcileMediaUsage(ctx context.Context) error {
 	return result
 }
 
+func videoEventID(job media.Job) string {
+	if job.ResumeGeneration > 0 {
+		return fmt.Sprintf("video_usage_%s_r%d", job.ID, job.ResumeGeneration)
+	}
+	return "video_usage_" + job.ID
+}
+
 func (s *Service) recordVideoAudit(ctx context.Context, job media.Job, durationMS int64, upstreamStatus int, attempts []audit.Attempt) error {
 	var accountID *uint64
 	if job.AccountID > 0 {
@@ -55,7 +62,7 @@ func (s *Service) recordVideoAudit(ctx context.Context, job media.Job, durationM
 		path = "/v1/videos/generations"
 	}
 	record := audit.Record{
-		EventID: "video_usage_" + job.ID, RequestID: job.RequestID, ClientKeyID: job.ClientKeyID, ClientKeyName: job.ClientKeyName,
+		EventID: videoEventID(job), RequestID: job.RequestID, ClientKeyID: job.ClientKeyID, ClientKeyName: job.ClientKeyName,
 		ClientIP:     job.ClientIP,
 		ModelRouteID: job.ModelRouteID, ModelPublicID: job.Model, ModelUpstreamModel: job.UpstreamModel,
 		Provider: job.Provider, Operation: audit.OperationVideo, UsageSource: audit.UsageSourceNone,

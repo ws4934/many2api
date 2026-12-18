@@ -36,7 +36,7 @@ your own traffic before allowing automatic quarantine.
    model name.
 4. The fixed probe checks output tokens, chunk cadence, first-token time,
    instruction-marker compliance, and panel-equivalent output-token throughput.
-5. A production request at either passive TPS threshold quarantines the node
+5. By default (`passivePolicy: strict`), either passive TPS threshold quarantines the node
    immediately and starts the hold. Active hard results quarantine immediately;
    active soft results must reach the configured strike count.
 6. Quarantined nodes remain available only to administrator probes. Recovery
@@ -67,7 +67,7 @@ credential, account-block, and quota signals retain their normal transitions.
 `qualityGuard.mode` accepts:
 
 - `passive`: inspect ordinary request audits every few seconds. Routine polling
-  adds no model requests. Soft and hard anomalies quarantine immediately;
+  adds no model requests. By default soft and hard anomalies quarantine immediately;
   recovery probes run only after the hold for nodes quarantined by the guard.
 - `active`: run only fixed per-node probes at the configured interval.
 - `hybrid`: enable both detectors. This is the recommended default.
@@ -75,8 +75,23 @@ credential, account-block, and quota signals retain their normal transitions.
 Passive monitoring ignores non-streaming requests, failed requests, responses
 with fewer than 32 output tokens, and audits created by the guard's own client
 key. On first startup it records a baseline without replaying historical
-anomalies. Cursor pagination and a persistent bounded ID set prevent duplicate
-processing across polls and restarts.
+anomalies. The backend filters eligible Build streams in ingestion ID order.
+The guard checkpoints each processed page and resumes after the 10 × 200
+row budget on the next poll, subject to the 24-hour retention window.
+The daemon schedules up to four concurrent probes independently of polling.
+
+Choose `passivePolicy: balanced` to retest soft anomalies before isolation.
+Hard anomalies still isolate immediately. `failClosed: true` overrides this
+choice and the minimum capacity floor. Only explicit proxy connection errors
+count toward consecutive errors, not account, upstream or internal API failures.
+
+Upgrade the backend and rebuild the sidecar together. Review legacy disables
+manually; the old switch cannot prove who disabled a node. New holds use a
+separate versioned backend record, not the operator switch. On restart or a
+lost response the server snapshot is authoritative. Ordinary holds expire
+five minutes after the retest deadline if the guard is unavailable. Whole-node
+fail-closed holds require verified recovery. A generic IP check cannot clear
+a target-service read/write cooldown.
 
 Generic IP/Cloudflare probes are intentionally not recovery gates: some
 residential exits can reach Grok normally while a probe endpoint is blocked.
@@ -96,7 +111,7 @@ exit-IP change is verified by the webhook, and one real-model quality probe must
 pass before restoration. The optional `session_rotator.py` implements this
 contract for 1024Proxy-style usernames containing `sid-...-t-...`.
 
-Probe failures require `qualityGuard.consecutiveErrors` consecutive attempts
+Proxy connection failures require `qualityGuard.consecutiveErrors` consecutive attempts
 before quarantine. Account-selection failures are reported separately: if the
 entire Grok Build pool has no schedulable account, the guard backs off for
 `qualityGuard.noAccountBackoff` and suppresses duplicate logs without
@@ -126,16 +141,16 @@ probe prompt, or model response body.
 
 - Never deletes a node or changes account bindings.
 - Never restores a node disabled by an operator.
-- Never applies whole-node quarantine to an account-bound `{account}` proxy. A
-  legacy quarantine still owned by the guard is released during reconciliation.
+- Never applies whole-node quarantine to an account-bound `{account}` proxy. Legacy disables
+  require operator review.
 - Lease recovery is pinned to the same account and node and uses an opaque CAS
   version so stale probes cannot clear a newer quarantine.
 - Refuses to quarantine below `qualityGuard.minimumHealthyNodes`.
-- Strict mode overrides that floor rather than scheduling an unverified exit.
+- Only `failClosed: true` overrides that floor rather than scheduling an unverified exit.
 - Uses an exclusive process lock to prevent duplicate guards.
 - Writes state atomically with mode `0600`.
 - Logs metrics and node metadata, never credentials, proxy URLs, or response text.
-- Uses a constant-time-checked internal credential scoped to six egress/audit routes.
+- Uses a constant-time-checked internal credential scoped to the required egress/audit routes.
 
 ## Configuration
 
@@ -151,6 +166,7 @@ qualityGuard:
   mode: hybrid
   activeInterval: 30m
   passivePollInterval: 5s
+  passivePolicy: strict
   softTPS: 500
   hardTPS: 1000
   consecutiveSoft: 2
@@ -175,7 +191,7 @@ Default hybrid policy:
 - require two consecutive active-probe observations at 500 tokens/second;
 - require two consecutive probe errors;
 - quarantine for 300 seconds;
-- retain at least three enabled proxied Build nodes.
+- retain at least three routable Build primaries, excluding fixed fallbacks, cooling or isolated nodes and unconfigured proxies.
 
 Five nodes probed every 30 minutes produce 240 model requests per day. Passive
 monitoring adds database reads but no model tokens or residential inference
@@ -220,7 +236,7 @@ API remains available.
 - HTTPS/SSE audits cannot provide reliable proxy transfer-byte counts. The UI reports active-probe output Tokens and does not label them as network traffic.
 - Intermediary buffering can produce unusually high instantaneous Token/s, so thresholds require calibration for each route.
 - Passive monitoring processes only complete successful streaming requests with enough output to calculate speed. Short and failed requests are ignored.
-- A real request may legitimately return cached content, an existing file, or a long constant. Passive soft and hard anomalies therefore isolate immediately and hold the node until a controlled recovery probe succeeds; raise the thresholds when false positives are more costly.
+- A real request may legitimately return cached content, an existing file, or a long constant. Use `balanced` to confirm soft anomalies or raise the thresholds when false positives are more costly.
 - Missing-thinking detection applies only to controlled probe profiles that explicitly require thinking. Arbitrary user traffic may legitimately use a non-reasoning model or disable reasoning and is never isolated solely because `reasoningTokens` is zero.
 - The first run establishes an audit baseline. Cumulative statistics also begin when this version first writes state.
 - Manual quality tests are diagnostic. They are excluded from automatic statistics and do not directly change quarantine state.

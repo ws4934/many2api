@@ -91,8 +91,23 @@ type JobParams struct {
 	ResponseBackground bool   `json:"response_background,omitempty"`
 }
 
+// Transfer records the most recent delivery attempt. Only the worker owning
+// the job may publish these counters. The upstream URL stays server-side.
+type Transfer struct {
+	Phase           string
+	DownloadAttempt int
+	DownloadBytes   int64
+	DownloadTotal   int64
+}
+
+func (j Job) CanRetryDownload() bool {
+	return j.Kind == KindVideo && j.Status == StatusFailed && j.ErrorCode == "download_failed" && (j.UpstreamURL != "" || j.Submitted && j.Checkpoint != "" && j.Checkpoint != "{}") && j.AccountID != 0 && !j.UsagePending()
+}
+
 // Job 表示可跨进程重启恢复的异步媒体任务（视频或图片）。
 type Job struct {
+	Transfer
+	ResultMissing     bool
 	ID                string
 	Kind              Kind
 	RequestID         string
@@ -152,7 +167,7 @@ type Job struct {
 	UsageRecordedAt *time.Time
 
 	// ResumeGeneration is the generation the latest administrator resume of an
-	// image job started from (0: never resumed).
+	// job started from (0: never resumed).
 	ResumeGeneration int
 }
 

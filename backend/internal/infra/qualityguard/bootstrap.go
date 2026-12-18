@@ -38,6 +38,7 @@ type bootstrapConfig struct {
 	PassivePollSeconds      int      `json:"passive_poll_seconds"`
 	SoftTPS                 float64  `json:"soft_tps"`
 	HardTPS                 float64  `json:"hard_tps"`
+	PassivePolicy           string   `json:"passive_policy"`
 	ConsecutiveSoft         int      `json:"consecutive_soft"`
 	ConsecutiveErrors       int      `json:"consecutive_errors"`
 	QuarantineSeconds       int      `json:"quarantine_seconds"`
@@ -79,7 +80,7 @@ func Prepare(path string, value config.QualityGuardConfig, jwtSecret string) (st
 			Prompt: ProbePrompt, Expected: ProbeExpected,
 			NodeIDs: uint64Strings(value.NodeIDs), Mode: value.Mode,
 			ActiveIntervalSeconds: int(value.ActiveInterval.Value().Seconds()), PassivePollSeconds: int(value.PassivePollInterval.Value().Seconds()),
-			SoftTPS: value.SoftTPS, HardTPS: value.HardTPS, ConsecutiveSoft: value.ConsecutiveSoft, ConsecutiveErrors: value.ConsecutiveErrors,
+			PassivePolicy: value.PassivePolicy, SoftTPS: value.SoftTPS, HardTPS: value.HardTPS, ConsecutiveSoft: value.ConsecutiveSoft, ConsecutiveErrors: value.ConsecutiveErrors,
 			QuarantineSeconds: int(value.QuarantineDuration.Value().Seconds()), NoAccountBackoffSeconds: int(value.NoAccountBackoff.Value().Seconds()),
 			MinHealthyNodes: value.MinimumHealthyNodes, MaxOutputTokens: value.MaxOutputTokens, FailClosed: value.FailClosed,
 			MinGenerationMS: int(value.MinimumGenerationWindow.Value().Milliseconds()), RotationURL: strings.TrimSpace(value.RotationURL),

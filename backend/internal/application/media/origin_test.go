@@ -16,7 +16,8 @@ import (
 )
 
 func testVideoBytes(fill byte) []byte {
-	return append([]byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, bytes.Repeat([]byte{fill}, 64)...)
+	// A small ISO BMFF fixture with both an index and a bounded sample box.
+	return append([]byte{0, 0, 0, 16, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0, 0, 0, 0, 0, 16, 'm', 'o', 'o', 'v', 0, 0, 0, 8, 'f', 'r', 'e', 'e', 0, 0, 0, 72, 'm', 'd', 'a', 't'}, bytes.Repeat([]byte{fill}, 64)...)
 }
 
 // createOriginTestJob stores a media job with its own key and account.

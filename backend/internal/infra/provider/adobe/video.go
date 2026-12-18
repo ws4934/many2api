@@ -3,6 +3,7 @@ package adobe
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -282,13 +283,30 @@ func (a *Adapter) DownloadVideo(ctx context.Context, credential account.Credenti
 		err = &transportError{err: withoutURL(err)}
 		return nil, "", 0, err
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	contentType, err := provider.VideoDownloadHeaders(resp)
+	if err != nil {
 		resp.Body.Close()
-		return nil, "", 0, classifyUpstream("download", resp.StatusCode, "")
+		return nil, "", 0, err
 	}
-	contentType := resp.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = "video/mp4"
+	return provider.CheckedVideoBody(resp.Body, resp.ContentLength), contentType, resp.ContentLength, nil
+}
+
+func (a *Adapter) RefreshVideoURL(ctx context.Context, credential account.Credential, raw string) (string, error) {
+	var cp videoCheckpoint
+	if json.Unmarshal([]byte(raw), &cp) != nil || cp.PollURL == "" {
+		return "", provider.ErrInvalidVideoSource
 	}
-	return resp.Body, contentType, resp.ContentLength, nil
+	var url string
+	err := a.withClient(ctx, credential, func(ctx context.Context, c *client) error {
+		urls, err := pollUntilDone(ctx, c, cp.PollURL, "video", nil)
+		if err != nil {
+			return err
+		}
+		if len(urls) == 0 {
+			return provider.ErrInvalidVideoSource
+		}
+		url = urls[0]
+		return nil
+	})
+	return url, err
 }

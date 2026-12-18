@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestLocalStoreWritesAndRejectsTraversal(t *testing.T) {
@@ -154,5 +155,43 @@ func TestLocalStoreRejectsEscapingSymlink(t *testing.T) {
 	}
 	if err := s.Delete(t.Context(), "images/existing"); err == nil {
 		t.Fatal("removed outside media root")
+	}
+}
+
+func TestSweepOnlyRemovesOldStagingFiles(t *testing.T) {
+	root := t.TempDir()
+	s, err := NewLocalStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _, err := s.BeginVideoUpload(t.Context(), "vid_old", "video/mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, _, err := s.BeginVideoUpload(t.Context(), "vid_fresh", "video/mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := s.SaveVideo(t.Context(), "vid_live", "video/mp4", []byte("video"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	live = filepath.Join(root, live)
+	past := time.Now().Add(-48 * time.Hour)
+	for _, path := range []string{old, live} {
+		if err = os.Chtimes(path, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = s.SweepTemporary(t.Context(), time.Now().Add(-24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(old); !os.IsNotExist(err) {
+		t.Fatal("old file", err)
+	}
+	for _, path := range []string{fresh, live} {
+		if _, err = os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

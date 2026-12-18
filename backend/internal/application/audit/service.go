@@ -1004,3 +1004,15 @@ func (s *Service) notifyDropped(eventID string) {
 	}()
 	observer([]string{eventID})
 }
+
+func (s *Service) GuardAudits(ctx context.Context, after *uint64, keyID uint64, limit int) (CursorResult, error) {
+	store, ok := s.audits.(interface {
+		GuardAudits(context.Context, *uint64, uint64, int) ([]auditdomain.Record, uint64, bool, error)
+	})
+	if !ok {
+		return CursorResult{}, errors.New("增量审计不可用")
+	}
+	_, limit = repository.NormalizePage(1, limit, repository.DefaultCursorPageSize)
+	items, next, more, err := store.GuardAudits(ctx, after, keyID, limit)
+	return CursorResult{Items: items, NextCursor: strconv.FormatUint(next, 10), HasMore: more}, err
+}

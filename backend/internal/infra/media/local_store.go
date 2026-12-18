@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/pkg/mediafile"
 )
@@ -261,4 +263,54 @@ func imageExtension(mimeType string) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// SweepTemporary handles interrupted uploads only. Never follow links or
+// unlink a committed object, even when it shares the staging file's inode.
+func (s *LocalStore) SweepTemporary(ctx context.Context, before time.Time) error {
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for _, kind := range []struct{ dir, prefix string }{{"images", ".image-"}, {"videos", ".video-"}} {
+		err = fs.WalkDir(root.FS(), kind.dir, func(name string, entry fs.DirEntry, walkErr error) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if errors.Is(walkErr, os.ErrNotExist) {
+				return nil
+			}
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.IsDir() {
+				if strings.Count(name, "/") > 1 {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			suffix, ok := strings.CutPrefix(entry.Name(), kind.prefix)
+			if !ok || len(suffix) != 26 || !entry.Type().IsRegular() || strings.Count(name, "/") != 2 {
+				return nil
+			}
+			info, e := entry.Info()
+			if errors.Is(e, os.ErrNotExist) {
+				return nil
+			}
+			if e != nil {
+				return e
+			}
+			if info.Mode().IsRegular() && info.ModTime().Before(before) {
+				if e := root.Remove(filepath.FromSlash(name)); !errors.Is(e, os.ErrNotExist) {
+					return e
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

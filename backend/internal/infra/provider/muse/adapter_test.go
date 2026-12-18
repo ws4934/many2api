@@ -707,3 +707,24 @@ func TestChatNeverRetriesAnUnconfirmedSend(t *testing.T) {
 		}
 	}
 }
+
+func TestFetchVideoResultRequiresExistingThread(t *testing.T) {
+	const thread = "/thread/ff4abdeb-e317-478e-b5df-773e4ff72931"
+	calls := 0
+	a, c, _ := newTestAdapter(t, &fakeEngine{generate: func(job mediaJob) (mediaFile, error) {
+		calls++
+		if job.Thread != thread || job.Prompt != "" || job.OnSent != nil || job.BeforeRetry != nil {
+			t.Fatal("fetch tried to submit")
+		}
+		return mediaFile{assetID: "vid_existing", MIME: "video/mp4"}, nil
+	}})
+	for _, cp := range []string{"", "{}", `{"submitting":true}`, `{"thread":"/thread/new"}`} {
+		if _, err := a.FetchVideoResult(t.Context(), c, "job", cp, nil); err == nil {
+			t.Fatal("unsafe checkpoint", cp)
+		}
+	}
+	result, err := a.FetchVideoResult(t.Context(), c, "job", jarJSON(videoCheckpoint{Thread: thread}), nil)
+	if err != nil || result.AssetID != "vid_existing" || calls != 1 {
+		t.Fatal(result, err, calls)
+	}
+}

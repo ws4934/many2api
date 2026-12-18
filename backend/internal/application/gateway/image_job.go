@@ -566,8 +566,17 @@ func (s *Service) drawImage(ctx context.Context, job *media.Job, route modeldoma
 	var data []byte
 	stageStarted = time.Now()
 	for attempt := 0; attempt < videoOutputAttempts; attempt++ {
-		if data, err = adapter.FetchImage(ctx, request, cp); err == nil || ctx.Err() != nil || attempt+1 == videoOutputAttempts || isImageOutputFailure(err) {
+		job.Phase = "downloading"
+		job.DownloadAttempt++
+		if err := s.saveMediaJob(ctx, job); err != nil {
+			return imageOutcome{err: err}
+		}
+		if data, err = adapter.FetchImage(ctx, request, cp); err == nil || ctx.Err() != nil || attempt+1 == videoOutputAttempts || isImageOutputFailure(err) || !retryDownload(err) {
 			break
+		}
+		job.Phase = "retrying"
+		if e := s.reportTransfer(ctx, job); e != nil {
+			return imageOutcome{err: e}
 		}
 		if waitErr := waitVideoOutputRetry(ctx, attempt); waitErr != nil {
 			break
@@ -575,6 +584,11 @@ func (s *Service) drawImage(ctx context.Context, job *media.Job, route modeldoma
 	}
 	if err != nil {
 		return fail("media_download_failed", err)
+	}
+	job.Phase = "archiving"
+	job.DownloadBytes, job.DownloadTotal = int64(len(data)), int64(len(data))
+	if e := s.reportTransfer(ctx, job); e != nil {
+		return imageOutcome{err: e}
 	}
 	operation := imageJobOperation(*job)
 	asset, err := s.mediaAssets.SaveImage(media.WithOrigin(ctx, media.JobOrigin(*job, string(operation))), data)
@@ -986,7 +1000,7 @@ func (s *Service) RetryMediaJob(ctx context.Context, id, idempotencyKey string) 
 		return media.Job{}, ErrResponseNotFound
 	}
 	job := jobs[0]
-	resumable := ImageJobResumable(job)
+	resumable := ImageJobResumable(job) || job.CanRetryDownload()
 	if job.Status != media.StatusUncertain && !resumable {
 		return media.Job{}, ErrMediaJobNotRetryable
 	}
@@ -995,7 +1009,13 @@ func (s *Service) RetryMediaJob(ctx context.Context, id, idempotencyKey string) 
 		return media.Job{}, fmt.Errorf("%w: 客户端 Key 不可用", ErrMediaJobNotRetryable)
 	}
 	if resumable {
-		return s.resumeImageJob(ctx, job, key)
+		if job.Kind == media.KindVideo && job.UpstreamURL == "" {
+			adapter, ok := s.providers.Videos(accountdomain.Provider(job.Provider))
+			if _, supported := adapter.(provider.VideoResultFetcher); !ok || !supported {
+				return media.Job{}, ErrMediaJobNotRetryable
+			}
+		}
+		return s.resumeMediaDelivery(ctx, job, key)
 	}
 	inputJSON, err := s.mediaJobs.GetMediaJobInput(ctx, job.ID)
 	if err != nil {
@@ -1024,16 +1044,17 @@ func (s *Service) RetryMediaJob(ctx context.Context, id, idempotencyKey string) 
 	})
 }
 
-// resumeImageJob sends a failed image job back to the workers to poll, fetch
-// and save the image in flight from its checkpoint on the job's account; it
-// is never resubmitted. The job's price is reserved again under the resume's
-// event, which its audit settles or its end releases.
-func (s *Service) resumeImageJob(ctx context.Context, job media.Job, key clientkey.Key) (media.Job, error) {
+// A failed delivery already owns a settled failure audit. Reserve only
+// the original quote under the new delivery event, never a new generation.
+func (s *Service) resumeMediaDelivery(ctx context.Context, job media.Job, key clientkey.Key) (media.Job, error) {
 	if err := s.checkLedgerReady(); err != nil {
 		return media.Job{}, err
 	}
 	job.ResumeGeneration = job.Generation
 	eventID := imageEventID(job)
+	if job.Kind == media.KindVideo {
+		eventID = videoEventID(job)
+	}
 	amount := int64(0)
 	if job.Price != nil {
 		amount = job.Price.CostInUSDTicks
@@ -1062,7 +1083,7 @@ func (s *Service) resumeImageJob(ctx context.Context, job media.Job, key clientk
 		return media.Job{}, err
 	}
 	if !s.enqueueMediaJob(resumed.ID) {
-		s.logger.Warn("image_job_queue_full", "job_id", resumed.ID)
+		s.logger.Warn("media_job_queue_full", "job_id", resumed.ID)
 	}
 	return resumed, nil
 }

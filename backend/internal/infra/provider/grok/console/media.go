@@ -670,7 +670,7 @@ func (a *Adapter) doConsoleVideoJSON(ctx context.Context, credential account.Cre
 func (a *Adapter) DownloadVideo(ctx context.Context, credential account.Credential, rawURL string) (io.ReadCloser, string, int64, error) {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || parsed.Scheme != "https" || parsed.User != nil || !trustedConsoleVideoHost(parsed.Hostname()) {
-		return nil, "", 0, errors.New("Console 视频内容 URL 不受信任")
+		return nil, "", 0, fmt.Errorf("%w: Console 视频内容 URL 不受信任", provider.ErrInvalidVideoSource)
 	}
 	response, lease, err := a.openConsoleAsset(ctx, credential, parsed.String(), "video/*,*/*;q=0.8")
 	if err != nil {
@@ -681,23 +681,17 @@ func (a *Adapter) DownloadVideo(ctx context.Context, credential account.Credenti
 		if finalURL.Scheme != "https" || finalURL.User != nil || !trustedConsoleVideoHost(finalURL.Hostname()) {
 			_ = response.Body.Close()
 			lease.Release()
-			return nil, "", 0, errors.New("Console 视频下载重定向到不受信任的地址")
+			return nil, "", 0, fmt.Errorf("%w: Console 视频下载重定向到不受信任的地址", provider.ErrInvalidVideoSource)
 		}
 	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
+	contentType, err := provider.VideoDownloadHeaders(response)
+	if err != nil {
 		_ = response.Body.Close()
-		a.feedbackConsoleAsset(ctx, lease, response.StatusCode, nil)
+		if response.StatusCode >= 400 {
+			a.feedbackConsoleAsset(ctx, lease, response.StatusCode, nil)
+		}
 		lease.Release()
-		return nil, "", 0, fmt.Errorf("下载 Console 视频返回 %d", response.StatusCode)
-	}
-	contentType := strings.ToLower(strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0]))
-	if contentType == "" || contentType == "application/octet-stream" {
-		contentType = "video/mp4"
-	}
-	if !strings.HasPrefix(contentType, "video/") {
-		_ = response.Body.Close()
-		lease.Release()
-		return nil, "", 0, errors.New("Console 视频 Content-Type 无效")
+		return nil, "", 0, err
 	}
 	onFinished := func(readErr error, complete bool) {
 		if readErr != nil {
@@ -707,7 +701,7 @@ func (a *Adapter) DownloadVideo(ctx context.Context, credential account.Credenti
 		}
 		lease.Release()
 	}
-	return provider.NewCompletionReadCloser(response.Body, onFinished), contentType, response.ContentLength, nil
+	return provider.NewCompletionReadCloser(provider.CheckedVideoBody(response.Body, response.ContentLength), onFinished), contentType, response.ContentLength, nil
 }
 
 func isPublicConsoleAssetHost(host string) bool {
@@ -958,4 +952,26 @@ func consoleVideoImageCounts(request provider.VideoRequest) (firstFrames int, re
 		}
 	}
 	return firstFrames, referenceImages
+}
+
+func (a *Adapter) RefreshVideoURL(ctx context.Context, credential account.Credential, raw string) (string, error) {
+	var cp consoleVideoCheckpoint
+	if json.Unmarshal([]byte(raw), &cp) != nil || cp.RequestID == "" {
+		return "", provider.ErrInvalidVideoSource
+	}
+	token, err := a.cipher.Decrypt(credential.EncryptedAccessToken)
+	if err != nil {
+		return "", err
+	}
+	lease, err := a.egress.AcquireCredential(ctx, egressdomain.ScopeConsole, credential)
+	if err != nil {
+		return "", err
+	}
+	defer lease.Release()
+	body, err := a.doConsoleVideoJSON(ctx, credential, token, lease, http.MethodGet, consoleV1Endpoint(a.config().BaseURL, "/videos/"+url.PathEscape(cp.RequestID)), nil)
+	if err != nil {
+		return "", err
+	}
+	result, _, err := parseConsoleVideoStatus(body, nil)
+	return result.URL, err
 }

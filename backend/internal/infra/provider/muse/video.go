@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/media"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 	"github.com/chenyme/grok2api/backend/internal/pkg/mediafile"
@@ -95,11 +96,24 @@ func videoReferences(r provider.VideoRequest) []attachmentReference {
 }
 
 func (a *Adapter) GenerateVideo(ctx context.Context, request provider.VideoRequest) (provider.VideoResult, error) {
+	return a.runVideo(ctx, request)
+}
+
+func (a *Adapter) FetchVideoResult(ctx context.Context, c account.Credential, jobID, checkpoint string, progress func(int64, int64)) (provider.VideoResult, error) {
+	req := provider.VideoRequest{Credential: c, JobID: jobID, Checkpoint: checkpoint, OnTransfer: progress}
+	var cp videoCheckpoint
+	if err := req.LoadCheckpoint(&cp, &cp.Thread); err != nil || !threadPath.MatchString(cp.Thread) {
+		return provider.VideoResult{}, provider.ErrInvalidVideoSource
+	}
+	return a.runVideo(ctx, req)
+}
+
+func (a *Adapter) runVideo(ctx context.Context, request provider.VideoRequest) (provider.VideoResult, error) {
 	var checkpoint videoCheckpoint
 	if err := request.LoadCheckpoint(&checkpoint, &checkpoint.Thread); err != nil {
 		return provider.VideoResult{}, err
 	}
-	job := mediaJob{Kind: mediaVideo, Thread: checkpoint.Thread, InputDigests: checkpoint.InputDigests}
+	job := mediaJob{Kind: mediaVideo, OnTransfer: request.OnTransfer, Thread: checkpoint.Thread, InputDigests: checkpoint.InputDigests}
 	if request.Progress != nil {
 		lastProgress := 0
 		job.OnProgress = func(value int) {
@@ -207,6 +221,10 @@ func streamVideo(store checkedVideoStore, jobID string, job mediaJob) videoSink 
 		mime := mediafile.VideoType(header)
 		if mime == "" {
 			return mediaFile{}, errVideoPlaceholder
+		}
+		if r, ok := body.(*blobReader); ok && job.OnTransfer != nil {
+			r.report = job.OnTransfer
+			r.report(0, int64(r.size))
 		}
 		var seconds int
 		asset, err := store.SaveVideoChecked(ctx, jobID, mime, body, func(digest string, duration float64) error {

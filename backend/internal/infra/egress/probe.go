@@ -34,10 +34,12 @@ func (m *Manager) scheduleFailureProbe(node domain.Node) {
 	m.failureProbeMu.Lock()
 	prober := m.failureProber
 	state := m.failureProbes[node.ID]
-	if prober == nil || state.running {
+	// Fault storms should not start an unbounded number of dual-stack probes.
+	if prober == nil || state.running || m.failureProbeCount >= 4 || time.Since(state.lastCompleted) < 15*time.Second {
 		m.failureProbeMu.Unlock()
 		return
 	}
+	m.failureProbeCount++
 	state.running = true
 	state.done = make(chan struct{})
 	m.failureProbes[node.ID] = state
@@ -52,6 +54,7 @@ func (m *Manager) scheduleFailureProbe(node domain.Node) {
 
 		m.failureProbeMu.Lock()
 		state := m.failureProbes[node.ID]
+		m.failureProbeCount--
 		if state.done == done {
 			state.running = false
 			state.lastCompleted = time.Now().UTC()

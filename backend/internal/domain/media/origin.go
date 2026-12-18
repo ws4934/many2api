@@ -42,3 +42,15 @@ func JobOrigin(job Job, operation string) Origin {
 		Operation: operation, JobID: job.ID, RequestID: job.RequestID, Prompt: job.Prompt,
 	}
 }
+
+// WithClaim binds out-of-band reservation writes to this worker generation.
+type claimKey struct{}
+type Claim struct {
+	Generation int
+	Token      string
+}
+
+func WithClaim(ctx context.Context, job Job) context.Context {
+	return context.WithValue(ctx, claimKey{}, Claim{Generation: job.Generation, Token: job.ClaimToken})
+}
+func ClaimFrom(ctx context.Context) Claim { c, _ := ctx.Value(claimKey{}).(Claim); return c }

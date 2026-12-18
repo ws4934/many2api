@@ -178,13 +178,17 @@ func (s *Service) ReceiveVideoUpload(ctx context.Context, rawToken string, conte
 		return mediadomain.Asset{}, fmt.Errorf("%w: Content-Type 与票据不允许的类型不一致", ErrInvalidVideoUpload)
 	}
 
-	staged, err := s.stageVideo(ctx, existing.AssetID, allowedMIME, body, existing.MaxBytes)
+	staged, err := s.stageVideo(ctx, existing.AssetID, allowedMIME, body, existing.MaxBytes, nil)
 	if err != nil {
 		return mediadomain.Asset{}, err
 	}
 	defer func() { _ = s.objects.AbortVideoUpload(context.WithoutCancel(ctx), staged.TempPath) }()
 
 	// 原子消费票据：并发 PUT 仅一个能消费成功。
+	now = time.Now().UTC()
+	if !existing.ExpiresAt.After(now) {
+		return mediadomain.Asset{}, ErrUploadTicketExpired
+	}
 	ticket, consumed, err := s.tickets.ConsumeUploadTicket(ctx, tokenHash, now)
 	if err != nil {
 		return mediadomain.Asset{}, err
@@ -212,7 +216,7 @@ func (s *Service) ReceiveVideoUpload(ctx context.Context, rawToken string, conte
 		return mediadomain.Asset{}, err
 	}
 	releaseTicket = false
-	_ = s.tickets.BindJobResultAsset(ctx, ticket.JobID, ticket.AssetID)
+	// Issuance already reserved the ID. A late PUT never rebinds the job.
 	return asset, nil
 }
 
@@ -236,21 +240,11 @@ func (s *Service) SaveVideoChecked(ctx context.Context, jobID, contentType strin
 	if err != nil {
 		return mediadomain.Asset{}, err
 	}
-	staged, err := s.stageVideo(ctx, id, mimeType, body, DefaultMaxVideoBytes)
+	staged, err := s.stageVideo(ctx, id, mimeType, body, DefaultMaxVideoBytes, check)
 	if err != nil {
 		return mediadomain.Asset{}, err
 	}
 	defer func() { _ = s.objects.AbortVideoUpload(context.WithoutCancel(ctx), staged.TempPath) }()
-	if check != nil {
-		var duration float64
-		if file, openErr := os.Open(staged.TempPath); openErr == nil {
-			duration, _ = mediafile.VideoDurationAt(file, staged.SizeBytes, staged.MIMEType)
-			_ = file.Close()
-		}
-		if err := check(staged.SHA256, duration); err != nil {
-			return mediadomain.Asset{}, err
-		}
-	}
 	if err := ctx.Err(); err != nil {
 		return mediadomain.Asset{}, err
 	}
@@ -266,7 +260,11 @@ func (s *Service) SaveVideoChecked(ctx context.Context, jobID, contentType strin
 	saved := false
 	defer func() {
 		if bound && !saved {
-			_ = s.tickets.BindJobResultAsset(context.WithoutCancel(ctx), jobID, "")
+			if unbinder, ok := s.tickets.(interface {
+				UnbindJobResultAsset(context.Context, string, string) error
+			}); ok {
+				_ = unbinder.UnbindJobResultAsset(context.WithoutCancel(ctx), jobID, id)
+			}
 		}
 	}()
 	asset, err := s.commitStagedVideo(ctx, staged, time.Now().UTC(), nil)
@@ -276,7 +274,7 @@ func (s *Service) SaveVideoChecked(ctx context.Context, jobID, contentType strin
 	return asset, err
 }
 
-func (s *Service) stageVideo(ctx context.Context, id, mimeType string, body io.Reader, maxBytes int64) (stagedVideo, error) {
+func (s *Service) stageVideo(ctx context.Context, id, mimeType string, body io.Reader, maxBytes int64, check func(string, float64) error) (stagedVideo, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxVideoBytes
 	}
@@ -312,7 +310,8 @@ func (s *Service) stageVideo(ctx context.Context, id, mimeType string, body io.R
 	if written > maxBytes {
 		return stagedVideo{}, errVideoTooLarge()
 	}
-	sniffed, err := sniffVideoFile(tempPath)
+	staged := stagedVideo{ID: id, TempPath: tempPath, StorageKey: storageKey, MIMEType: mimeType, SizeBytes: written, SHA256: hex.EncodeToString(hasher.Sum(nil))}
+	sniffed, err := sniffVideoFile(staged, check)
 	if err != nil {
 		return stagedVideo{}, err
 	}
@@ -320,7 +319,7 @@ func (s *Service) stageVideo(ctx context.Context, id, mimeType string, body io.R
 		return stagedVideo{}, fmt.Errorf("%w: 内容类型与声明类型不一致", ErrInvalidVideoUpload)
 	}
 	cleanup = false
-	return stagedVideo{ID: id, TempPath: tempPath, StorageKey: storageKey, MIMEType: mimeType, SizeBytes: written, SHA256: hex.EncodeToString(hasher.Sum(nil))}, nil
+	return staged, nil
 }
 
 // SaveInputVideo stores a private, expiring video input for edit/extension jobs.
@@ -336,7 +335,7 @@ func (s *Service) SaveInputVideo(ctx context.Context, contentType string, body i
 	if err != nil {
 		return mediadomain.Asset{}, err
 	}
-	staged, err := s.stageVideo(ctx, id, mimeType, body, mediadomain.MaxInputAssetBytes)
+	staged, err := s.stageVideo(ctx, id, mimeType, body, mediadomain.MaxInputAssetBytes, nil)
 	if err != nil {
 		return mediadomain.Asset{}, err
 	}
@@ -480,8 +479,8 @@ func normalizeVideoMIME(value string) string {
 	return value
 }
 
-func sniffVideoFile(path string) (string, error) {
-	file, err := os.Open(path)
+func sniffVideoFile(staged stagedVideo, check func(string, float64) error) (string, error) {
+	file, err := os.Open(staged.TempPath)
 	if err != nil {
 		return "", err
 	}
@@ -495,6 +494,17 @@ func sniffVideoFile(path string) (string, error) {
 		return "", fmt.Errorf("%w: 空内容", ErrInvalidVideoUpload)
 	}
 	if detected := mediafile.VideoType(header[:n]); detected != "" {
+		// The viewer may first echo a source. Let the provider identify it
+		// before applying final-output checks, so we can keep waiting.
+		if check != nil {
+			duration, _ := mediafile.VideoDurationAt(file, staged.SizeBytes, detected)
+			if err := check(staged.SHA256, duration); err != nil {
+				return "", err
+			}
+		}
+		if !mediadomain.IsInputAssetID(staged.ID) && !mediafile.VideoCompleteAt(file, staged.SizeBytes, detected) {
+			return "", fmt.Errorf("%w: 视频容器不完整: %w", ErrInvalidVideoUpload, io.ErrUnexpectedEOF)
+		}
 		return detected, nil
 	}
 	return "", fmt.Errorf("%w: 非视频内容", ErrInvalidVideoUpload)

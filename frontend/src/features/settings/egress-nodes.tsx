@@ -316,8 +316,9 @@ export function EgressNodes({ title, clearanceMode }: { title: string; clearance
                 <TableCell className="px-2"><Checkbox checked={selected.has(node.id)} onCheckedChange={(checked) => toggleNode(node, checked === true)} aria-label={t("common.selectItem", { name: node.name })} /></TableCell>
                 <TableCell>
                   <div className="flex min-w-0 items-center gap-2">
-                    <span className={cn("size-1.5 shrink-0 rounded-full", node.enabled ? "bg-emerald-500" : "bg-muted-foreground/35")} />
+                    <span className={cn("size-1.5 shrink-0 rounded-full", !node.enabled ? "bg-muted-foreground/35" : node.qualityIsolated ? "bg-amber-500" : "bg-emerald-500")} />
                     <span className={cn("truncate text-xs font-medium", !node.enabled && "text-muted-foreground")} title={node.name}>{node.name}</span>
+                    {node.enabled && node.qualityIsolated && <span className="shrink-0 text-xs text-amber-700 dark:text-amber-400">{t("qualityGuard.quarantined")}</span>}
                     {node.lastError ? <ErrorTooltip message={node.lastError} /> : null}
                   </div>
                 </TableCell>

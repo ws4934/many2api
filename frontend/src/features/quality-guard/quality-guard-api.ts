@@ -3,6 +3,7 @@ import { createObjectDecoder, createValidatedDecoder, hasShape, isArrayOf, isBoo
 import { qualityGuardStatusPath } from "./quality-guard-query";
 
 export type QualityGuardPolicy = {
+  passivePolicy: "strict" | "balanced";
   mode: "active" | "passive" | "hybrid";
   activeIntervalSeconds: number;
   passivePollSeconds: number;
@@ -92,7 +93,10 @@ export type QualityGuardStatus = {
   lastPassivePollAt?: number;
   activeProfileId?: string;
   profiles?: ProbeProfileSummary[];
+  availablePrimaries?: number;
+  totalBuildNodes?: number;
   config?: {
+    passive_policy?: "strict" | "balanced";
     mode: "active" | "passive" | "hybrid";
     model: string;
     node_ids: string[];
@@ -144,6 +148,7 @@ const eventValidator = hasShape({
   cooldown_until: isOptional(isNumber),
 });
 const configValidator = hasShape({
+  passive_policy: isOptional(isOneOf("strict", "balanced")),
   mode: isOneOf("active", "passive", "hybrid"), model: isString,
   node_ids: isArrayOf(isString), active_interval_seconds: isNumber, passive_poll_seconds: isNumber,
   soft_tps: isNumber, hard_tps: isNumber, consecutive_soft: isNumber, consecutive_errors: isNumber,
@@ -169,6 +174,7 @@ const decodeStatus = (value: unknown): QualityGuardStatus => {
     return value as QualityGuardStatus;
   }
   return createObjectDecoder<QualityGuardStatus>("quality guard", {
+    availablePrimaries: isOptional(isNumber), totalBuildNodes: isOptional(isNumber),
     available: isBoolean, editable: isOptional(isBoolean), startedAt: isNumber, updatedAt: isNumber, lastActiveCycleAt: isNumber,
     lastPassivePollAt: isNumber, activeProfileId: isOptional(isString),
     profiles: isOptional(isArrayOf(hasShape({

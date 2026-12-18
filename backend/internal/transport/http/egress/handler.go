@@ -86,7 +86,7 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 // available only through administrator authentication.
 func (h *Handler) RegisterQualityGuard(router *gin.RouterGroup) {
 	router.GET("/egress-nodes", h.list)
-	router.PATCH("/egress-nodes/batch", h.updateMany)
+	router.PATCH("/egress-nodes/:id/quality-hold", h.changeQualityHold)
 	router.POST("/egress-nodes/:id/test", h.testNode)
 	router.POST("/egress-nodes/:id/quality-test", h.testQualityGuardNode)
 	router.GET("/egress-leases", h.listQualityGuardLeases)
@@ -128,6 +128,10 @@ func (h *Handler) writeError(c *gin.Context, err error) {
 
 func (h *Handler) writeQualityProbeError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, egressapp.ErrQualityProbeTransport):
+		response.Error(c, http.StatusBadGateway, "egressQualityProbeTransport", "代理连接失败")
+	case errors.Is(err, egressapp.ErrQualityProbeUpstream):
+		response.Error(c, http.StatusBadGateway, "egressQualityProbeUpstream", "上游服务暂不可用")
 	case errors.Is(err, egressapp.ErrQualityProbeNoAccount):
 		response.Error(c, http.StatusServiceUnavailable, "egressQualityProbeNoAccount", "质量检测暂无可调度账号，请稍后重试")
 	case errors.Is(err, egressapp.ErrInvalidInput),

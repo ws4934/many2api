@@ -23,11 +23,17 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+
+PROBE_CONCURRENCY = 4
 
 RUNTIME_CONFIG_FIELDS = {
+    "passive_policy",
     "mode",
     "active_interval_seconds",
     "passive_poll_seconds",
@@ -90,6 +96,7 @@ class Config:
     state_file: Path
     lock_file: Path
     runtime_config_file: Path
+    passive_policy: str = "strict"
     profiles_file: Path = dataclasses.field(default_factory=lambda: Path("/var/lib/grok2api-quality-guard/profiles.json"))
 
     @classmethod
@@ -120,6 +127,7 @@ class Config:
             mode=str(values.get("mode") or "").strip().lower(),
             active_interval_seconds=int(values.get("active_interval_seconds") or 0),
             passive_poll_seconds=int(values.get("passive_poll_seconds") or 0),
+            passive_policy=str(values.get("passive_policy") or "strict"),
             passive_page_size=200,
             passive_max_pages=10,
             jitter_seconds=30,
@@ -149,6 +157,8 @@ class Config:
         return config
 
     def validate(self) -> None:
+        if self.passive_policy not in ("strict", "balanced"):
+            raise ValueError("qualityGuard.passivePolicy must be strict or balanced")
         parsed = urllib.parse.urlparse(self.base_url)
         try:
             hostname = parsed.hostname
@@ -210,7 +220,8 @@ def load_runtime_config(base: Config, path: Path) -> Config:
         raise ValueError(f"cannot read runtime quality guard config: {type(exc).__name__}") from exc
     if not isinstance(value, dict) or value.get("version") != 1 or not isinstance(value.get("settings"), dict):
         raise ValueError("unsupported runtime quality guard config")
-    settings = value["settings"]
+    settings = dict(value["settings"])
+    settings.setdefault("passive_policy", base.passive_policy)
     unknown = set(settings) - RUNTIME_CONFIG_FIELDS
     if unknown:
         raise ValueError("runtime quality guard config contains unknown fields")
@@ -218,7 +229,7 @@ def load_runtime_config(base: Config, path: Path) -> Config:
         raise ValueError("runtime quality guard config is incomplete")
     if not isinstance(settings["mode"], str):
         raise ValueError("runtime quality guard mode must be a string")
-    integer_fields = RUNTIME_CONFIG_FIELDS - {"mode", "soft_tps", "hard_tps"}
+    integer_fields = RUNTIME_CONFIG_FIELDS - {"mode", "passive_policy", "soft_tps", "hard_tps"}
     if any(isinstance(settings[name], bool) or not isinstance(settings[name], int) for name in integer_fields):
         raise ValueError("runtime quality guard integer field is invalid")
     if any(isinstance(settings[name], bool) or not isinstance(settings[name], (int, float)) for name in {"soft_tps", "hard_tps"}):
@@ -277,8 +288,11 @@ class ApiClient:
             headers["Content-Type"] = "application/json"
         headers["Authorization"] = f"Bearer {self.config.internal_token}"
         request = urllib.request.Request(self.config.base_url + path, data=data, headers=headers, method=method)
+        timeout = self.config.request_timeout_seconds
+        if method != "POST":
+            timeout = min(timeout, 10)
         try:
-            with urllib.request.urlopen(request, timeout=self.config.request_timeout_seconds, context=self.ssl_context) as response:
+            with urllib.request.urlopen(request, timeout=timeout, context=self.ssl_context) as response:
                 payload = json.load(response)
         except urllib.error.HTTPError as exc:
             try:
@@ -330,20 +344,30 @@ class ApiClient:
         body = {"profileId": profile_id} if profile_id else {}
         if account_id:
             body["accountId"] = account_id
-        return self._request("POST", f"{INTERNAL_API_PREFIX}/egress-nodes/{node_id}/quality-test", body or None)
+        result = self._request("POST", f"{INTERNAL_API_PREFIX}/egress-nodes/{node_id}/quality-test", body or None)
+        # A truncated or misrouted response is not a failed model marker.
+        if (not isinstance(result, dict) or str(result.get("nodeId")) != node_id
+                or not isinstance(result.get("expectedMatched"), bool)
+                or not 200 <= int(result.get("statusCode") or 0) < 300
+                or "outputTokens" not in result):
+            raise ValueError("invalid quality probe response")
+        return result
 
     def connectivity_test(self, node_id: str) -> dict[str, Any]:
         return self._request("POST", f"{INTERNAL_API_PREFIX}/egress-nodes/{node_id}/test")
 
-    def list_audits(self, cursor: str = "") -> dict[str, Any]:
-        query = {
-            "pagination": "cursor",
-            "pageSize": self.config.passive_page_size,
-            "period": "24h",
-        }
-        if cursor:
-            query["cursor"] = cursor
-        return self._request("GET", f"{INTERNAL_API_PREFIX}/request-audits?{urllib.parse.urlencode(query)}")
+    def list_audits(self, cursor: str = "latest") -> dict[str, Any]:
+        query = urllib.parse.urlencode({"afterId": cursor, "pageSize": self.config.passive_page_size})
+        page = self._request("GET", f"{INTERNAL_API_PREFIX}/request-audits?{query}")
+        if not str(page.get("nextCursor", "")).isdigit():
+            raise RuntimeError("incremental audit feed unavailable")
+        return page
+
+    def change_hold(self, node_id: str, version: str, reason: str, seconds: int) -> str:
+        payload = {"version": version, "reason": reason, "seconds": seconds,
+                   "minimum": 0 if self.config.fail_closed else self.config.min_healthy_nodes}
+        result = self._request("PATCH", f"{INTERNAL_API_PREFIX}/egress-nodes/{node_id}/quality-hold", payload)
+        return str(result["version"])
 
     def set_enabled(self, node_id: str, enabled: bool) -> int:
         result = self._request("PATCH", f"{INTERNAL_API_PREFIX}/egress-nodes/batch", {"ids": [node_id], "enabled": enabled})
@@ -674,6 +698,13 @@ class Guard:
         self.api = api
         self.state = load_state(config.state_file)
         self._resolved_node_ids = list(config.node_ids)
+        self._protected: set[str] = set()
+        self._nodes: dict[str, dict[str, Any]] = {}
+        self.pool: ThreadPoolExecutor | None = None
+        self._pending: dict[str, tuple[Future, Callable]] = {}
+        self._scheduled: deque[str] = deque()
+        self._deferred_until = 0.0
+        self._active_running = False
         self.state.setdefault("started_at", time.time())
         self.state.setdefault("recent_events", [])
         self.state.setdefault("leases", {})
@@ -690,6 +721,7 @@ class Guard:
         self.state["updated_at"] = time.time()
         self.state["guard"] = {
             "mode": self.config.mode,
+            "passive_policy": self.config.passive_policy,
             "model": self.config.model,
             "node_ids": list(self.config.node_ids) if self.config.node_ids else self._resolved_node_ids,
             "active_interval_seconds": self.config.active_interval_seconds,
@@ -763,12 +795,51 @@ class Guard:
                 result.append(node)
         return result
 
+    @staticmethod
+    def _timestamp(value: Any) -> float:
+        if not value:
+            return 0.0
+        if isinstance(value, (int, float)):
+            return float(value)
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+
     def _can_quarantine(self, nodes: list[dict[str, Any]], node_id: str) -> bool:
-        enabled = sum(1 for node in nodes if bool(node.get("enabled")))
-        target_enabled = any(str(node.get("id")) == node_id and bool(node.get("enabled")) for node in nodes)
-        if self.config.fail_closed:
-            return target_enabled
-        return target_enabled and enabled - 1 >= self.config.min_healthy_nodes
+        now = time.time()
+        ready = {str(n["id"]) for n in nodes if n.get("enabled") and n.get("proxyConfigured")
+                 and str(n["id"]) not in self._protected and not n.get("qualityIsolated")
+                 and self._timestamp(n.get("cooldownUntil")) <= now}
+        return node_id in ready and (self.config.fail_closed or len(ready) - 1 >= self.config.min_healthy_nodes)
+
+    def _set_hold(self, node: dict[str, Any], reason: str, seconds: int) -> bool:
+        node_id = str(node["id"])
+        if "qualityVersion" not in node:
+            # Compatibility with a pre-versioned server during rolling upgrades.
+            return self.api.set_enabled(node_id, not seconds) == 1
+        version = self.api.change_hold(node_id, str(node["qualityVersion"]), reason, seconds)
+        node.update(qualityVersion=version, qualityIsolated=bool(seconds))
+        self._state_for(node_id)["quality_version"] = version
+        return True
+
+    def _sync_holds(self, nodes: list[dict[str, Any]]) -> None:
+        # The server owns holds. Never infer ownership from an operator disable.
+        for node in nodes:
+            if "qualityVersion" not in node:
+                continue
+            node_id = str(node["id"])
+            state = self._state_for(node_id)
+            if node.get("qualityIsolated") and node.get("enabled"):
+                deferred = state.get("last_reason") == "probe_deferred" and state.get("quality_version") == str(node["qualityVersion"])
+                retry_at = state["quarantined_until"]
+                state.update(disabled_by_guard=True, quality_version=str(node["qualityVersion"]),
+                             quarantined_until=self._timestamp(node["qualityUntil"]),
+                             last_reason=node.get("qualityReason") or "unknown")
+                if deferred:
+                    state.update(last_reason="probe_deferred", quarantined_until=retry_at)
+                node["enabled"] = False  # scheduling snapshot only
+            elif state.get("disabled_by_guard"):
+                if not node.get("enabled") and not state.get("quality_version"):
+                    append_state_event(self.state, "legacy_disable_review", node_id=node_id, node_name=node.get("name"))
+                state.update(disabled_by_guard=False, quarantined_until=0, last_reason="", quarantine_source="")
 
     def _should_rotate(self, node_id: str, reason: str) -> bool:
         return (
@@ -851,17 +922,29 @@ class Guard:
         node_id = str(lease.get("nodeId") or "")
         account_id = str(lease.get("accountId") or "")
         version = str(lease.get("version") or "")
-        if not node_id or not account_id or not version:
+        if not node_id or not account_id or not version or node_id in self._protected or not node.get("enabled"):
             return
         key = self._lease_key(node_id, account_id)
         profile_id, profile = resolve_probe_profile(self.config.profiles_file, QUALITY_MARKER_PROFILE_ID)
+        def apply(future: Future) -> None:
+            current = self._nodes.get(node_id)
+            if (current and current.get("enabled") and node_id not in self._protected
+                    and self.state["leases"].get(key, {}).get("version") == version):
+                self._finish_lease(current, lease, profile, future)
+        self._dispatch("lease:" + key, lambda: self.api.quality_test(node_id, profile_id, account_id), apply)
+
+    def _finish_lease(self, node, lease, profile, future: Future) -> None:
+        now = time.time()
+        node_id, account_id, version = str(node["id"]), str(lease["accountId"]), str(lease["version"])
+        key = self._lease_key(node_id, account_id)
         self._bump_statistic("active", "total")
         try:
-            result = self.api.quality_test(node_id, profile_id, account_id)
+            result = future.result()
             classification, reason = classify_result(result, self.config, profile)
         except Exception as exc:
             self._bump_statistic("active", "errors")
-            if not self._extend_lease(node, lease, "recovery_probe_error"):
+            if not (isinstance(exc, ApiError) and exc.code == "egressQualityProbeTransport"
+                    and self._extend_lease(node, lease, "recovery_probe_error")):
                 self._defer_lease_recovery(key, now)
             log_event("lease_recovery_probe_failed", node_id=node_id, node_name=node.get("name"), account_id=account_id, error_type=type(exc).__name__)
             return
@@ -997,11 +1080,12 @@ class Guard:
             log_event("quarantine_suppressed", node_id=node_id, node_name=node.get("name"), reason=reason, minimum_healthy=self.config.min_healthy_nodes)
             return
         previous_state = dict(state)
+        now = time.time()
         source = "passive" if not recover_now else "active"
         repeats = int(state.get("passive_degrade_repeats", 0))
         if source == "passive":
             repeats += 1
-        scale = min(8, 2 ** max(0, repeats - 1)) if source == "passive" else 1
+        scale = 2 ** min(3, max(0, repeats - 1)) if source == "passive" else 1
         state.update({
             "active_soft_strikes": 0,
             "passive_soft_strikes": 0,
@@ -1016,10 +1100,15 @@ class Guard:
         # after the API call can then be reconciled safely on restart.
         self._save()
         try:
-            updated = self.api.set_enabled(node_id, False)
+            updated = self._set_hold(node, reason, self.config.quarantine_seconds * scale)
         except Exception as exc:
-            state.clear()
-            state.update(previous_state)
+            # A lost PATCH response is ambiguous. The next snapshot resolves
+            # ownership even if the process exits before it can poll again.
+            if isinstance(exc, ApiError) and 400 <= exc.status < 500:
+                state.clear()
+                state.update(previous_state)
+            else:
+                node["enabled"] = False
             self._save()
             log_event("quarantine_failed", node_id=node_id, node_name=node.get("name"), reason=reason, error_type=type(exc).__name__)
             return
@@ -1050,20 +1139,31 @@ class Guard:
             elif self._should_rotate(node_id, reason):
                 self._recover_quarantined(node, time.time(), rotate=True)
         elif self._should_rotate(node_id, reason):
+            self._rotate(node, verify=False)
+
+    def _rotate(self, node, verify: bool) -> None:
+        node_id = str(node["id"])
+        version = node.get("qualityVersion")
+
+        def apply(future: Future) -> None:
+            current = self._nodes.get(node_id)
+            state = self._state_for(node_id)
+            if not current or not state["disabled_by_guard"] or current.get("qualityVersion") != version:
+                return
             try:
-                rotation = self.api.rotate_node(node_id, str(node.get("exitIp") or ""))
+                rotation = future.result()
             except Exception as exc:
-                state["rotation_failures"] = int(state.get("rotation_failures", 0)) + 1
-                log_event("node_rotation_failed", node_id=node_id, node_name=node.get("name"), error_type=type(exc).__name__, trigger="passive_hold")
-            else:
-                state.update({
-                    "last_rotation_at": time.time(),
-                    "last_rotation_exit_ip": str(rotation.get("newExitIp") or ""),
-                    "rotation_failures": 0,
-                })
-                append_state_event(self.state, "node_rotated", node_id=node_id, node_name=node.get("name"), exit_ip=str(rotation.get("newExitIp") or ""))
-                self._save()
-                log_event("node_rotated", node_id=node_id, node_name=node.get("name"), exit_ip=str(rotation.get("newExitIp") or ""), trigger="passive_hold")
+                state["rotation_failures"] += 1
+                log_event("node_rotation_failed", node_id=node_id, error_type=type(exc).__name__)
+                if verify:
+                    self._renew_hold(current, "rotation_error", self.config.quarantine_seconds)
+                return
+            state.update(last_rotation_at=time.time(), last_rotation_exit_ip=str(rotation.get("newExitIp") or ""), rotation_failures=0)
+            append_state_event(self.state, "node_rotated", node_id=node_id, node_name=node.get("name"), exit_ip=state["last_rotation_exit_ip"])
+            self._save()
+            if verify:
+                self._recover_quarantined(current, time.time(), rotate=False)
+        self._dispatch("rotate:" + node_id, lambda: self.api.rotate_node(node_id, str(node.get("exitIp") or "")), apply)
 
     def _record_probe(self, node: dict[str, Any], result: dict[str, Any], classification: str, reason: str, now: float) -> None:
         node_id = str(node["id"])
@@ -1109,32 +1209,111 @@ class Guard:
             expected_matched=bool(result.get("expectedMatched")),
         )
 
-    def _probe_active(self, nodes: list[dict[str, Any]], node: dict[str, Any], now: float, trigger: str = "scheduled") -> None:
+    def _dispatch(self, key: str, request: Callable, apply: Callable) -> None:
+        # Workers only perform I/O. The scheduler alone owns state, eligibility,
+        # persistent cursors and release decisions. CLI --once runs inline.
+        if self.pool is None:
+            future = Future()
+            try:
+                future.set_result(request())
+            except Exception as exc:
+                future.set_exception(exc)
+            apply(future)
+        elif key not in self._pending:
+            # Do not enqueue unbounded paid work behind slow probes. Pending
+            # recoveries are rediscovered on the next backend snapshot.
+            if len(self._pending) >= PROBE_CONCURRENCY * 4:
+                self._bump_statistic("actions", "suppressed")
+                log_event("probe_queue_full", key=key)
+                return
+            self._pending[key] = (self.pool.submit(request), apply)
+
+    def pump(self) -> None:
+        dirty = False
+        for key, (future, apply) in list(self._pending.items()):
+            if not future.done():
+                continue
+            del self._pending[key]
+            try:
+                apply(future)
+            except Exception as exc:
+                log_event("probe_completion_failed", key=key, error_type=type(exc).__name__)
+            dirty = True
+        if self.config.mode == "passive":
+            self._scheduled.clear()
+        while self._scheduled and len(self._pending) < PROBE_CONCURRENCY and time.monotonic() >= self._deferred_until:
+            node_id = self._scheduled.popleft()
+            node = self._nodes.get(node_id)
+            if node and node.get("enabled") and node_id not in self._protected and not self._is_lease_scoped(node):
+                self._probe_active(node)
+        if self._active_running and not self._scheduled and not any(k.startswith("active:") for k in self._pending):
+            self._active_running = False
+            self.state["last_active_cycle_at"] = time.time()
+            dirty = True
+        if dirty:
+            self._save()
+
+    def _probe_active(self, node: dict[str, Any], audit: dict[str, Any] | None = None) -> None:
         node_id = str(node["id"])
         state = self._state_for(node_id)
-        if state.get("last_reason") == "probe_no_account" and now < float(state.get("quarantined_until", 0.0)):
+        if state.get("last_reason") == "probe_no_account" and time.time() < float(state.get("quarantined_until", 0.0)):
             return
-        self._bump_statistic("active", "total")
+        account = str(audit.get("accountId") or "") if audit and self._is_lease_scoped(node) else ""
+        if audit and time.monotonic() < self._deferred_until:
+            self._bump_statistic("actions", "suppressed")
+            return
+        if audit and self._is_lease_scoped(node) and not account:
+            return
         profile_id, profile = resolve_probe_profile(self.config.profiles_file)
+        version = node.get("qualityVersion")
+
+        def apply(future: Future) -> None:
+            current = self._nodes.get(node_id)
+            if not current or not current.get("enabled") or current.get("qualityVersion") != version or node_id in self._protected:
+                return
+            if account and self._lease_key(node_id, account) in self.state["leases"]:
+                return
+            self._finish_active(current, audit, profile, future)
+
+        key = f"confirm:{node_id}:{account}" if audit else f"active:{node_id}"
+        self._dispatch(key, lambda: self.api.quality_test(node_id, profile_id, account), apply)
+
+    def _finish_active(self, node, audit, profile, future: Future) -> None:
+        now = time.time()
+        node_id = str(node["id"])
+        state = self._state_for(node_id)
+        nodes = list(self._nodes.values())
+        self._bump_statistic("active", "total")
         try:
-            result = self.api.quality_test(node_id, profile_id)
+            result = future.result()
+            classification, reason = classify_result(result, self.config, profile)
         except Exception as exc:
+            state["active_soft_strikes"] = 0
             if self._probe_account_unavailable(exc):
-                self._defer_no_account(state, node, now, "quality_probe_deferred", trigger=trigger)
+                state["error_strikes"] = 0
+                self._defer_no_account(state, node, now, "quality_probe_deferred")
                 return
             self._bump_statistic("active", "errors")
-            state["error_strikes"] = int(state.get("error_strikes", 0)) + 1
             state["last_probe_at"] = now
-            log_event("quality_probe_failed", node_id=node_id, node_name=node.get("name"), trigger=trigger, error_type=type(exc).__name__, strikes=state["error_strikes"])
-            if trigger == "scheduled" and state["error_strikes"] >= self.config.consecutive_errors:
+            if not isinstance(exc, ApiError) or exc.code != "egressQualityProbeTransport":
+                # Unknown, control-plane and upstream errors are not evidence
+                # against this node. Pause fan-out rather than disabling a pool.
+                self._deferred_until = time.monotonic() + 30
+                state["error_strikes"] = 0
+                log_event("quality_probe_deferred", node_id=node_id, reason=getattr(exc, "code", "control_error"))
+                return
+            state["error_strikes"] = int(state.get("error_strikes", 0)) + 1
+            log_event("quality_probe_failed", node_id=node_id, strikes=state["error_strikes"])
+            if not audit and state["error_strikes"] >= self.config.consecutive_errors:
                 self._quarantine(nodes, node, "probe_errors", now)
             return
-        classification, reason = classify_result(result, self.config, profile)
         self._record_probe(node, result, classification, reason, now)
-        if classification == "hard" or (
-            classification == "soft" and self.config.fail_closed
-        ) or int(state.get("active_soft_strikes", 0)) >= self.config.consecutive_soft:
-            self._quarantine(nodes, node, reason, now)
+        if classification == "healthy":
+            return
+        if audit and self._is_lease_scoped(node):
+            self._quarantine_lease(node, audit, reason, now)
+        elif audit or classification == "hard" or self.config.fail_closed or state["active_soft_strikes"] >= self.config.consecutive_soft:
+            self._quarantine(nodes, node, reason, now, recover_now=not audit)
 
     def _recover_quarantined(
         self,
@@ -1144,59 +1323,63 @@ class Guard:
         rotate_on_failure: bool = False,
     ) -> None:
         node_id = str(node["id"])
-        state = self._state_for(node_id)
         if rotate:
+            self._rotate(node, verify=True)
+            return
+        version = node.get("qualityVersion")
+        profile_id, profile = resolve_probe_profile(self.config.profiles_file, QUALITY_MARKER_PROFILE_ID)
+
+        def probe():
             try:
-                rotation = self.api.rotate_node(node_id, str(node.get("exitIp") or ""))
-            except Exception as exc:
-                state["rotation_failures"] = int(state.get("rotation_failures", 0)) + 1
-                state["quarantined_until"] = now + self.config.quarantine_seconds
-                state["last_reason"] = "rotation_error"
-                log_event("node_rotation_failed", node_id=node_id, node_name=node.get("name"), error_type=type(exc).__name__)
-                return
-            state.update({
-                "last_rotation_at": time.time(),
-                "last_rotation_exit_ip": str(rotation.get("newExitIp") or ""),
-                "rotation_failures": 0,
-            })
-            append_state_event(
-                self.state,
-                "node_rotated",
-                node_id=node_id,
-                node_name=node.get("name"),
-                exit_ip=str(rotation.get("newExitIp") or ""),
-            )
-            log_event("node_rotated", node_id=node_id, node_name=node.get("name"), exit_ip=str(rotation.get("newExitIp") or ""))
+                status = self.api.connectivity_test(node_id).get("status") or "unknown"
+            except Exception:
+                status = "error"
+            return status, self.api.quality_test(node_id, profile_id)
+
+        def apply(future: Future) -> None:
+            current = self._nodes.get(node_id)
+            if current and current.get("qualityVersion") == version and self._state_for(node_id)["disabled_by_guard"]:
+                self._finish_recovery(current, profile, rotate_on_failure, future)
+        self._dispatch("recover:" + node_id, probe, apply)
+
+    def _renew_hold(self, node, reason: str, seconds: int) -> None:
+        state = self._state_for(str(node["id"]))
+        if "qualityVersion" in node:
+            self._set_hold(node, reason, seconds)
+        state.update(quarantined_until=time.time() + seconds, last_reason=reason)
+        self._save()
+
+    def _finish_recovery(self, node, profile, rotate_on_failure, future: Future) -> None:
+        node_id = str(node["id"])
+        state = self._state_for(node_id)
+        now = time.time()
+        self._bump_statistic("active", "total")
         try:
-            try:
-                connectivity = self.api.connectivity_test(node_id)
-                connectivity_status = str(connectivity.get("status") or "unknown")
-            except Exception as exc:
-                connectivity_status = "error"
-                log_event("recovery_connectivity_probe_failed", node_id=node_id, node_name=node.get("name"), error_type=type(exc).__name__)
-            self._bump_statistic("active", "total")
-            profile_id, profile = resolve_probe_profile(self.config.profiles_file, QUALITY_MARKER_PROFILE_ID)
-            result = self.api.quality_test(node_id, profile_id)
+            connectivity_status, result = future.result()
             classification, reason = classify_result(result, self.config, profile)
             self._record_probe(node, result, classification, reason, now)
         except Exception as exc:
             if self._probe_account_unavailable(exc):
                 self._defer_no_account(state, node, now, "recovery_probe_deferred")
+                self._renew_hold(node, "probe_no_account", self.config.no_account_backoff_seconds)
                 return
             self._bump_statistic("active", "errors")
-            state["quarantined_until"] = now + self.config.quarantine_seconds
-            state["last_reason"] = "recovery_probe_error"
-            log_event("recovery_probe_failed", node_id=node_id, node_name=node.get("name"), error_type=type(exc).__name__)
+            if isinstance(exc, ApiError) and exc.code == "egressQualityProbeTransport":
+                self._renew_hold(node, "recovery_probe_error", self.config.quarantine_seconds)
+            else:
+                self._deferred_until = time.monotonic() + 30
+                state["quarantined_until"] = now + min(60, self.config.quarantine_seconds)
+                state["last_reason"] = "probe_deferred"
+            log_event("recovery_probe_failed", node_id=node_id, error_type=type(exc).__name__)
             return
         if classification != "healthy":
-            state["quarantined_until"] = now + self.config.quarantine_seconds
-            state["last_reason"] = reason
-            log_event("quarantine_extended", node_id=node_id, node_name=node.get("name"), reason=reason)
+            self._renew_hold(node, reason, self.config.quarantine_seconds)
+            log_event("quarantine_extended", node_id=node_id, reason=reason)
             if rotate_on_failure and self._should_rotate(node_id, reason):
                 self._recover_quarantined(node, time.time(), rotate=True)
             return
         after_passive = self._is_passive_quarantine(state)
-        updated = self.api.set_enabled(node_id, True)
+        updated = self._set_hold(node, "", 0)
         if updated != 1:
             log_event("restore_not_applied", node_id=node_id, node_name=node.get("name"), updated=updated)
             return
@@ -1212,6 +1395,7 @@ class Guard:
         node["enabled"] = True
         self._bump_statistic("actions", "restored")
         append_state_event(self.state, "node_restored", node_id=node_id, node_name=node.get("name"), reason="quality_probe_healthy")
+        self._save()
         log_event(
             "node_restored",
             node_id=node_id,
@@ -1234,7 +1418,7 @@ class Guard:
     def _probe_quarantined(self, node: dict[str, Any], now: float) -> None:
         node_id = str(node["id"])
         state = self._state_for(node_id)
-        if now < float(state.get("quarantined_until", 0.0)):
+        if now < float(state.get("quarantined_until", 0.0)) or "rotate:" + node_id in self._pending or "recover:" + node_id in self._pending:
             return
         reason = str(state.get("last_reason") or "")
         passive = self._is_passive_quarantine(state)
@@ -1250,8 +1434,12 @@ class Guard:
 
     def _prepare_nodes(self, now: float) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
         all_nodes = self.api.list_nodes()
-        lease_api_ready = self._reconcile_leases(all_nodes, now)
+        all_nodes = [dict(n) if "qualityVersion" in n else n for n in all_nodes]
+        self._sync_holds(all_nodes)
+        self._nodes = {str(n["id"]): n for n in all_nodes}
         protected_node_ids = self.api.fixed_fallback_node_ids()
+        self._protected = protected_node_ids
+        lease_api_ready = self._reconcile_leases(all_nodes, now)
         if lease_api_ready:
             self._release_protected_leases(protected_node_ids, all_nodes)
         previous_protected = set(str(value) for value in self.state.get("protected_node_ids", []))
@@ -1285,7 +1473,7 @@ class Guard:
                 continue
             if not node.get("enabled"):
                 try:
-                    updated = self.api.set_enabled(node_id, True)
+                    updated = self._set_hold(node, "", 0)
                 except Exception as exc:
                     release_failed_ids.add(node_id)
                     log_event(
@@ -1398,63 +1586,35 @@ class Guard:
 
     def run_active_cycle(self) -> None:
         now = time.time()
-        all_nodes, nodes, skip_ids = self._prepare_nodes(now)
-        for node in nodes:
-            node_id = str(node["id"])
-            state = self._state_for(node_id)
-            if self._is_lease_scoped(node):
-                self._save()
-                continue
-            if node_id not in skip_ids and node.get("enabled") and not state.get("disabled_by_guard"):
-                self._probe_active(all_nodes, node, now)
-            self._save()
-        self.state["last_active_cycle_at"] = time.time()
-        self._save()
+        _, nodes, skip_ids = self._prepare_nodes(now)
+        if not self._active_running:
+            self._scheduled.extend(str(n["id"]) for n in nodes if n.get("enabled") and str(n["id"]) not in skip_ids)
+            self._active_running = True
+        self.pump()
 
-    def _fetch_new_audits(self) -> list[dict[str, Any]]:
-        known = set(str(value) for value in self.state.get("seen_audit_ids", []))
-        fetched_ids: list[str] = []
-        collected: list[dict[str, Any]] = []
-        cursor = ""
-        reached_known = False
-        for _page in range(self.config.passive_max_pages):
+    def _audit_pages(self):
+        # A page is acknowledged only after its actions have been applied.
+        # At the budget boundary the next poll resumes at the oldest unread ID.
+        cursor = self.state.get("audit_cursor")
+        if cursor is None:
+            previous = [int(v) for v in self.state.get("seen_audit_ids", []) if str(v).isdigit()]
+            cursor = str(max(previous)) if previous else "latest"
+        for _ in range(self.config.passive_max_pages):
             page = self.api.list_audits(cursor)
-            items = list(page.get("items") or [])
-            if not items:
-                break
-            for item in items:
-                audit_id = str(item.get("id") or item.get("requestId") or "")
-                if not audit_id:
-                    continue
-                fetched_ids.append(audit_id)
-                if audit_id in known:
-                    reached_known = True
-                    break
-                collected.append(item)
-            if reached_known or not page.get("hasMore"):
-                break
-            cursor = str(page.get("nextCursor") or "")
-            if not cursor:
-                break
-
-        combined = []
-        seen = set()
-        for audit_id in [*fetched_ids, *self.state.get("seen_audit_ids", [])]:
-            audit_id = str(audit_id)
-            if audit_id and audit_id not in seen:
-                seen.add(audit_id)
-                combined.append(audit_id)
-            if len(combined) >= 2000:
-                break
-        self.state["seen_audit_ids"] = combined
-        if not self.state.get("passive_initialized"):
-            self.state["passive_initialized"] = True
-            log_event("passive_baseline_initialized", audit_count=len(fetched_ids))
-            return []
-        if collected and not reached_known and known:
-            log_event("passive_audit_gap", collected=len(collected), max_pages=self.config.passive_max_pages)
-        collected.reverse()
-        return collected
+            items = page.get("items") or []
+            next_cursor = str(page.get("nextCursor") or "0")
+            if page.get("hasMore") and next_cursor == cursor:
+                raise RuntimeError("audit cursor did not advance")
+            if cursor == "latest":
+                log_event("passive_baseline_initialized", cursor=next_cursor)
+            else:
+                yield items
+            self.state["audit_cursor"] = cursor = next_cursor
+            self.state.pop("seen_audit_ids", None)
+            self.state.pop("passive_initialized", None)
+            if not page.get("hasMore"):
+                return
+            self._save()
 
     def _record_passive_audit(self, all_nodes: list[dict[str, Any]], node: dict[str, Any], audit_value: dict[str, Any], now: float) -> None:
         node_id = str(node["id"])
@@ -1504,7 +1664,9 @@ class Guard:
             duration_ms=int(audit_value.get("durationMs") or 0),
             strikes=int(state.get("passive_soft_strikes", 0)),
         )
-        if self._is_lease_scoped(node):
+        if classification == "soft" and self.config.passive_policy == "balanced" and not self.config.fail_closed:
+            self._probe_active(node, audit_value)
+        elif self._is_lease_scoped(node):
             self._quarantine_lease(node, audit_value, reason, now)
         else:
             log_event(
@@ -1522,14 +1684,13 @@ class Guard:
         self.state["last_passive_poll_at"] = now
         all_nodes, nodes, _skip_ids = self._prepare_nodes(now)
         node_by_id = {str(node["id"]): node for node in nodes}
-        audits = self._fetch_new_audits()
-        for value in audits:
-            if bool(value.get("qualityProbe")):
-                continue
-            node = node_by_id.get(str(value.get("egressNodeId") or ""))
-            if node is None or not node.get("enabled"):
-                continue
-            self._record_passive_audit(all_nodes, node, value, now)
+        for audits in self._audit_pages():
+            for value in audits:
+                if value.get("qualityProbe"):
+                    continue
+                node = node_by_id.get(str(value.get("egressNodeId") or ""))
+                if node is not None and node.get("enabled"):
+                    self._record_passive_audit(all_nodes, node, value, now)
         self._save()
 
     # Backward-compatible name for callers that expect one active cycle.
@@ -1585,6 +1746,9 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGINT, stop)
     api = ApiClient(config)
     guard = Guard(config, api)
+    if not args.once:
+        guard.pool = ThreadPoolExecutor(max_workers=PROBE_CONCURRENCY, thread_name_prefix="quality")
+    next_recovery = 0.0
     last_active_at = float(guard.state.get("last_active_cycle_at", 0.0))
     active_delay = max(0.0, last_active_at + config.active_interval_seconds - time.time())
     next_active = 0.0 if args.once else time.monotonic() + active_delay
@@ -1614,6 +1778,13 @@ def main(argv: list[str] | None = None) -> int:
             log_event("runtime_config_reloaded", previous_mode=previous_mode, mode=config.mode)
         active_enabled = config.mode in {"active", "hybrid"}
         passive_enabled = config.mode in {"passive", "hybrid"}
+        if active_enabled and not passive_enabled and now >= next_recovery and now < next_active:
+            try:
+                guard._prepare_nodes(time.time())
+                guard._save()
+            except Exception as exc:
+                log_event("recovery_cycle_failed", error_type=type(exc).__name__)
+            next_recovery = now + 30
         if passive_enabled and now >= next_passive:
             try:
                 guard.run_passive_cycle()
@@ -1629,6 +1800,10 @@ def main(argv: list[str] | None = None) -> int:
             next_active = time.monotonic() + max(60.0, config.active_interval_seconds + jitter)
         if args.once:
             break
+        try:
+            guard.pump()
+        except Exception as exc:
+            log_event("probe_scheduler_error", error_type=type(exc).__name__)
         deadlines = []
         if passive_enabled:
             deadlines.append(next_passive)
@@ -1636,6 +1811,8 @@ def main(argv: list[str] | None = None) -> int:
             deadlines.append(next_active)
         delay = max(0.1, min(deadlines) - time.monotonic()) if deadlines else 1.0
         time.sleep(min(1.0, delay))
+    if guard.pool is not None:
+        guard.pool.shutdown(wait=False, cancel_futures=True)
     log_event("guard_stopped")
     return 0
 

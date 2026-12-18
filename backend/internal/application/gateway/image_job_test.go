@@ -721,7 +721,7 @@ func TestConcurrentResumeRunsTheImageJobOnce(t *testing.T) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			resumed, err := f.service.resumeImageJob(ctx, stale, f.key)
+			resumed, err := f.service.resumeMediaDelivery(ctx, stale, f.key)
 			if err == nil && (resumed.ID != job.ID || resumed.Status != media.StatusInProgress) {
 				err = fmt.Errorf("resumed %#v", resumed)
 			}

@@ -203,3 +203,31 @@ func TestPublicDialerPinsEveryConnectionAndRejectsMixedDNS(t *testing.T) {
 		t.Fatal("empty DNS answer accepted")
 	}
 }
+
+func TestPublicDialerSlowIPv6DoesNotStarveIPv4(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	finished := make(chan struct{})
+	d := publicDialer{resolve: publicResolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("2606:4700:4700::1111"), netip.MustParseAddr("1.1.1.1")}, nil
+	}), dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == "1.1.1.1:443" {
+			a, b := net.Pipe()
+			_ = b.Close()
+			return a, nil
+		}
+		<-ctx.Done()
+		close(finished)
+		return nil, ctx.Err()
+	}}
+	c, err := d.DialContext(ctx, "tcp", "cdn.example.test:443")
+	if err != nil || ctx.Err() != nil {
+		t.Fatal(err, ctx.Err())
+	}
+	_ = c.Close()
+	select {
+	case <-finished:
+	case <-ctx.Done():
+		t.Fatal("loser not canceled")
+	}
+}

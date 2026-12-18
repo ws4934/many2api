@@ -450,6 +450,8 @@ curl http://127.0.0.1:8000/v1/videos \
 
 On network retries reuse the same client key, parameters, protocol and `Idempotency-Key` (up to 160 bytes). While the job is retained, identical submissions return its ID; changed inputs or protocol return 409. Check the original job before resubmitting an uncertain request. Look for `submission_uncertain` in xAI's `error.reason` or the compatibility response's `error.code`.
 
+The media jobs page distinguishes generation, upload wait, download and verification. Download percentages use measured bytes only when the total is known. After a failed delivery settles, **Retry download only** reuses the job and submitting account if a recoverable result exists. It never starts a new generation. Supported providers can refresh a signed URL by checking the original job. All video dialects report `output_unavailable` when neither a local nor a remote source remains.
+
 Video polling returns a backend-smoothed `progress` that clients can display directly. Each generation advances with elapsed time, at most 15 percentage points ahead of the upstream percentage or provider milestone and never above 99% before completion. A new generation resets the estimate, whether on the same or a different account; resuming an accepted upstream task preserves it. Queued and terminal jobs do not advance their estimates.
 
 Stored responses and compact depend on the selected Provider. The signed-in admin console provides live examples at `/docs`; Swagger is available only when `server.swaggerEnabled: true`.

@@ -10,6 +10,7 @@ const (
 	ModePool   Mode = "pool"
 )
 
+const LastErrorTarget = "target transport error"
 const LastErrorTransport = "transport error"
 
 type Scope string
@@ -22,7 +23,31 @@ const (
 	ScopeConsoleAsset Scope = "grok_console_asset"
 )
 
+const TransportBackoffSteps = 5
+
+func TransportBackoff(failures int) time.Duration {
+	return 30 * time.Second << min(max(0, failures-1), TransportBackoffSteps-1)
+}
+
+// QualityHold is independent of Enabled and transport cooldown. A bounded
+// grace window gives the guard time to verify recovery even after a restart.
+const QualityRecoveryGrace = 5 * time.Minute
+
+type BuildCapacity struct{ Total, Available, Isolated int64 }
+
+type QualityHold struct {
+	QualityVersion    uint64
+	QualityFailClosed bool
+	QualityUntil      *time.Time
+	QualityReason     string
+}
+
+func (h QualityHold) Isolated(now time.Time) bool {
+	return h.QualityUntil != nil && (h.QualityFailClosed || now.Before(h.QualityUntil.Add(QualityRecoveryGrace)))
+}
+
 type Node struct {
+	QualityHold
 	ID                          uint64
 	Name                        string
 	Scope                       Scope
@@ -57,6 +82,7 @@ type Node struct {
 }
 
 type PublicNode struct {
+	QualityHold
 	ID                   uint64
 	Name                 string
 	Scope                Scope

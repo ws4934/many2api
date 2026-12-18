@@ -73,7 +73,7 @@ func saveEgressFallbacks(tx *gorm.DB, config egress.OperationsConfig) error {
 }
 
 func servesEgressFallback(node egressNodeModel, scope egress.Scope) bool {
-	return node.Enabled && !node.ProxyPool && node.EncryptedProxyURL != "" && egress.SupportsScope(egress.Scope(node.Scope), scope)
+	return !toEgressDomain(node).Isolated(time.Now()) && node.Enabled && !node.ProxyPool && node.EncryptedProxyURL != "" && egress.SupportsScope(egress.Scope(node.Scope), scope)
 }
 
 func egressFallbackReferencesAny(tx *gorm.DB, ids []uint64) (bool, error) {

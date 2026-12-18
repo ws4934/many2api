@@ -19,6 +19,8 @@ var (
 	ErrInvalidSort             = errors.New("代理节点排序条件无效")
 	ErrNotFound                = errors.New("代理节点不存在")
 	ErrProbeStale              = errors.New("代理配置在探测期间已更新，请重新测试")
+	ErrQualityProbeTransport   = errors.New("质量探测代理连接失败")
+	ErrQualityProbeUpstream    = errors.New("质量探测上游不可用")
 	ErrQualityProbeUnavailable = errors.New("出口质量探测不可用")
 	ErrQualityProbeNoAccount   = errors.New("质量检测暂无可调度账号")
 	ErrQualityLeaseUnavailable = errors.New("租约级质量隔离不可用")
@@ -462,7 +464,8 @@ func (s *Service) publicNode(value domain.Node) domain.PublicNode {
 		health, failureCount, cooldownUntil, lastError = 1, 0, nil, ""
 	}
 	return domain.PublicNode{
-		ID: value.ID, Name: value.Name, Scope: value.Scope, Enabled: value.Enabled,
+		QualityHold: value.QualityHold,
+		ID:          value.ID, Name: value.Name, Scope: value.Scope, Enabled: value.Enabled,
 		ProxyConfigured: value.EncryptedProxyURL != "", ProxyDisplay: proxyDisplay, ProxyFingerprint: proxyFingerprint,
 		UserAgent: userAgent, CookieConfigured: value.EncryptedCloudflareCookie != "",
 		ProxyPool:         proxyPool,

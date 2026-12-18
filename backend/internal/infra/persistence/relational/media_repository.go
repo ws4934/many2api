@@ -133,14 +133,21 @@ func (r *MediaAssetRepository) TotalMediaAssetBytes(ctx context.Context) (int64,
 }
 
 func (r *MediaAssetRepository) ListOldestMediaAssets(ctx context.Context, offset, limit int) ([]media.Asset, error) {
+	return r.oldest(ctx, media.Asset{}, offset, limit)
+}
+func (r *MediaAssetRepository) ListOldestAfter(ctx context.Context, after media.Asset, limit int) ([]media.Asset, error) {
+	return r.oldest(ctx, after, 0, limit)
+}
+func (r *MediaAssetRepository) oldest(ctx context.Context, after media.Asset, offset, limit int) ([]media.Asset, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
-	if offset < 0 {
-		offset = 0
+	query := r.db.db.WithContext(ctx)
+	if after.ID != "" {
+		query = query.Where("created_at > ? OR (created_at = ? AND id > ?)", after.CreatedAt, after.CreatedAt, after.ID)
 	}
 	var rows []mediaAssetModel
-	if err := r.db.db.WithContext(ctx).Order("created_at ASC, id ASC").Offset(offset).Limit(limit).Find(&rows).Error; err != nil {
+	if err := query.Select("id", "kind", "storage_key", "mime_type", "size_bytes", "sha256", "expires_at", "created_at").Order("created_at ASC, id ASC").Offset(max(0, offset)).Limit(limit).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	values := make([]media.Asset, 0, len(rows))
@@ -256,6 +263,7 @@ func (r *MediaUploadTicketRepository) ConsumeUploadTicket(ctx context.Context, t
 	err := r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&mediaUploadTicketModel{}).
 			Where("token_hash = ? AND consumed_at IS NULL AND expires_at > ?", tokenHash, now).
+			Where("NOT EXISTS (SELECT 1 FROM media_jobs j WHERE j.id = media_upload_tickets.job_id AND (j.status NOT IN ? OR j.result_asset_id <> media_upload_tickets.asset_id))", activeMediaJobStatuses()).
 			Update("consumed_at", now)
 		if result.Error != nil {
 			return result.Error
@@ -326,16 +334,33 @@ func (r *MediaUploadTicketRepository) DeleteExpiredUploadTickets(ctx context.Con
 }
 
 func (r *MediaUploadTicketRepository) BindJobResultAsset(ctx context.Context, jobID, assetID string) error {
-	result := r.db.db.WithContext(ctx).Model(&mediaJobModel{}).
-		Where("id = ?", jobID).
-		Updates(map[string]any{"result_asset_id": assetID, "updated_at": time.Now().UTC()})
+	q := r.db.db.WithContext(ctx).Model(&mediaJobModel{}).Where("id = ? AND status IN ?", jobID, activeMediaJobStatuses())
+	claim := media.ClaimFrom(ctx)
+	if claim.Token != "" {
+		q = q.Where("generation = ? AND claim_token = ?", claim.Generation, claim.Token)
+	}
+	result := q.Updates(map[string]any{"result_asset_id": assetID, "updated_at": time.Now().UTC()})
 	if result.Error != nil {
 		return result.Error
 	}
 	if result.RowsAffected == 0 {
-		return repository.ErrNotFound
+		if claim.Token == "" {
+			var count int64
+			if err := r.db.db.WithContext(ctx).Model(&mediaJobModel{}).Where("id = ?", jobID).Count(&count).Error; err != nil {
+				return err
+			}
+			if count == 0 {
+				return repository.ErrNotFound
+			}
+		}
+		return repository.ErrConflict
 	}
 	return nil
+}
+
+// A failed commit must never clear the next worker's binding.
+func (r *MediaUploadTicketRepository) UnbindJobResultAsset(ctx context.Context, jobID, assetID string) error {
+	return r.db.db.WithContext(ctx).Model(&mediaJobModel{}).Where("id = ? AND result_asset_id = ? AND status IN ?", jobID, assetID, activeMediaJobStatuses()).Update("result_asset_id", "").Error
 }
 
 func ticketToDomain(row mediaUploadTicketModel) repository.MediaUploadTicket {
@@ -432,9 +457,14 @@ func (r *MediaJobRepository) UpdateMediaJob(ctx context.Context, value media.Job
 	if value.ClaimToken != "" {
 		query = query.Where("claim_token = ? AND generation = ?", value.ClaimToken, value.Generation)
 	}
+	// A ticket or streaming writer may have reserved an asset since this
+	// worker read the job. Progress writes must not overwrite its binding.
+	if value.Kind != media.KindImage && !value.Status.Terminal() {
+		query = query.Omit("result_asset_id")
+	}
 	// InputJSON and InputImageCount are immutable creation metadata. Progress and
 	// terminal updates must not resend a multi-megabyte Base64 payload.
-	result := query.Select("request_id", "client_key_name", "account_id", "account_name", "egress_node_id", "egress_node_name", "egress_scope", "egress_mode", "provider", "model", "model_route_id", "upstream_model", "prompt", "seconds", "size", "quality", "status", "progress", "progress_started_at", "upstream_url", "result_asset_id", "checkpoint_json", "submitted", "content_type", "error_code", "error_message", "lease_until", "claim_token", "updated_at", "completed_at", "usage_recorded_at", "price_id", "pricing_model", "price_ticks").Updates(updates)
+	result := query.Select("phase", "download_attempt", "download_bytes", "download_total", "request_id", "client_key_name", "account_id", "account_name", "egress_node_id", "egress_node_name", "egress_scope", "egress_mode", "provider", "model", "model_route_id", "upstream_model", "prompt", "seconds", "size", "quality", "status", "progress", "progress_started_at", "upstream_url", "result_asset_id", "checkpoint_json", "submitted", "content_type", "error_code", "error_message", "lease_until", "claim_token", "updated_at", "completed_at", "usage_recorded_at", "price_id", "pricing_model", "price_ticks").Updates(updates)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -488,7 +518,8 @@ func (r *MediaJobRepository) CancelMediaJob(ctx context.Context, id string, clie
 // delivered images stay, and usage is recorded again when it ends.
 func (r *MediaJobRepository) ResumeMediaJob(ctx context.Context, id string, generation int, now time.Time) (media.Job, error) {
 	result := r.db.db.WithContext(ctx).Model(&mediaJobModel{}).
-		Where("id = ? AND kind = ? AND status = ? AND submitted = ? AND generation = ?", id, media.KindImage, media.StatusFailed, true, generation).
+		Where("id = ? AND status = ? AND generation = ?", id, media.StatusFailed, generation).
+		Where("((kind = ? AND submitted = ?) OR (kind = ? AND error_code = ? AND (upstream_url <> '' OR (submitted = TRUE AND checkpoint_json NOT IN ('','{}'))) AND account_id IS NOT NULL AND usage_recorded_at IS NOT NULL))", media.KindImage, true, media.KindVideo, "download_failed").
 		Updates(map[string]any{
 			"status": media.StatusInProgress, "error_code": "", "error_message": "", "completed_at": nil, "usage_recorded_at": nil,
 			"lease_until": nil, "claim_token": "", "resume_generation": generation, "updated_at": now,
@@ -564,7 +595,7 @@ func (r *MediaJobRepository) ListMediaJobs(ctx context.Context, input repository
 	// usage_recorded_at distinguishes settled jobs from pending audit recovery.
 	if err := query.Select(
 		"id", "kind", "provider", "client_key_name", "account_id", "account_name", "model", "operation", "prompt", "seconds", "size", "quality",
-		"status", "progress", "progress_started_at", "result_asset_id", "checkpoint_json", "submitted", "error_code", "error_message", "created_at", "completed_at", "usage_recorded_at",
+		"phase", "download_attempt", "download_bytes", "download_total", "upstream_url", "status", "progress", "progress_started_at", "result_asset_id", "checkpoint_json", "submitted", "error_code", "error_message", "created_at", "completed_at", "usage_recorded_at",
 	).Offset(input.Page.Offset).Limit(input.Page.Limit).Find(&rows).Error; err != nil {
 		return nil, 0, err
 	}
@@ -643,16 +674,32 @@ func (r *MediaJobRepository) MarkMediaJobUsageRecorded(ctx context.Context, id s
 }
 
 func (r *MediaJobRepository) ListRecoverableMediaJobs(ctx context.Context, limit int) ([]media.Job, error) {
-	var rows []mediaJobModel
-	now := time.Now().UTC()
-	// Recovery only enqueues IDs. The bounded worker reads one complete payload
-	// after it atomically claims the job.
-	if err := r.db.db.WithContext(ctx).Select("id").Where("status = ? OR (status = ? AND (lease_until IS NULL OR lease_until <= ?))", media.StatusQueued, media.StatusInProgress, now).Order("created_at ASC, id ASC").Limit(limit).Find(&rows).Error; err != nil {
-		return nil, err
+	if limit <= 0 {
+		return nil, nil
 	}
-	values := make([]media.Job, 0, len(rows))
-	for _, row := range rows {
-		values = append(values, mediaJobToDomain(row))
+	now := time.Now().UTC()
+	// Give both worker pools a share of each recovery pass, even when
+	// the oldest thousand rows all belong to one saturated queue.
+	var queues [2][]string
+	for index, kind := range []media.Kind{media.KindVideo, media.KindImage} {
+		var ids []string
+		if err := r.db.db.WithContext(ctx).Model(&mediaJobModel{}).Where("kind = ?", kind).
+			Where("(status = ? OR (status = ? AND (lease_until IS NULL OR lease_until <= ?)))", media.StatusQueued, media.StatusInProgress, now).
+			Order("created_at ASC, id ASC").Limit(limit).Pluck("id", &ids).Error; err != nil {
+			return nil, err
+		}
+		queues[index] = ids
+	}
+	values := make([]media.Job, 0, min(limit, len(queues[0])+len(queues[1])))
+	for i := 0; i < max(len(queues[0]), len(queues[1])); i++ {
+		for index, kind := range []media.Kind{media.KindVideo, media.KindImage} {
+			if i < len(queues[index]) && len(values) < limit {
+				values = append(values, media.Job{ID: queues[index][i], Kind: kind})
+			}
+		}
+		if len(values) == limit {
+			break
+		}
 	}
 	return values, nil
 }
@@ -699,6 +746,7 @@ func mediaJobFromDomain(value media.Job) *mediaJobModel {
 		Provider: value.Provider,
 		Model:    value.Model, ModelRouteID: value.ModelRouteID, UpstreamModel: value.UpstreamModel, Operation: string(operation),
 		Prompt: value.Prompt, Seconds: value.Seconds, Size: value.Size, Quality: value.Quality,
+		Phase: value.Phase, DownloadAttempt: value.DownloadAttempt, DownloadBytes: value.DownloadBytes, DownloadTotal: value.DownloadTotal,
 		Status: string(value.Status), Progress: value.Progress, ProgressStartedAt: value.ProgressStartedAt, InputJSON: value.InputJSON, InputImageCount: value.InputImageCount, UpstreamURL: value.UpstreamURL,
 		ResultAssetID: value.ResultAssetID, CheckpointJSON: checkpoint, Submitted: value.Submitted,
 		ParamsJSON: string(params), IdempotencyKey: value.IdempotencyKey, PayloadHash: value.PayloadHash, Generation: value.Generation,
@@ -740,7 +788,8 @@ func mediaJobToDomain(row mediaJobModel) media.Job {
 		Provider: row.Provider,
 		Model:    row.Model, ModelRouteID: row.ModelRouteID, UpstreamModel: row.UpstreamModel, Operation: operation,
 		Prompt: row.Prompt, Seconds: row.Seconds, Size: row.Size, Quality: row.Quality,
-		Status: media.Status(row.Status), Progress: row.Progress, ProgressStartedAt: row.ProgressStartedAt, InputJSON: row.InputJSON, InputImageCount: row.InputImageCount, UpstreamURL: row.UpstreamURL,
+		Transfer: media.Transfer{Phase: row.Phase, DownloadAttempt: row.DownloadAttempt, DownloadBytes: row.DownloadBytes, DownloadTotal: row.DownloadTotal},
+		Status:   media.Status(row.Status), Progress: row.Progress, ProgressStartedAt: row.ProgressStartedAt, InputJSON: row.InputJSON, InputImageCount: row.InputImageCount, UpstreamURL: row.UpstreamURL,
 		ResultAssetID: row.ResultAssetID, Checkpoint: row.CheckpointJSON, Submitted: row.Submitted,
 		Params: params, IdempotencyKey: row.IdempotencyKey, PayloadHash: row.PayloadHash, Generation: row.Generation,
 		RequestParameters: requestparams.Parse(row.RequestParametersJSON),
@@ -760,4 +809,32 @@ func mediaJobAccountID(value uint64) *uint64 {
 		return nil
 	}
 	return &value
+}
+
+// UpdateMediaTransfer avoids rewriting prompts, prices and checkpoints on each
+// progress tick. A superseded worker cannot report against a newer claim.
+func (r *MediaJobRepository) UpdateMediaTransfer(ctx context.Context, job media.Job) error {
+	result := r.db.db.WithContext(ctx).Model(&mediaJobModel{}).
+		Where("id = ? AND status = ? AND generation = ? AND claim_token = ?", job.ID, media.StatusInProgress, job.Generation, job.ClaimToken).
+		Updates(map[string]any{"phase": job.Phase, "download_attempt": job.DownloadAttempt, "download_bytes": job.DownloadBytes, "download_total": job.DownloadTotal})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return repository.ErrNotFound
+	}
+	return nil
+}
+
+// PublicAssetKeys checks a page of results without loading prompts or blobs.
+func (r *MediaAssetRepository) PublicAssetKeys(ctx context.Context, ids []string) (map[string]string, error) {
+	var rows []mediaAssetModel
+	if err := r.db.db.WithContext(ctx).Select("id", "storage_key").Where("id IN ? AND expires_at IS NULL", ids).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	keys := make(map[string]string, len(rows))
+	for _, row := range rows {
+		keys[row.ID] = row.StorageKey
+	}
+	return keys, nil
 }

@@ -76,6 +76,7 @@ const (
 type mediaJob struct {
 	// When set, archive a video while its page-local blob is still available.
 	storeVideo videoSink
+	OnTransfer func(received, total int64)
 	Kind       mediaKind
 	Prompt     string
 	Inputs     []attachment

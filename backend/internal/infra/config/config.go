@@ -296,6 +296,7 @@ type AuditConfig struct {
 // Docker Compose controls whether the sidecar process is started; Enabled is a
 // separate server-side authorization gate for its internal API.
 type QualityGuardConfig struct {
+	PassivePolicy           string   `yaml:"passivePolicy"`
 	Enabled                 bool     `yaml:"enabled"`
 	Model                   string   `yaml:"model"`
 	NodeIDs                 []uint64 `yaml:"nodeIDs"`
@@ -794,6 +795,9 @@ func (c Config) Validate() error {
 }
 
 func validateQualityGuardConfig(value QualityGuardConfig) error {
+	if value.PassivePolicy != "" && value.PassivePolicy != "strict" && value.PassivePolicy != "balanced" {
+		return fmt.Errorf("qualityGuard.passivePolicy 必须为 strict 或 balanced")
+	}
 	if err := validateQualityGuardRequestRetry(value.RequestRetry); err != nil {
 		return err
 	}
@@ -1008,7 +1012,7 @@ func defaultConfig() Config {
 			LedgerMode:    "enforce", LedgerFailureThreshold: 1,
 			LedgerUnhealthyGrace: Duration(10 * time.Second), LedgerQueueHighWatermarkPct: 90,
 		},
-		QualityGuard: QualityGuardConfig{
+		QualityGuard: QualityGuardConfig{PassivePolicy: "strict",
 			Model: "grok-4.6", Mode: "hybrid",
 			ActiveInterval: Duration(30 * time.Minute), PassivePollInterval: Duration(5 * time.Second),
 			SoftTPS: 500, HardTPS: 1000, ConsecutiveSoft: 2, ConsecutiveErrors: 2,

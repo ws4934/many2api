@@ -21,6 +21,24 @@ func VideoDurationAt(r io.ReaderAt, size int64, mime string) (float64, bool) {
 	return durationOf(span{file: &headerReader{r: r}, size: int(size)}, mime)
 }
 
+// VideoCompleteAt checks the outer container, not the codec. A partial
+// transfer may include a perfectly valid ftyp header but no media or index.
+// Read only bounded box headers, never the compressed samples.
+func VideoCompleteAt(r io.ReaderAt, size int64, mime string) bool {
+	if size <= 0 || size > int64(math.MaxInt) {
+		return false
+	}
+	data := span{file: &headerReader{r: r}, size: int(size)}
+	switch mime {
+	case "video/mp4", "video/quicktime":
+		return mp4Box(data, "moov").size > 0 && mp4Box(data, "mdat").size > 0
+	case "video/webm":
+		segment := ebmlChild(data, 0x18538067)
+		return ebmlChild(segment, 0x1654ae6b).size > 0 && ebmlChild(segment, 0x1f43b675).size > 0
+	}
+	return false
+}
+
 // A span is a bounded box inside a byte slice or file. File spans share a
 // scratch buffer; callers consume each header before requesting the next.
 type span struct {
@@ -162,7 +180,7 @@ func ebmlElement(data span) (tag uint64, body, rest span, ok bool) {
 	}
 	header := n + m
 	if unknown {
-		if tag != 0x18538067 {
+		if tag != 0x18538067 && tag != 0x1f43b675 {
 			return 0, span{}, span{}, false
 		}
 		size = uint64(data.size - header)

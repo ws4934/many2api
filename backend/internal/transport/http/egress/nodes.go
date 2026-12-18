@@ -79,6 +79,10 @@ type nodeResponse struct {
 	AccountBoundProxy    bool                `json:"accountBoundProxy"`
 	Health               float64             `json:"health"`
 	FailureCount         int                 `json:"failureCount"`
+	QualityVersion       uint64              `json:"qualityVersion,string"`
+	QualityReason        string              `json:"qualityReason,omitempty"`
+	QualityUntil         *time.Time          `json:"qualityUntil,omitempty"`
+	QualityIsolated      bool                `json:"qualityIsolated"`
 	CooldownUntil        *time.Time          `json:"cooldownUntil,omitempty"`
 	LastError            string              `json:"lastError,omitempty"`
 	ProbeStatus          string              `json:"probeStatus"`
@@ -340,6 +344,7 @@ func newNodeResponse(value egressdomain.PublicNode) nodeResponse {
 		AccountBoundProxy: value.AccountBoundProxy,
 		SourceID:          value.SourceID, AccountCapacity: value.AccountCapacity,
 		ProxyProfileID: value.ProxyProfileID, ProxyProfileName: value.ProxyProfileName,
+		QualityVersion: value.QualityVersion, QualityReason: value.QualityReason, QualityUntil: value.QualityUntil, QualityIsolated: value.Isolated(time.Now()),
 		Health: value.Health, FailureCount: value.FailureCount, CooldownUntil: value.CooldownUntil, LastError: value.LastError,
 		ProbeStatus: string(value.ProbeStatus), LastProbedAt: value.LastProbedAt, ProbeLatencyMS: value.ProbeLatencyMS, ExitIP: value.ExitIP, ProbeError: value.ProbeError,
 		ProbeProvider: string(value.ProbeProvider),
@@ -448,4 +453,36 @@ func parseOptionalAccountIDs(values []string) ([]uint64, error) {
 		return nil, nil
 	}
 	return parseUniqueIDs(values)
+}
+
+func (h *Handler) changeQualityHold(c *gin.Context) {
+	id, ok := params.PathID(c)
+	if !ok {
+		return
+	}
+	var input struct {
+		Version string `json:"version" binding:"required"`
+		Reason  string `json:"reason"`
+		Seconds *int   `json:"seconds" binding:"required"`
+		Minimum *int   `json:"minimum" binding:"required"`
+	}
+	if c.ShouldBindJSON(&input) != nil {
+		h.writeError(c, egressapp.ErrInvalidInput)
+		return
+	}
+	version, err := strconv.ParseUint(input.Version, 10, 64)
+	if err != nil {
+		h.writeError(c, egressapp.ErrInvalidInput)
+		return
+	}
+	hold, err := h.service.ChangeQualityHold(c.Request.Context(), id, version, input.Reason, *input.Seconds, *input.Minimum)
+	if errors.Is(err, repository.ErrConflict) || errors.Is(err, repository.ErrEgressFallbackInUse) {
+		response.Error(c, http.StatusConflict, "qualityHoldConflict", "节点状态变化或剩余主节点不足")
+		return
+	}
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, gin.H{"version": strconv.FormatUint(hold.QualityVersion, 10), "until": hold.QualityUntil})
 }

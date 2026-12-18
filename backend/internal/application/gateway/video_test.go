@@ -82,7 +82,7 @@ func TestGetVideoExposesOnlyReadableResultAsset(t *testing.T) {
 			},
 			want: "vid_local",
 		},
-		{name: "missing", store: &videoAssetStoreStub{openErr: errors.New("asset missing")}},
+		{name: "missing", store: &videoAssetStoreStub{openErr: mediaapp.ErrAssetNotFound}},
 		{name: "storage unavailable"},
 	}
 	for _, test := range tests {
@@ -866,7 +866,7 @@ func TestPersistRemoteVideoRetriesSameResultWithoutRegeneration(t *testing.T) {
 	store := &videoAssetStoreStub{}
 	service := &Service{mediaAssets: store}
 	credential := account.Credential{ID: 42, Provider: account.ProviderWeb}
-	result, err := service.persistRemoteVideo(context.Background(), "video_job", adapter, credential, provider.VideoResult{URL: "https://assets.grok.com/video.mp4", ContentType: "video/mp4"})
+	result, err := service.persistRemoteVideo(context.Background(), &media.Job{ID: "video_job"}, adapter, credential, provider.VideoResult{URL: "https://assets.grok.com/video.mp4", ContentType: "video/mp4"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1696,5 +1696,17 @@ func TestVideoReferenceAudioFilesSurviveQueue(t *testing.T) {
 	got, err := (&Service{}).checkVideoJobInputs(t.Context(), provider.VideoOperationExtend, encoded)
 	if err != nil || len(got.audioURLs) != 1 || got.audioURLs[0] != in.audioURLs[0] || len(got.referenceAudios) != 0 || got.videoURL != in.videoURL {
 		t.Fatalf("decoded %+v %v", got, err)
+	}
+}
+
+func TestVideoStorageOutageIsNotExpiration(t *testing.T) {
+	j := media.Job{ID: "video_status", ClientKeyID: 7, Status: media.StatusCompleted, ResultAssetID: "vid_local"}
+	s := Service{mediaJobs: &videoUsageRepository{job: j}, mediaAssets: &videoAssetStoreStub{openErr: context.DeadlineExceeded}}
+	key := clientkey.Key{ID: 7}
+	if _, err := s.GetVideo(t.Context(), j.ID, key); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	if _, _, _, err := s.OpenVideoContent(t.Context(), j.ID, key); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
 	}
 }

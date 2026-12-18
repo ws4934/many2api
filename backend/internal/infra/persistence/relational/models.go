@@ -442,6 +442,10 @@ type webResponseStateModel struct {
 func (webResponseStateModel) TableName() string { return "web_response_states" }
 
 type mediaJobModel struct {
+ Phase string `gorm:"size:32;not null;default:''"`
+ DownloadAttempt int `gorm:"not null;default:0"`
+ DownloadBytes int64 `gorm:"not null;default:0"`
+ DownloadTotal int64 `gorm:"not null;default:0"`
 	ID             string  `gorm:"size:64;primaryKey;check:chk_media_jobs_id,length(id) BETWEEN 1 AND 64"`
 	RequestID      string  `gorm:"size:64;not null;check:chk_media_jobs_request_id,length(request_id) BETWEEN 1 AND 64"`
 	ClientKeyID    uint64  `gorm:"not null;check:chk_media_jobs_client_key_id,client_key_id > 0"`
@@ -586,18 +590,22 @@ type egressProxyProfileModel struct {
 func (egressProxyProfileModel) TableName() string { return "egress_proxy_profiles" }
 
 type egressNodeModel struct {
-	ID                          uint64  `gorm:"primaryKey;autoIncrement"`
-	Name                        string  `gorm:"size:160;not null;check:chk_egress_nodes_name,length(trim(name)) BETWEEN 1 AND 160"`
-	Scope                       string  `gorm:"size:32;not null"`
-	Enabled                     bool    `gorm:"not null;default:true"`
-	ProxyPool                   bool    `gorm:"not null;default:false"`
-	SourceID                    *uint64 `gorm:"uniqueIndex:uidx_egress_nodes_source_key,priority:1;constraint:OnUpdate:CASCADE,OnDelete:SET NULL"`
-	SourceKey                   string  `gorm:"size:64;not null;default:'';uniqueIndex:uidx_egress_nodes_source_key,priority:2;check:chk_egress_nodes_source_key,length(source_key) <= 64"`
-	AccountCapacity             int     `gorm:"not null;default:0;check:chk_egress_nodes_capacity,account_capacity BETWEEN 0 AND 100000"`
-	ProxyProfileID              *uint64 `gorm:"index:idx_egress_nodes_proxy_profile;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT"`
-	EncryptedProxyURL           string  `gorm:"type:text;not null;default:'';check:chk_egress_nodes_proxy_url,length(encrypted_proxy_url) <= 65536"`
-	UserAgent                   string  `gorm:"size:512;not null;default:'';check:chk_egress_nodes_user_agent,length(user_agent) <= 512"`
-	EncryptedCloudflareCookie   string  `gorm:"type:text;not null;default:'';check:chk_egress_nodes_cf_cookie,length(encrypted_cloudflare_cookie) <= 65536"`
+	QualityFailClosed           bool       `gorm:"->;not null;default:false"`
+	QualityVersion              uint64     `gorm:"->;not null;default:0"`
+	QualityUntil                *time.Time `gorm:"->"`
+	QualityReason               string     `gorm:"->;size:80;not null;default:''"`
+	ID                          uint64     `gorm:"primaryKey;autoIncrement"`
+	Name                        string     `gorm:"size:160;not null;check:chk_egress_nodes_name,length(trim(name)) BETWEEN 1 AND 160"`
+	Scope                       string     `gorm:"size:32;not null"`
+	Enabled                     bool       `gorm:"not null;default:true"`
+	ProxyPool                   bool       `gorm:"not null;default:false"`
+	SourceID                    *uint64    `gorm:"uniqueIndex:uidx_egress_nodes_source_key,priority:1;constraint:OnUpdate:CASCADE,OnDelete:SET NULL"`
+	SourceKey                   string     `gorm:"size:64;not null;default:'';uniqueIndex:uidx_egress_nodes_source_key,priority:2;check:chk_egress_nodes_source_key,length(source_key) <= 64"`
+	AccountCapacity             int        `gorm:"not null;default:0;check:chk_egress_nodes_capacity,account_capacity BETWEEN 0 AND 100000"`
+	ProxyProfileID              *uint64    `gorm:"index:idx_egress_nodes_proxy_profile;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT"`
+	EncryptedProxyURL           string     `gorm:"type:text;not null;default:'';check:chk_egress_nodes_proxy_url,length(encrypted_proxy_url) <= 65536"`
+	UserAgent                   string     `gorm:"size:512;not null;default:'';check:chk_egress_nodes_user_agent,length(user_agent) <= 512"`
+	EncryptedCloudflareCookie   string     `gorm:"type:text;not null;default:'';check:chk_egress_nodes_cf_cookie,length(encrypted_cloudflare_cookie) <= 65536"`
 	ClearanceRefreshedAt        *time.Time
 	ClearanceFingerprint        string  `gorm:"size:64;not null;default:'';check:chk_egress_nodes_clearance_fingerprint,length(clearance_fingerprint) IN (0, 64)"`
 	ClearanceBindingFingerprint string  `gorm:"size:64;not null;default:'';check:chk_egress_nodes_clearance_binding_fingerprint,length(clearance_binding_fingerprint) IN (0, 64)"`

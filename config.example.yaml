@@ -140,6 +140,7 @@ qualityGuard:
   mode: hybrid # passive | active | hybrid
   activeInterval: 30m
   passivePollInterval: 5s
+  passivePolicy: strict # strict: 立即隔离；balanced: 软异常先复测，failClosed 优先
   softTPS: 500
   hardTPS: 1000
   consecutiveSoft: 2

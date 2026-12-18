@@ -239,8 +239,11 @@ type VideoRequest struct {
 	// At most 3 entries; may be used alone or with reference_images.
 	ReferenceAudios []string
 	// VideoURL is required for edit/extend (official "video" field).
-	VideoURL string
-	Progress func(int)
+	VideoURL      string
+	Progress      func(int)
+	WaitingUpload func()
+	// For adapters streaming a browser-local asset directly to the store.
+	OnTransfer func(received, total int64)
 	// Checkpoint is the provider state an earlier run of this job saved with
 	// SaveCheckpoint. A provider that persists its upstream job ID polls that
 	// job on recovery instead of creating another one.

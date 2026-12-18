@@ -58,6 +58,7 @@ type Service struct {
 	configChanged chan struct{}
 	totalBytes    atomic.Int64
 	inputSaveMu   sync.Mutex
+	lastSweep     atomic.Int64
 }
 
 type Config struct {
@@ -340,7 +341,48 @@ func (s *Service) AdminListJobs(ctx context.Context, page, pageSize int, search 
 		!repository.IsValidSort(sort, "prompt", "model", "status", "progress", "spec", "account", "createdAt", "completedAt") {
 		return nil, 0, ErrInvalidFilter
 	}
-	return s.jobs.ListMediaJobs(ctx, repository.MediaJobListQuery{Page: mediaPageQuery(page, pageSize, search, sort), Filter: filter})
+	jobs, total, err := s.jobs.ListMediaJobs(ctx, repository.MediaJobListQuery{Page: mediaPageQuery(page, pageSize, search, sort), Filter: filter})
+	index, ok := s.assets.(interface {
+		PublicAssetKeys(context.Context, []string) (map[string]string, error)
+	})
+	if err != nil || !ok || s.objects == nil {
+		return jobs, total, err
+	}
+	var ids []string
+	for _, job := range jobs {
+		if job.Status == mediadomain.StatusCompleted && job.ResultAssetID != "" {
+			ids = append(ids, job.ResultAssetID)
+		}
+	}
+	if len(ids) == 0 {
+		return jobs, total, nil
+	}
+	keys, err := index.PublicAssetKeys(ctx, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	for i, job := range jobs {
+		if job.Status != mediadomain.StatusCompleted || job.ResultAssetID == "" {
+			continue
+		}
+		key := keys[job.ResultAssetID]
+		missing := key == ""
+		if !missing {
+			obj, e := s.objects.Open(ctx, key)
+			if e == nil {
+				_ = obj.Close()
+			} else if errors.Is(e, os.ErrNotExist) {
+				missing = true
+			} else {
+				return nil, 0, e
+			}
+		}
+		if missing {
+			jobs[i].ResultMissing = true
+			jobs[i].ResultAssetID = ""
+		}
+	}
+	return jobs, total, nil
 }
 
 // AdminImageStats 返回图片统计信息。
@@ -579,7 +621,7 @@ const (
 )
 
 // Cleanup 在跨实例锁保护下删除最旧媒体资产，直到回落到自动清理阈值。
-// 同时有界清理过期上传票据。受保护资产被跳过；通过 offset 前进避免整页受保护时死循环。
+// 按创建时间和 ID 单向扫描。共享对象缺失时保留元数据，继续清理后续本地文件。
 func (s *Service) Cleanup(ctx context.Context) (int, error) {
 	cfg := s.runtimeConfig()
 	if s.cleanupLock != nil {
@@ -592,16 +634,25 @@ func (s *Service) Cleanup(ctx context.Context) (int, error) {
 	deleted := 0
 	cleanupNow := time.Now().UTC()
 	// 临时输入无论当前总容量或任务状态如何都按 24h 硬 TTL 回收。
-	expiredOffset := 0
+	if cleaner, ok := s.objects.(interface {
+		SweepTemporary(context.Context, time.Time) error
+	}); ok {
+		last := s.lastSweep.Load()
+		if cleanupNow.Unix()-last >= 3600 && s.lastSweep.CompareAndSwap(last, cleanupNow.Unix()) {
+			if err := cleaner.SweepTemporary(ctx, cleanupNow.Add(-InputAssetTTL)); err != nil {
+				s.lastSweep.Store(last)
+				return 0, err
+			}
+		}
+	}
 	for {
-		expired, listErr := s.assets.ListExpiredMediaAssets(ctx, cleanupNow, expiredOffset, cleanupInputBatchSize)
+		expired, listErr := s.assets.ListExpiredMediaAssets(ctx, cleanupNow, 0, cleanupInputBatchSize)
 		if listErr != nil {
 			return deleted, listErr
 		}
 		if len(expired) == 0 {
 			break
 		}
-		deletedInBatch := 0
 		for _, asset := range expired {
 			if err := s.objects.Delete(ctx, asset.StorageKey); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return deleted, err
@@ -610,17 +661,7 @@ func (s *Service) Cleanup(ctx context.Context) (int, error) {
 				return deleted, err
 			}
 			deleted++
-			deletedInBatch++
 		}
-		if deletedInBatch > 0 {
-			// 删除后分页顺序前移，从头重新扫描避免跳过记录。
-			expiredOffset = 0
-			continue
-		}
-		if len(expired) < cleanupInputBatchSize {
-			break
-		}
-		expiredOffset += len(expired)
 	}
 	// 过期票据回收：不触碰未过期票据与已登记媒体资产；单次调用有批次数上限。
 	if s.tickets != nil {
@@ -643,9 +684,19 @@ func (s *Service) Cleanup(ctx context.Context) (int, error) {
 	if total <= threshold {
 		return deleted, nil
 	}
+	var after mediadomain.Asset
+	var missing error
+	cursor, _ := s.assets.(interface {
+		ListOldestAfter(context.Context, mediadomain.Asset, int) ([]mediadomain.Asset, error)
+	})
 	offset := 0
 	for total > threshold {
-		values, err := s.assets.ListOldestMediaAssets(ctx, offset, cleanupAssetBatchSize)
+		var values []mediadomain.Asset
+		if cursor != nil {
+			values, err = cursor.ListOldestAfter(ctx, after, cleanupAssetBatchSize)
+		} else {
+			values, err = s.assets.ListOldestMediaAssets(ctx, offset, cleanupAssetBatchSize)
+		}
 		if err != nil {
 			return deleted, err
 		}
@@ -670,7 +721,13 @@ func (s *Service) Cleanup(ctx context.Context) (int, error) {
 			}
 			if err := s.objects.Delete(ctx, asset.StorageKey); err != nil {
 				if errors.Is(err, os.ErrNotExist) {
-					return deleted, fmt.Errorf("媒体对象缺失，已保留共享元数据: %s: %w", asset.StorageKey, err)
+					if missing == nil {
+						missing = fmt.Errorf("媒体对象缺失，已保留共享元数据: %s: %w", asset.StorageKey, err)
+					}
+					// Its bytes are not on this volume. Never evict extra local
+					// assets to compensate for the absent file.
+					total = max(0, total-asset.SizeBytes)
+					continue
 				}
 				return deleted, err
 			}
@@ -681,19 +738,18 @@ func (s *Service) Cleanup(ctx context.Context) (int, error) {
 			deleted++
 			deletedInBatch++
 		}
-		if deletedInBatch == 0 {
-			// 本页无可删资产：前进 offset 以越过受保护前缀，避免无限循环。
-			if len(values) < cleanupAssetBatchSize {
-				break
-			}
-			offset += len(values)
-			continue
+		after = values[len(values)-1]
+		offset += len(values) - deletedInBatch
+		if len(values) < cleanupAssetBatchSize {
+			break
 		}
-		// 删除后最旧顺序变化，从头部重新扫描。
-		offset = 0
 	}
-	s.totalBytes.Store(total)
-	return deleted, nil
+	actual, err := s.assets.TotalMediaAssetBytes(ctx)
+	if err != nil {
+		return deleted, errors.Join(missing, err)
+	}
+	s.totalBytes.Store(actual)
+	return deleted, missing
 }
 
 func (s *Service) runtimeConfig() Config {

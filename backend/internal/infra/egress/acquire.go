@@ -110,13 +110,19 @@ func (m *Manager) acquireScopes(ctx context.Context, scope domain.Scope, affinit
 			selected, err := m.repository.GetEgressNode(ctx, boundNodeID)
 			if err != nil {
 				primaryErr := fmt.Errorf("读取绑定出口节点: %w", err)
-				if !errors.Is(err, repository.ErrNotFound) {
+				if qualityProbe || !errors.Is(err, repository.ErrNotFound) {
 					return nil, true, primaryErr
 				}
 				return m.acquireUnavailableFallback(ctx, scope, affinity, allowDirect, encryptedCredentialCookies, managedClearance, primaryErr)
 			}
+			if qualityProbe && (!domain.SupportsScope(selected.Scope, scope) || strings.TrimSpace(selected.EncryptedProxyURL) == "") {
+				return nil, true, fmt.Errorf("质量探测节点 %d 配置已变更", boundNodeID)
+			}
 			if !domain.SupportsScope(selected.Scope, scope) {
 				return m.acquireUnavailableFallback(ctx, scope, affinity, allowDirect, encryptedCredentialCookies, managedClearance, fmt.Errorf("绑定出口节点 %d 与 %s 作用域不兼容", boundNodeID, scope))
+			}
+			if !qualityProbe && selected.Isolated(now) {
+				return m.acquireUnavailableFallback(ctx, scope, affinity, allowDirect, encryptedCredentialCookies, managedClearance, fmt.Errorf("绑定出口节点 %d 正在质量隔离", boundNodeID))
 			}
 			if !selected.Enabled && !qualityProbe {
 				return m.acquireUnavailableFallback(ctx, scope, affinity, allowDirect, encryptedCredentialCookies, managedClearance, fmt.Errorf("绑定出口节点 %d 已禁用", boundNodeID))
@@ -143,7 +149,10 @@ func (m *Manager) acquireScopes(ctx context.Context, scope domain.Scope, affinit
 	fallbackConfig, fallbackSupported, fallbackConfigErr := m.loadOperationsConfig(ctx, now)
 	fallback := domain.FallbackConfig{Mode: domain.FallbackModeNone}
 	reservedFallbackNodes := make(map[uint64]struct{})
-	if fallbackConfigErr == nil && fallbackSupported {
+	if fallbackConfigErr != nil {
+		return nil, true, fmt.Errorf("读取出口回退配置: %w", fallbackConfigErr)
+	}
+	if fallbackSupported {
 		fallback = fallbackConfig.FallbackFor(scope)
 		for _, fallbackScope := range allEgressScopes() {
 			configuredFallback := fallbackConfig.FallbackFor(fallbackScope)
@@ -165,7 +174,7 @@ func (m *Manager) acquireScopes(ctx context.Context, scope domain.Scope, affinit
 			_, reserved := reservedFallbackNodes[node.ID]
 			primary := node.Enabled && !reserved
 			configured = configured || primary
-			if !primary || (node.CooldownUntil != nil && now.Before(*node.CooldownUntil)) {
+			if !primary || node.Isolated(now) || (node.CooldownUntil != nil && now.Before(*node.CooldownUntil)) {
 				if filtered == nil {
 					filtered = make([]domain.Node, i, len(nodes)-1)
 					copy(filtered, nodes[:i])

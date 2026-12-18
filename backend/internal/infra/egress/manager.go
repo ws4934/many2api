@@ -170,6 +170,7 @@ type Manager struct {
 	failureProbeMu         sync.Mutex
 	failureProber          FailureProber
 	failureProbes          map[uint64]failureProbeState
+	failureProbeCount      int
 	lastClientCleanup      time.Time
 	clearanceLoads         singleflight.Group
 	clearanceConfig        ClearanceConfig

@@ -583,3 +583,65 @@ func assertMediaAssetIDs(t *testing.T, values []mediadomain.Asset, expected ...s
 		}
 	}
 }
+
+func TestMediaRecoveryFairnessAndFencedAssetBinding(t *testing.T) {
+	db := openTestDatabase(t)
+	ctx := t.Context()
+	a, k, _ := mediaJobFixtureOwners(t, db, "delivery-review")
+	repo := NewMediaJobRepository(db)
+	tk := NewMediaUploadTicketRepository(db)
+	now := time.Now().UTC()
+	video := testMediaJob("video_recovery_1", a, k, mediadomain.StatusQueued, now)
+	video.Kind = mediadomain.KindVideo
+	image := testImageJob("resp_img_recover", a, k, mediadomain.StatusQueued)
+	image.CreatedAt = now.Add(time.Minute)
+	second := testMediaJob("video_recovery_2", a, k, mediadomain.StatusQueued, now.Add(time.Second))
+	for _, j := range []mediadomain.Job{video, second, image} {
+		if err := repo.CreateMediaJob(ctx, j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := repo.ListRecoverableMediaJobs(ctx, 2)
+	if err != nil || len(rows) != 2 || rows[0].Kind == rows[1].Kind {
+		t.Fatal(rows, err)
+	}
+	j, ok, err := repo.TryClaimMediaJob(ctx, video.ID, now, now.Add(time.Minute), "video_claim_delivery")
+	if !ok || err != nil {
+		t.Fatal(err)
+	}
+	claim := mediadomain.WithClaim(ctx, j)
+	const original = "vid_original_000000001"
+	if err = tk.BindJobResultAsset(claim, j.ID, original); err != nil {
+		t.Fatal(err)
+	}
+	j.Progress = 40
+	if err = repo.UpdateMediaJob(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	read, err := repo.GetMediaJob(ctx, j.ID, k)
+	if err != nil || read.ResultAssetID != original {
+		t.Fatal("progress overwrote ticket", err)
+	}
+	stale := j
+	stale.Generation++
+	if err = tk.BindJobResultAsset(mediadomain.WithClaim(ctx, stale), j.ID, "vid_late_0000000001"); !errors.Is(err, repository.ErrConflict) {
+		t.Fatal("stale claim accepted", err)
+	}
+	j.Status = mediadomain.StatusCompleted
+	j.ResultAssetID = "vid_current_000000001"
+	j.CompletedAt = &now
+	j.Progress = 100
+	if err = repo.UpdateMediaJob(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	if err = tk.BindJobResultAsset(ctx, j.ID, original); !errors.Is(err, repository.ErrConflict) {
+		t.Fatal("late binding", err)
+	}
+	if err = tk.UnbindJobResultAsset(ctx, j.ID, original); err != nil {
+		t.Fatal(err)
+	}
+	read, err = repo.GetMediaJob(ctx, j.ID, k)
+	if err != nil || read.ResultAssetID != j.ResultAssetID {
+		t.Fatal("result changed", err)
+	}
+}

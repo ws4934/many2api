@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -91,8 +92,12 @@ func (s *Service) ProbeEgressQuality(ctx context.Context, nodeID uint64, input e
 	defer func() { result.Finalize(usage, responseID, errorCode) }()
 	if result.StatusCode < http.StatusOK || result.StatusCode >= http.StatusMultipleChoices {
 		errorCode = "quality_probe_upstream_error"
-		body, _ := io.ReadAll(io.LimitReader(result.Body, 32<<10))
-		return egressapp.QualityProbeResult{}, fmt.Errorf("质量探测上游返回 %d: %s", result.StatusCode, strings.TrimSpace(string(body)))
+		_, _ = io.Copy(io.Discard, io.LimitReader(result.Body, 32<<10))
+		switch result.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+			return egressapp.QualityProbeResult{}, egressapp.ErrQualityProbeNoAccount
+		}
+		return egressapp.QualityProbeResult{}, fmt.Errorf("%w: HTTP %d", egressapp.ErrQualityProbeUpstream, result.StatusCode)
 	}
 
 	var firstGeneratedAt time.Time
@@ -207,6 +212,10 @@ func qualityProbeBuildPublicModel(value string) (string, bool) {
 func normalizeQualityProbeRequestError(err error) error {
 	if errors.Is(err, ErrNoAvailableAccount) {
 		return egressapp.ErrQualityProbeNoAccount
+	}
+	var op *net.OpError
+	if errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect") && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		return egressapp.ErrQualityProbeTransport
 	}
 	return err
 }

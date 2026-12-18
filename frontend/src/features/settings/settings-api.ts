@@ -48,7 +48,8 @@ export type EgressNodeDTO = {
 	proxyConfigured: boolean; proxyDisplay?: string; proxyFingerprint?: string; userAgent: string; cookieConfigured: boolean;
 	accountBoundProxy: boolean; proxyPool: boolean; proxyProfileId?: string; proxyProfileName?: string;
 	sourceId?: string; accountCapacity: number; assignedAccountCount: number;
-	health: number; failureCount: number; cooldownUntil?: string; lastError?: string;
+	qualityUntil?: string; qualityReason?: string; qualityIsolated?: boolean;
+  health: number; failureCount: number; cooldownUntil?: string; lastError?: string;
 	probeStatus: "unknown" | "healthy" | "unhealthy"; lastProbedAt?: string; probeLatencyMs: number; exitIp?: string; probeError?: string;
 	probeProvider?: "ipinfo" | "cloudflare";
 	ipv4Probe: EgressIPProbeDTO; ipv6Probe: EgressIPProbeDTO;
@@ -172,6 +173,7 @@ const egressNodeValidator = hasShape({
   sourceId: isOptional(isString), proxyProfileId: isOptional(isString), proxyProfileName: isOptional(isString), accountCapacity: isNumber, assignedAccountCount: isNumber,
   probeStatus: isOneOf("unknown", "healthy", "unhealthy"), lastProbedAt: isOptional(isString), probeLatencyMs: isNumber, exitIp: isOptional(isString), probeError: isOptional(isString), probeProvider: isOptional(isOneOf("ipinfo", "cloudflare")),
   ipv4Probe: egressIPProbeValidator, ipv6Probe: egressIPProbeValidator,
+  qualityUntil: isOptional(isString), qualityReason: isOptional(isString), qualityIsolated: isOptional(isBoolean),
   cooldownUntil: isOptional(isString), lastError: isOptional(isString),
 });
 const decodeEgressNode = createValidatedDecoder<EgressNodeDTO>("egress node", egressNodeValidator);

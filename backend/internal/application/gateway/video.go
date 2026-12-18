@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	mediaapp "github.com/chenyme/grok2api/backend/internal/application/media"
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/audit"
 	"github.com/chenyme/grok2api/backend/internal/domain/clientkey"
@@ -307,6 +308,9 @@ func (s *Service) getVideoJob(ctx context.Context, id string, key clientkey.Key)
 		return media.Job{}, ErrResponseNotFound
 	}
 	job, err := s.mediaJobs.GetMediaJob(ctx, id, key.ID)
+	if err != nil && !errors.Is(err, repository.ErrNotFound) {
+		return media.Job{}, err
+	}
 	if err != nil || job.Kind == media.KindImage {
 		return media.Job{}, ErrResponseNotFound
 	}
@@ -329,6 +333,9 @@ func (s *Service) GetVideo(ctx context.Context, id string, key clientkey.Key) (m
 		return job, nil
 	}
 	_, body, openErr := s.mediaAssets.OpenVideo(ctx, job.ResultAssetID)
+	if openErr != nil && !errors.Is(openErr, mediaapp.ErrAssetNotFound) {
+		return media.Job{}, openErr
+	}
 	if openErr != nil || body == nil {
 		job.ResultAssetID = ""
 		return job, nil
@@ -353,6 +360,9 @@ func (s *Service) OpenVideoContent(ctx context.Context, id string, key clientkey
 		asset, body, openErr := s.mediaAssets.OpenVideo(ctx, job.ResultAssetID)
 		if openErr == nil {
 			return body, asset.MIMEType, asset.SizeBytes, nil
+		}
+		if job.UpstreamURL == "" && !errors.Is(openErr, mediaapp.ErrAssetNotFound) {
+			return nil, "", 0, openErr
 		}
 	}
 	if job.UpstreamURL == "" {

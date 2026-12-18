@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"strings"
@@ -3177,5 +3178,89 @@ func TestNormalizeSSOTokenKeepsCaseAndCleansPastedValues(t *testing.T) {
 		if got := NormalizeSSOToken(raw); got != want {
 			t.Fatalf("got %q want %q", got, want)
 		}
+	}
+}
+
+func TestQualityProbeAndUnavailablePolicyNeverSelectReservedPrimary(t *testing.T) {
+	cipher, err := security.NewCipher("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy, err := cipher.Encrypt("http://fallback.example:8080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := domain.DefaultOperationsConfig()
+	cfg.Fallbacks[domain.ScopeBuild] = domain.FallbackConfig{Mode: domain.FallbackModeFixed, NodeID: 2}
+	repo := fallbackEgressRepository{egressRepositoryTestStub: egressRepositoryTestStub{nodes: []domain.Node{
+		{ID: 1, Scope: domain.ScopeBuild, Enabled: true, Health: 1},
+		{ID: 2, Scope: domain.ScopeBuild, Enabled: true, Health: 1, EncryptedProxyURL: proxy},
+	}}, config: cfg}
+	mgr := NewManager(repo, cipher)
+	ctx := WithEgressNode(WithQualityProbe(t.Context()), 1)
+	if l, _, err := mgr.AcquireIfConfigured(ctx, domain.ScopeBuild, "test"); err == nil || l != nil {
+		t.Fatal("quality probe fell back")
+	}
+	repo.nodes = repo.nodes[1:]
+	repo.configErr = errors.New("config unavailable")
+	mgr = NewManager(repo, cipher)
+	if l, _, err := mgr.AcquireIfConfigured(t.Context(), domain.ScopeBuild, "test"); !errors.Is(err, repo.configErr) || l != nil {
+		t.Fatal("missing fallback config accepted", err)
+	}
+}
+
+func TestTargetFailureMarkerDoesNotTrustGenericIPRecovery(t *testing.T) {
+	for _, err := range []error{io.ErrUnexpectedEOF, &net.OpError{Op: "read", Err: errors.New("connection reset")}} {
+		if transportFailureMarker(err) != domain.LastErrorTarget {
+			t.Fatalf("misclassified target failure %v", err)
+		}
+	}
+	if transportFailureMarker(&net.OpError{Op: "dial", Err: errors.New("proxy unreachable")}) != domain.LastErrorTransport {
+		t.Fatal("proxy dial should permit connectivity recovery")
+	}
+}
+
+func TestFailureProbeBudgetAndDebounce(t *testing.T) {
+	mgr := NewManager(egressRepositoryTestStub{}, nil)
+	gate := make(chan struct{})
+	mgr.SetFailureProber(func(ctx context.Context, id uint64) (domain.ProbeResult, error) {
+		select {
+		case <-ctx.Done():
+		case <-gate:
+		}
+		return domain.ProbeResult{}, nil
+	})
+	for id := uint64(1); id <= 6; id++ {
+		mgr.scheduleFailureProbe(domain.Node{ID: id})
+	}
+	mgr.failureProbeMu.Lock()
+	count := mgr.failureProbeCount
+	mgr.failureProbeMu.Unlock()
+	close(gate)
+	if count != 4 {
+		t.Fatalf("running=%d", count)
+	}
+	if ok, err := mgr.waitForFailureProbe(t.Context(), 1); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	mgr.failureProbeMu.Lock()
+	last := mgr.failureProbes[1].done
+	mgr.failureProbeMu.Unlock()
+	mgr.scheduleFailureProbe(domain.Node{ID: 1})
+	mgr.failureProbeMu.Lock()
+	defer mgr.failureProbeMu.Unlock()
+	if mgr.failureProbes[1].done != last {
+		t.Fatal("probe repeated immediately")
+	}
+}
+
+func TestWebAssetForbiddenKeepsPrimaryHealthy(t *testing.T) {
+	r := &mutableEgressRepository{node: domain.Node{ID: 1, Scope: domain.ScopeWeb, Enabled: true, Health: 1}}
+	m := NewManager(r, nil)
+	key := clientCacheKey{nodeID: 1, scope: domain.ScopeWeb, fingerprint: "test"}
+	m.clients[key] = cachedClient{client: &scriptedRequestClient{}}
+	m.FeedbackForScope(t.Context(), domain.ScopeWebAsset, 1, http.StatusForbidden, nil)
+	if _, ok := m.clients[key]; !ok || r.node.Health != 1 || r.updates != 0 {
+		t.Fatal("asset feedback changed shared Web node")
 	}
 }

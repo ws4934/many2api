@@ -70,6 +70,7 @@ type qualityGuardActionStats struct {
 }
 
 type qualityGuardConfig struct {
+	PassivePolicy         string   `json:"passive_policy"`
 	Mode                  string   `json:"mode"`
 	Model                 string   `json:"model"`
 	NodeIDs               []string `json:"node_ids"`
@@ -131,6 +132,9 @@ func (h *Handler) qualityGuardStatus(c *gin.Context) {
 		response.Error(c, http.StatusServiceUnavailable, "qualityGuardUnavailable", "质量守护状态暂不可用")
 		return
 	}
+	if state.Guard.PassivePolicy == "" {
+		state.Guard.PassivePolicy = "strict"
+	}
 	nodes := state.Nodes
 	if nodeIDs, filtered := c.GetQueryArray("nodeId"); filtered {
 		nodes, err = selectedQualityGuardNodes(state.Nodes, nodeIDs)
@@ -147,7 +151,7 @@ func (h *Handler) qualityGuardStatus(c *gin.Context) {
 		"lastActiveCycleAt": state.LastActiveCycleAt,
 		"lastPassivePollAt": state.LastPassivePollAt,
 		"config": gin.H{
-			"mode": state.Guard.Mode, "model": state.Guard.Model,
+			"passive_policy": state.Guard.PassivePolicy, "mode": state.Guard.Mode, "model": state.Guard.Model,
 			"node_ids": state.Guard.NodeIDs, "active_interval_seconds": state.Guard.ActiveIntervalSeconds,
 			"passive_poll_seconds": state.Guard.PassivePollSeconds, "soft_tps": state.Guard.SoftTPS,
 			"hard_tps": state.Guard.HardTPS, "consecutive_soft": state.Guard.ConsecutiveSoft,
@@ -159,6 +163,13 @@ func (h *Handler) qualityGuardStatus(c *gin.Context) {
 		"nodeSummary": gin.H{
 			"total": state.NodeSummary.Total, "quarantined": state.NodeSummary.Quarantined, "quarantinedLeases": state.NodeSummary.QuarantinedLeases,
 		},
+	}
+	if h.service != nil {
+		if counts, err := h.service.BuildCapacity(c.Request.Context()); err == nil {
+			payload["availablePrimaries"] = counts.Available
+			payload["totalBuildNodes"] = counts.Total
+			payload["nodeSummary"].(gin.H)["quarantined"] = counts.Isolated
+		}
 	}
 	if state.Statistics.StartedAt > 0 {
 		payload["statistics"] = state.Statistics
@@ -191,6 +202,7 @@ func selectedQualityGuardNodes(values map[string]qualityGuardNodeState, ids []st
 }
 
 type qualityGuardConfigRequest struct {
+	PassivePolicy         string  `json:"passivePolicy"`
 	Mode                  string  `json:"mode"`
 	ActiveIntervalSeconds int     `json:"activeIntervalSeconds"`
 	PassivePollSeconds    int     `json:"passivePollSeconds"`
@@ -208,6 +220,7 @@ type qualityGuardRuntimeConfigFile struct {
 }
 
 type qualityGuardRuntimeConfigSettings struct {
+	PassivePolicy         string  `json:"passive_policy"`
 	Mode                  string  `json:"mode"`
 	ActiveIntervalSeconds int     `json:"active_interval_seconds"`
 	PassivePollSeconds    int     `json:"passive_poll_seconds"`
@@ -236,12 +249,18 @@ func (h *Handler) updateQualityGuardConfig(c *gin.Context) {
 		response.Error(c, http.StatusBadRequest, "invalidRequest", "请求参数无效")
 		return
 	}
+	if request.PassivePolicy == "" {
+		request.PassivePolicy = state.Guard.PassivePolicy
+		if request.PassivePolicy == "" {
+			request.PassivePolicy = "strict"
+		}
+	}
 	if err := request.validate(len(state.Guard.NodeIDs)); err != nil {
 		response.Error(c, http.StatusBadRequest, "invalidQualityGuardConfig", err.Error())
 		return
 	}
 	value := qualityGuardRuntimeConfigFile{Version: 1, Settings: qualityGuardRuntimeConfigSettings{
-		Mode: request.Mode, ActiveIntervalSeconds: request.ActiveIntervalSeconds,
+		PassivePolicy: request.PassivePolicy, Mode: request.Mode, ActiveIntervalSeconds: request.ActiveIntervalSeconds,
 		PassivePollSeconds: request.PassivePollSeconds, SoftTPS: request.SoftTPS, HardTPS: request.HardTPS,
 		ConsecutiveSoft: request.ConsecutiveSoft, ConsecutiveErrors: request.ConsecutiveErrors,
 		QuarantineSeconds: request.QuarantineSeconds, MinHealthyNodes: request.MinHealthyNodes,
@@ -254,6 +273,9 @@ func (h *Handler) updateQualityGuardConfig(c *gin.Context) {
 }
 
 func (r qualityGuardConfigRequest) validate(nodeCount int) error {
+	if r.PassivePolicy != "" && r.PassivePolicy != "strict" && r.PassivePolicy != "balanced" {
+		return errors.New("被动检测策略无效")
+	}
 	if r.Mode != "active" && r.Mode != "passive" && r.Mode != "hybrid" {
 		return errors.New("检测模式无效")
 	}

@@ -291,3 +291,12 @@ func TestVideoMultipartValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestRemovedVideoDoesNotAdvertiseDeadLink(t *testing.T) {
+	job := media.Job{ID: "video_missing", Status: media.StatusCompleted}
+	for _, payload := range []map[string]any{videoGenerationResponse(job, "/dead"), compatibleVideoResponse(job, videoOpenAI, "/dead"), compatibleVideoResponse(job, videoMuse, "/dead")} {
+		if payload["status"] != "failed" || payload["video_url"] != nil || payload["error"] == nil {
+			t.Fatal(payload)
+		}
+	}
+}

@@ -789,3 +789,27 @@ func jsonResponse(status int, body string, request *http.Request) *http.Response
 		Request:    request,
 	}
 }
+
+func TestBuildDownloadRejectsIncompleteVideo(t *testing.T) {
+	a, _ := newFallbackTestAdapter(t)
+	for _, status := range []int{http.StatusPartialContent, http.StatusOK} {
+		a.public.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{Request: r, StatusCode: status, Header: http.Header{"Content-Type": {"video/mp4"}}, ContentLength: 1024, Body: io.NopCloser(strings.NewReader("partial"))}, nil
+		})
+		body, _, _, err := a.DownloadVideo(t.Context(), account.Credential{}, "https://cdn.x.ai/video.mp4")
+		if status == http.StatusPartialContent {
+			if !errors.Is(err, provider.ErrIncompleteVideo) {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.ReadAll(body)
+		_ = body.Close()
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatal(err)
+		}
+	}
+}

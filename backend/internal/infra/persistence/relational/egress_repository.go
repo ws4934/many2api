@@ -160,6 +160,11 @@ func (r *EgressRepository) UpdateEgressNode(ctx context.Context, value egress.No
 		if err := materializeEgressProxyProfile(tx, &row); err != nil {
 			return err
 		}
+		// Probes of a replaced proxy cannot quarantine its successor.
+		if err := tx.Table("egress_nodes").Where("id = ? AND (scope <> ? OR encrypted_proxy_url <> ?)", row.ID, row.Scope, row.EncryptedProxyURL).
+			Updates(resetQualityHold()).Error; err != nil {
+			return err
+		}
 		// Select("*").Updates keeps zero values while avoiding Save's fallback
 		// INSERT, which could resurrect a node deleted after the service read it.
 		result := tx.Model(&egressNodeModel{}).Where("id = ?", row.ID).Select("*").Updates(&row)
@@ -174,7 +179,7 @@ func (r *EgressRepository) UpdateEgressNode(ctx context.Context, value egress.No
 	if err != nil {
 		return egress.Node{}, mapError(err)
 	}
-	return toEgressDomain(row), nil
+	return r.GetEgressNode(ctx, row.ID)
 }
 
 // materializeEgressProxyProfile enforces the profile row as the canonical
@@ -721,7 +726,8 @@ func (r *EgressRepository) assignedAccountCountsForNodes(ctx context.Context, no
 
 func toEgressDomain(row egressNodeModel) egress.Node {
 	return egress.Node{
-		ID: row.ID, Name: row.Name, Scope: egress.Scope(row.Scope), Enabled: row.Enabled, ProxyPool: row.ProxyPool,
+		QualityHold: egress.QualityHold{QualityFailClosed: row.QualityFailClosed, QualityVersion: row.QualityVersion, QualityUntil: row.QualityUntil, QualityReason: row.QualityReason},
+		ID:          row.ID, Name: row.Name, Scope: egress.Scope(row.Scope), Enabled: row.Enabled, ProxyPool: row.ProxyPool,
 		SourceID: valueEgressNodeID(row.SourceID), SourceKey: row.SourceKey, AccountCapacity: row.AccountCapacity,
 		ProxyProfileID:    valueEgressNodeID(row.ProxyProfileID),
 		EncryptedProxyURL: row.EncryptedProxyURL, UserAgent: row.UserAgent, EncryptedCloudflareCookie: row.EncryptedCloudflareCookie,
@@ -827,4 +833,47 @@ func fromEgressOperationsConfigDomain(value egress.OperationsConfig) egressOpera
 		AutoBalanceEnabled: value.AutoBalanceEnabled, AssignmentIntervalSeconds: value.AssignmentIntervalSeconds,
 		UpdatedAt: value.UpdatedAt,
 	}
+}
+
+// ApplyEgressFeedback increments failures in SQL. Concurrent reports cannot
+// overwrite one another, and a late success cannot erase a newer failure.
+func (r *EgressRepository) ApplyEgressFeedback(ctx context.Context, value egress.Node) error {
+	now := time.Now().UTC()
+	q := r.db.db.WithContext(ctx).Model(&egressNodeModel{}).Where("id = ? AND encrypted_proxy_url = ?", value.ID, value.EncryptedProxyURL)
+	fields := map[string]any{"updated_at": now, "last_error": value.LastError}
+	if value.FailureCount == 0 {
+		q = q.Where("updated_at = ?", value.UpdatedAt)
+		fields["health"], fields["failure_count"], fields["cooldown_until"] = value.Health, 0, nil
+	} else {
+		fields["health"] = gorm.Expr("CASE WHEN health * 0.7 < 0.05 THEN 0.05 ELSE health * 0.7 END")
+		fields["failure_count"] = gorm.Expr("failure_count + 1")
+		if value.CooldownUntil != nil {
+			// OLD.failure_count, before this report. Explicit casts keep Postgres
+			// from inferring the timestamp CASE as text.
+			deadline := "?"
+			if q.Dialector.Name() == "postgres" {
+				deadline = "CAST(? AS timestamptz)"
+			}
+			expr := "CASE failure_count"
+			var args []any
+			for i := 0; i < egress.TransportBackoffSteps; i++ {
+				if i < egress.TransportBackoffSteps-1 {
+					expr += fmt.Sprintf(" WHEN %d THEN ", i)
+				} else {
+					expr += " ELSE "
+				}
+				expr += deadline
+				args = append(args, now.Add(egress.TransportBackoff(i+1)))
+			}
+			fields["cooldown_until"] = gorm.Expr(expr+" END", args...)
+		}
+	}
+	result := q.Updates(fields)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return repository.ErrConflict
+	}
+	return nil
 }

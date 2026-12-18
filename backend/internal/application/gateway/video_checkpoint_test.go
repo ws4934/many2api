@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -397,5 +398,124 @@ func TestLongerVideoDoesNotExceedReservedQuote(t *testing.T) {
 	audit := f.videoAudit(t, job)
 	if stored.Status != media.StatusCompleted || stored.Seconds != 15 || audit.MediaOutputSeconds != 15 || stored.Price.CostInUSDTicks != job.Price.CostInUSDTicks || audit.CostInUSDTicks+audit.EstimatedCostInUSDTicks != job.Price.CostInUSDTicks {
 		t.Fatalf("actual=%ds audit=%ds price=%+v want=%+v", stored.Seconds, audit.MediaOutputSeconds, stored.Price, job.Price)
+	}
+}
+
+type retryDeliveryAdapter struct {
+	*checkpointVideoAdapter
+	downloads int
+	firstErr  error
+}
+
+func (a *retryDeliveryAdapter) GenerateVideo(ctx context.Context, req provider.VideoRequest) (provider.VideoResult, error) {
+	result, err := a.checkpointVideoAdapter.GenerateVideo(ctx, req)
+	result.AssetID = ""
+	return result, err
+}
+func (a *retryDeliveryAdapter) DownloadVideo(_ context.Context, c account.Credential, raw string) (io.ReadCloser, string, int64, error) {
+	a.downloads++
+	if a.firstErr != nil {
+		return nil, "", 0, a.firstErr
+	}
+	return io.NopCloser(strings.NewReader("video")), "video/mp4", 5, nil
+}
+
+type retryDeliveryStore struct{ videoAssetStoreStub }
+
+func (s *retryDeliveryStore) SaveVideo(ctx context.Context, id, contentType string, body io.Reader) (media.Asset, error) {
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return media.Asset{}, err
+	}
+	return media.Asset{ID: "vid_retry_delivery_000001", SizeBytes: int64(len(data)), MIMEType: contentType}, nil
+}
+
+func TestVideoRetryOnlyDownloadsAndSettlesOnce(t *testing.T) {
+	ctx := t.Context()
+	f := newVideoJobFixture(t)
+	a := &retryDeliveryAdapter{checkpointVideoAdapter: f.adapter, firstErr: context.Canceled}
+	f.service.providers = provider.NewRegistry(a)
+	f.service.ConfigureMediaAssets(&retryDeliveryStore{})
+	job := f.pricedJob(t, "video_delivery_resume")
+	f.service.processMediaJob(ctx, job.ID)
+	failed := f.job(t, job.ID)
+	if !failed.CanRetryDownload() || failed.DownloadAttempt != 1 || failed.UpstreamURL == "" || failed.Phase != "downloading" {
+		t.Fatalf("failed job: %+v", failed)
+	}
+	a.firstErr = nil
+	resumed, err := f.service.RetryMediaJob(ctx, job.ID, "")
+	if err != nil || resumed.ID != job.ID {
+		t.Fatal("resume", err)
+	}
+	f.service.processMediaJob(ctx, job.ID)
+	done := f.job(t, job.ID)
+	if len(a.calls) != 1 || a.downloads != 2 || done.Status != media.StatusCompleted || done.AccountID != failed.AccountID || done.DownloadBytes != 5 || done.DownloadTotal != 5 || done.DownloadAttempt != 2 || done.UsagePending() {
+		t.Fatalf("creates=%d downloads=%d result=%+v", len(a.calls), a.downloads, done)
+	}
+	if _, err = f.service.RetryMediaJob(ctx, job.ID, ""); !errors.Is(err, ErrMediaJobNotRetryable) {
+		t.Fatal("repeated completion", err)
+	}
+	rows, _, err := f.audits.List(ctx, 0, 20)
+	if err != nil || len(rows) != 2 {
+		t.Fatal("audits", len(rows), err)
+	}
+	var charged int64
+	for _, row := range rows {
+		charged += row.CostInUSDTicks + row.EstimatedCostInUSDTicks
+	}
+	if charged != job.Price.CostInUSDTicks {
+		t.Fatal(charged, job.Price.CostInUSDTicks)
+	}
+}
+
+func TestVideoPermanentDownloadFailureIsNotRetried(t *testing.T) {
+	adapter := &retryDeliveryAdapter{firstErr: provider.ErrInvalidVideoSource}
+	service := &Service{mediaAssets: &retryDeliveryStore{}}
+	_, err := service.persistRemoteVideo(t.Context(), &media.Job{ID: "test"}, adapter, account.Credential{}, provider.VideoResult{URL: "https://example.test/no"})
+	if !errors.Is(err, provider.ErrInvalidVideoSource) || adapter.downloads != 1 {
+		t.Fatal(err, adapter.downloads)
+	}
+}
+
+type unavailableJobRepo struct{ videoUsageRepository }
+
+func (*unavailableJobRepo) GetMediaJob(context.Context, string, uint64) (media.Job, error) {
+	return media.Job{}, context.DeadlineExceeded
+}
+func TestVideoLookupPreservesTransientError(t *testing.T) {
+	s := &Service{mediaJobs: &unavailableJobRepo{}}
+	if _, err := s.GetVideo(t.Context(), "vid", clientkey.Key{ID: 1}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+}
+
+type rotatingVideoLink struct {
+	videoPersistAdapter
+	refresh int
+}
+
+func (a *rotatingVideoLink) DownloadVideo(ctx context.Context, c account.Credential, raw string) (io.ReadCloser, string, int64, error) {
+	if raw == "https://cdn.example/old" {
+		a.downloadCalls++
+		_, err := provider.VideoDownloadHeaders(&http.Response{StatusCode: 403})
+		return nil, "", 0, err
+	}
+	return a.videoPersistAdapter.DownloadVideo(ctx, c, raw)
+}
+func (a *rotatingVideoLink) RefreshVideoURL(_ context.Context, c account.Credential, checkpoint string) (string, error) {
+	a.refresh++
+	if checkpoint != `{"request_id":"original"}` || c.ID != 12 {
+		return "", errors.New("wrong checkpoint")
+	}
+	return "https://cdn.example/fresh", nil
+}
+
+func TestRefreshSignedVideoLinkWithoutCreating(t *testing.T) {
+	a := &rotatingVideoLink{}
+	s := Service{mediaAssets: &videoAssetStoreStub{}}
+	job := media.Job{ID: "video_job", Checkpoint: `{"request_id":"original"}`}
+	r, err := s.persistRemoteVideo(t.Context(), &job, a, account.Credential{ID: 12}, provider.VideoResult{URL: "https://cdn.example/old"})
+	if err != nil || a.refresh != 1 || a.downloadCalls != 2 || a.generateCalls != 0 || r.URL != "https://cdn.example/fresh" || job.UpstreamURL != r.URL {
+		t.Fatal(r, err, a)
 	}
 }

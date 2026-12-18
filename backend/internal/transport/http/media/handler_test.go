@@ -115,7 +115,7 @@ func TestPublicVideoAssetSupportsGetHeadAndRange(t *testing.T) {
 		PublicBaseURL: "https://api.example", MaxImageBytes: 32 << 20, MaxTotalBytes: 1 << 30,
 		CleanupThresholdPercent: 80, CleanupInterval: 10 * time.Minute,
 	})
-	payload := append([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, bytes.Repeat([]byte{0x03}, 64)...)
+	payload := append([]byte{0, 0, 0, 16, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0, 0, 0, 0, 0, 16, 'm', 'o', 'o', 'v', 0, 0, 0, 8, 'f', 'r', 'e', 'e', 0, 0, 0, 72, 'm', 'd', 'a', 't'}, bytes.Repeat([]byte{3}, 64)...)
 	asset, err := service.SaveVideo(ctx, "", "video/mp4", bytes.NewReader(payload))
 	if err != nil {
 		t.Fatal(err)

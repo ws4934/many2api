@@ -74,19 +74,6 @@ export function QualityGuardPage() {
   useEffect(() => {
     statusRef.current = statusQuery.data;
   }, [statusQuery.data]);
-  const nodeCountsQuery = useQuery({
-    queryKey: ["quality-guard-egress-nodes", "counts"],
-    queryFn: async () => {
-      const [allNodes, enabledNodes] = await Promise.all([
-        listEgressNodes({ page: 1, pageSize: 1, scope: "grok_build" }),
-        listEgressNodes({ page: 1, pageSize: 1, scope: "grok_build", enabled: "enabled" }),
-      ]);
-      return { total: allNodes.total, enabled: enabledNodes.total };
-    },
-    enabled: nodesTabActive,
-    refetchInterval: nodesTabActive ? 30_000 : false,
-    staleTime: 20_000,
-  });
   const testMutation = useMutation({
     mutationFn: ({ nodeId, status }: { nodeId: string; status: QualityGuardStatus }) => runQualityTest(nodeId, status),
     onMutate: () => toast.loading(t("qualityGuard.testing"), { id: NODE_ACTION_TOAST_ID }),
@@ -184,7 +171,7 @@ export function QualityGuardPage() {
   }), []);
 
   const refresh = () => void (nodesTabActive
-    ? Promise.all([statusQuery.refetch(), nodesQuery.refetch(), nodeCountsQuery.refetch()])
+    ? Promise.all([statusQuery.refetch(), nodesQuery.refetch()])
     : statusQuery.refetch());
   if (nodesTabActive && nodesQuery.isError && !nodesQuery.data) return <ErrorState message={nodesQuery.error.message} onRetry={refresh} />;
   if (statusQuery.isError && !statusQuery.data) return <ErrorState message={statusQuery.error.message} onRetry={refresh} />;
@@ -200,8 +187,8 @@ export function QualityGuardPage() {
   const guardedNodes = status?.nodes ?? {};
   const quarantined = status?.nodeSummary?.quarantined ?? Object.values(guardedNodes).filter((node) => node.disabled_by_guard).length;
   const quarantinedLeases = status?.nodeSummary?.quarantinedLeases ?? Object.values(guardedNodes).reduce((total, node) => total + (node.quarantined_lease_count ?? 0), 0);
-  const totalNodes = nodeCountsQuery.data?.total ?? nodesQuery.data?.total ?? nodes.length;
-  const enabledNodes = nodeCountsQuery.data?.enabled;
+  const totalNodes = status?.totalBuildNodes ?? nodesQuery.data?.total ?? nodes.length;
+  const availableNodes = status?.availablePrimaries;
   const hasNodeFilters = Boolean(debouncedSearch || enabledFilter || probeFilter || assignmentFilter);
   const resetNodePage = () => {
     setPage(1);
@@ -211,7 +198,7 @@ export function QualityGuardPage() {
     setPage(value);
     setSelectedNodeIDs(new Set());
   };
-  const refreshing = statusQuery.isFetching || (nodesTabActive && (nodesQuery.isFetching || nodeCountsQuery.isFetching));
+  const refreshing = statusQuery.isFetching || (nodesTabActive && nodesQuery.isFetching);
   const testingNodeID = testMutation.isPending ? testMutation.variables?.nodeId : undefined;
   const togglingNodeID = toggleNodeMutation.isPending ? toggleNodeMutation.variables?.node.id : undefined;
 
@@ -251,7 +238,7 @@ export function QualityGuardPage() {
           <section className="grid overflow-hidden rounded-lg bg-card sm:grid-cols-2 xl:grid-cols-4" aria-label={t("qualityGuard.overview")}>
             <Metric icon={fresh ? ShieldCheck : ShieldX} label={t("qualityGuard.serviceStatus")} value={fresh ? t("qualityGuard.running") : t("qualityGuard.stale")} tone={fresh ? "good" : "bad"} />
             <Metric icon={Activity} label={t("qualityGuard.mode")} value={t(`qualityGuard.modes.${status.config?.mode ?? "hybrid"}`)} />
-            <Metric icon={Gauge} label={t("qualityGuard.availableNodes")} value={`${enabledNodes ?? "-"} / ${totalNodes}`} />
+            <Metric icon={Gauge} label={t("qualityGuard.availableNodes")} value={`${availableNodes ?? "-"} / ${totalNodes}`} />
             <Metric icon={TimerReset} label={t("qualityGuard.quarantinedTargets")} value={String(quarantined + quarantinedLeases)} tone={quarantined || quarantinedLeases ? "bad" : "good"} />
           </section>
 
@@ -308,7 +295,7 @@ export function QualityGuardPage() {
                 {nodesQuery.isPending ? <TableBody><TableLoadingRow colSpan={10} /></TableBody> : null}
                 {!nodesQuery.isPending && nodes.length === 0 ? <TableBody><TableRow><TableCell colSpan={10} className="h-24 text-center text-xs text-muted-foreground">{hasNodeFilters ? t("settings.egress.noMatches") : t("common.noData")}</TableCell></TableRow></TableBody> : null}
                 {!nodesQuery.isPending && nodes.length > 0 ? <TableBody>
-                  {nodes.map((node) => <NodeRow key={node.id} node={node} protectedNode={protectedNodeIDs.has(node.id)} selected={selectedNodeIDs.has(node.id)} onSelect={toggleSelectedNode} state={manualResults[node.id] ?? guardedNodes[node.id]} locale={i18n.language} testEnabled={Boolean(status.config)} testing={testingNodeID === node.id} toggling={togglingNodeID === node.id} onTest={testNode} onToggle={toggleNode} onEdit={openEditNode} onDelete={openDeleteNode} />)}
+                  {nodes.map((node) => <NodeRow key={node.id} node={node} protectedNode={protectedNodeIDs.has(node.id)} selected={selectedNodeIDs.has(node.id)} onSelect={toggleSelectedNode} state={(manualResults[node.id]?.last_observed_at ?? 0) > (guardedNodes[node.id]?.last_observed_at ?? 0) ? manualResults[node.id] : guardedNodes[node.id]} now={statusQuery.dataUpdatedAt} locale={i18n.language} testEnabled={Boolean(status.config)} testing={testingNodeID === node.id} toggling={togglingNodeID === node.id} onTest={testNode} onToggle={toggleNode} onEdit={openEditNode} onDelete={openDeleteNode} />)}
                 </TableBody> : null}
               </Table>
             </div>
@@ -374,13 +361,13 @@ function Metric({ icon: Icon, label, value, tone }: { icon: typeof Activity; lab
   </div>;
 }
 
-const NodeRow = memo(function NodeRow({ node, protectedNode, selected, onSelect, state, locale, testEnabled, testing, toggling, onTest, onToggle, onEdit, onDelete }: { node: EgressNodeDTO; protectedNode: boolean; selected: boolean; onSelect: (nodeId: string, checked: boolean) => void; state?: QualityGuardNodeState; locale: string; testEnabled: boolean; testing: boolean; toggling: boolean; onTest: (nodeId: string) => void; onToggle: (node: EgressNodeDTO, enabled: boolean) => void; onEdit: (node: EgressNodeDTO) => void; onDelete: (node: EgressNodeDTO) => void }) {
+const NodeRow = memo(function NodeRow({ node, now, protectedNode, selected, onSelect, state, locale, testEnabled, testing, toggling, onTest, onToggle, onEdit, onDelete }: { node: EgressNodeDTO; now: number; protectedNode: boolean; selected: boolean; onSelect: (nodeId: string, checked: boolean) => void; state?: QualityGuardNodeState; locale: string; testEnabled: boolean; testing: boolean; toggling: boolean; onTest: (nodeId: string) => void; onToggle: (node: EgressNodeDTO, enabled: boolean) => void; onEdit: (node: EgressNodeDTO) => void; onDelete: (node: EgressNodeDTO) => void }) {
   const { t } = useTranslation();
   const classification = state?.last_classification || "unknown";
   return <TableRow>
     <TableCell className="px-3"><Checkbox checked={selected} disabled={protectedNode} onCheckedChange={(checked) => onSelect(node.id, checked === true)} aria-label={t("common.selectItem", { name: node.name })} /></TableCell>
     <TableCell><div className="font-medium">{node.name}</div><div className="mt-0.5 text-[11px] text-muted-foreground">ID {node.id}</div></TableCell>
-    <TableCell><StateBadge node={node} state={state} protectedNode={protectedNode} /></TableCell>
+    <TableCell><StateBadge node={node} now={now} state={state} protectedNode={protectedNode} /></TableCell>
     <TableCell className="text-right text-xs tabular-nums"><span className="font-medium">{node.assignedAccountCount}</span>{node.accountCapacity > 0 ? <span className="text-muted-foreground"> / {node.accountCapacity}</span> : null}</TableCell>
     <TableCell className={cn("text-right font-mono text-xs tabular-nums", classification === "hard" && "font-medium text-destructive", classification === "soft" && "text-amber-600 dark:text-amber-400")}>{state?.last_observed_at ? formatTPS(state.last_output_tps) : "-"}</TableCell>
     <TableCell className="text-right font-mono text-xs tabular-nums">{state?.last_first_token_ms ? `${state.last_first_token_ms} ms` : "-"}</TableCell>
@@ -460,11 +447,21 @@ function emptyNodeInput(): EgressNodeInput {
   return { name: "", scope: "grok_build", enabled: true, proxyPool: false, accountCapacity: 0, proxyURL: "", userAgent: "", cloudflareCookies: "" };
 }
 
-function StateBadge({ node, state, protectedNode }: { node: EgressNodeDTO; state?: QualityGuardNodeState; protectedNode: boolean }) {
+function StateBadge({ node, now, state, protectedNode }: { node: EgressNodeDTO; now: number; state?: QualityGuardNodeState; protectedNode: boolean }) {
   const { t } = useTranslation();
-  if (state?.disabled_by_guard) return <Badge variant="destructive">{t("qualityGuard.quarantined")}</Badge>;
-  if (protectedNode) return <Badge variant="secondary">{t("qualityGuard.fixedFallback")}</Badge>;
   if (!node.enabled) return <Badge variant="secondary">{t("common.disabled")}</Badge>;
+  if (protectedNode) return <Badge variant="secondary">{t("qualityGuard.fixedFallback")}</Badge>;
+  if (node.qualityIsolated ?? state?.disabled_by_guard) {
+    const until = node.qualityUntil ? Date.parse(node.qualityUntil) : (state?.quarantined_until ?? 0) * 1000;
+    const seconds = Math.ceil((until - now) / 1000);
+    const remaining = seconds > 60 ? formatDuration(Math.ceil(seconds / 60) * 60) : formatDuration(seconds);
+    return <div className="space-y-1">
+      <Badge variant="destructive">{t("qualityGuard.quarantined")}</Badge>
+      <p className="text-xs text-muted-foreground">{t(reasonLabelKey(node.qualityReason || state?.last_reason || ""))}</p>
+      <p className="text-xs tabular-nums">{seconds > 0 ? t("qualityGuard.recheckAfter", { time: remaining }) : t("qualityGuard.awaitingProbe")}</p>
+    </div>;
+  }
+  if (node.cooldownUntil && Date.parse(node.cooldownUntil) > now) return <Badge variant="secondary">{t("qualityGuard.networkCooldown")}</Badge>;
   if (state?.quarantined_lease_count) return <Badge variant="outline" className="border-amber-500/40 text-amber-700 dark:text-amber-400" title={t("qualityGuard.leaseScopedHelp")}>{t("qualityGuard.leaseQuarantined", { count: state.quarantined_lease_count })}</Badge>;
   if (state?.observe_only) return <Badge variant="outline" className="border-sky-500/40 text-sky-700 dark:text-sky-400" title={t("qualityGuard.leaseScopedObserveOnlyHelp")}>{t("qualityGuard.leaseScopedObserveOnly")}</Badge>;
   if (node.accountBoundProxy) return <Badge variant="outline" className="border-sky-500/40 text-sky-700 dark:text-sky-400" title={t("qualityGuard.leaseScopedHelp")}>{t("qualityGuard.leaseScoped")}</Badge>;
@@ -508,6 +505,7 @@ function Policy({ status, onEdit }: { status: QualityGuardStatus; onEdit: () => 
   const config = status.config;
   if (!config) return null;
   const rows = [
+    [t("qualityGuard.passivePolicy"), t(config.passive_policy === "balanced" && !config.fail_closed ? "qualityGuard.balanced" : "qualityGuard.strict")],
     [t("qualityGuard.softThreshold"), `${formatTPS(config.soft_tps)} × ${config.consecutive_soft}`],
     [t("qualityGuard.hardThreshold"), formatTPS(config.hard_tps)],
     [t("qualityGuard.activeInterval"), formatDuration(config.active_interval_seconds)],
@@ -525,6 +523,7 @@ function Policy({ status, onEdit }: { status: QualityGuardStatus; onEdit: () => 
 }
 
 const policySchema = z.object({
+  passivePolicy: z.enum(["strict", "balanced"]),
   mode: z.enum(["active", "passive", "hybrid"]),
   activeIntervalSeconds: z.number().int().min(60).max(86400),
   passivePollSeconds: z.number().int().min(1).max(300),
@@ -537,7 +536,7 @@ const policySchema = z.object({
 }).refine((value) => value.softTPS < value.hardTPS, { path: ["hardTPS"], message: "softThresholdMustBeLower" });
 
 const DEFAULT_POLICY: QualityGuardPolicy = {
-  mode: "hybrid", activeIntervalSeconds: 1800, passivePollSeconds: 5,
+  passivePolicy: "strict", mode: "hybrid", activeIntervalSeconds: 1800, passivePollSeconds: 5,
   softTPS: 500, hardTPS: 1000, consecutiveSoft: 2, consecutiveErrors: 2,
   quarantineSeconds: 300, minHealthyNodes: 3,
 };
@@ -547,6 +546,7 @@ function PolicyEditor({ open, onOpenChange, status }: { open: boolean; onOpenCha
   const queryClient = useQueryClient();
   const nodeCount = status.config?.node_ids.length ?? 1;
   const form = useForm<QualityGuardPolicy>({ resolver: zodResolver(policySchema), defaultValues: policyFromStatus(status) });
+  const passivePolicy = useWatch({ control: form.control, name: "passivePolicy" });
   const mode = useWatch({ control: form.control, name: "mode" });
   const softTPS = useWatch({ control: form.control, name: "softTPS" });
   const hardTPS = useWatch({ control: form.control, name: "hardTPS" });
@@ -575,6 +575,13 @@ function PolicyEditor({ open, onOpenChange, status }: { open: boolean; onOpenCha
             {(["passive", "hybrid", "active"] as const).map((value) => <button key={value} type="button" role="radio" aria-checked={mode === value} onClick={() => setMode(value)} className={cn("h-8 rounded-sm px-2 text-xs text-muted-foreground transition-colors", mode === value && "bg-background font-medium text-foreground shadow-sm")}>{t(`qualityGuard.modes.${value}`)}</button>)}
           </div>
         </div>
+        {mode !== "active" && <div className="space-y-2">
+          <Label>{t("qualityGuard.passivePolicy")}</Label>
+          {status.config?.fail_closed ? <p className="text-xs text-muted-foreground">{t("qualityGuard.forcedStrict")}</p> :
+            <div role="radiogroup" aria-label={t("qualityGuard.passivePolicy")} className="grid grid-cols-2 rounded-md bg-secondary p-1">
+              {(["strict", "balanced"] as const).map((value) => <button key={value} type="button" role="radio" aria-checked={passivePolicy === value} onClick={() => form.setValue("passivePolicy", value, { shouldDirty: true })} className={cn("h-8 rounded-sm px-2 text-xs text-muted-foreground", passivePolicy === value && "bg-background font-medium text-foreground shadow-sm")}>{t(`qualityGuard.${value}`)}</button>)}
+            </div>}
+        </div>}
         <div className="grid gap-4 sm:grid-cols-2">
           <PolicyField id="guard-active-interval" label={t("qualityGuard.activeIntervalSeconds")} error={form.formState.errors.activeIntervalSeconds?.message}><Input id="guard-active-interval" type="number" min={60} max={86400} step={60} {...form.register("activeIntervalSeconds", { valueAsNumber: true })} /></PolicyField>
           <PolicyField id="guard-passive-interval" label={t("qualityGuard.passiveIntervalSeconds")} error={form.formState.errors.passivePollSeconds?.message}><Input id="guard-passive-interval" type="number" min={1} max={300} {...form.register("passivePollSeconds", { valueAsNumber: true })} /></PolicyField>
@@ -604,7 +611,7 @@ function policyFromStatus(status: QualityGuardStatus): QualityGuardPolicy {
   const config = status.config;
   if (!config) return DEFAULT_POLICY;
   return {
-    mode: config.mode, activeIntervalSeconds: config.active_interval_seconds,
+    passivePolicy: config.passive_policy || "strict", mode: config.mode, activeIntervalSeconds: config.active_interval_seconds,
     passivePollSeconds: config.passive_poll_seconds, softTPS: config.soft_tps, hardTPS: config.hard_tps,
     consecutiveSoft: config.consecutive_soft, consecutiveErrors: config.consecutive_errors,
     quarantineSeconds: config.quarantine_seconds, minHealthyNodes: config.min_healthy_nodes,

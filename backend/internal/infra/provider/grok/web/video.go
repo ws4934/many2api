@@ -342,7 +342,7 @@ type webVideoCheckpoint struct {
 func (a *Adapter) DownloadVideo(ctx context.Context, credential account.Credential, rawURL string) (io.ReadCloser, string, int64, error) {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || parsed.Scheme != "https" || !grokimage.TrustedAssetHost(parsed.Hostname()) || parsed.User != nil {
-		return nil, "", 0, fmt.Errorf("视频内容 URL 不受信任")
+		return nil, "", 0, fmt.Errorf("%w: 视频内容 URL 不受信任", provider.ErrInvalidVideoSource)
 	}
 	token, err := a.cipher.Decrypt(credential.EncryptedAccessToken)
 	if err != nil {
@@ -361,26 +361,20 @@ func (a *Adapter) DownloadVideo(ctx context.Context, credential account.Credenti
 	}
 	request.Header = buildHeaders(token, lease, "")
 	request.Header.Del("Content-Type")
-	response, err := lease.Do(request)
+	response, err := lease.DoDeferredForbidden(request)
 	if err != nil {
 		a.egress.FeedbackForScope(ctx, domainegress.ScopeWebAsset, lease.NodeID, 0, err)
 		lease.Release()
 		return nil, "", 0, err
 	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
+	contentType, err := provider.VideoDownloadHeaders(response)
+	if err != nil {
 		_ = response.Body.Close()
-		a.egress.FeedbackForScope(ctx, domainegress.ScopeWebAsset, lease.NodeID, response.StatusCode, nil)
+		if response.StatusCode >= 400 {
+			a.egress.FeedbackForScope(ctx, domainegress.ScopeWebAsset, lease.NodeID, response.StatusCode, nil)
+		}
 		lease.Release()
-		return nil, "", 0, fmt.Errorf("下载视频返回 %d", response.StatusCode)
-	}
-	contentType := strings.ToLower(strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0]))
-	if contentType == "" || contentType == "application/octet-stream" {
-		contentType = "video/mp4"
-	}
-	if !strings.HasPrefix(contentType, "video/") {
-		_ = response.Body.Close()
-		lease.Release()
-		return nil, "", 0, fmt.Errorf("上游视频 Content-Type 无效")
+		return nil, "", 0, err
 	}
 	onFinished := func(readErr error, complete bool) {
 		if readErr != nil {
@@ -390,7 +384,7 @@ func (a *Adapter) DownloadVideo(ctx context.Context, credential account.Credenti
 		}
 		lease.Release()
 	}
-	return provider.NewCompletionReadCloser(response.Body, onFinished), contentType, response.ContentLength, nil
+	return provider.NewCompletionReadCloser(provider.CheckedVideoBody(response.Body, response.ContentLength), onFinished), contentType, response.ContentLength, nil
 }
 
 func parseVideoStream(response *http.Response, progress func(int)) (provider.VideoResult, string, error) {

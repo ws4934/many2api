@@ -173,9 +173,9 @@ func (a *Adapter) GenerateVideo(ctx context.Context, request provider.VideoReque
 	if checkpoint.RequestID != "" {
 		// Recovery polls the job an earlier run created, on the route it used.
 		if checkpoint.XAI {
-			return a.pollVideoJob(ctx, credential, accessToken, a.fallbackBaseURL(), checkpoint.RequestID, checkpoint.AssetID, xaiVideoRequestProfile, request.Progress)
+			return a.pollVideoJob(ctx, credential, accessToken, a.fallbackBaseURL(), checkpoint.RequestID, checkpoint.AssetID, xaiVideoRequestProfile, request.Progress, request.WaitingUpload)
 		}
-		return a.pollVideoJob(ctx, credential, accessToken, a.primaryBaseURL(), checkpoint.RequestID, "", buildVideoRequestProfile, request.Progress)
+		return a.pollVideoJob(ctx, credential, accessToken, a.primaryBaseURL(), checkpoint.RequestID, "", buildVideoRequestProfile, request.Progress, nil)
 	}
 	routeMode := normalizedBuildRouteMode(credential)
 	xaiEligible := account.IsBuildSuper(credential, request.Billing)
@@ -198,7 +198,7 @@ func (a *Adapter) GenerateVideo(ctx context.Context, request provider.VideoReque
 		if request.Progress != nil {
 			request.Progress(1)
 		}
-		return a.pollVideoJob(ctx, credential, accessToken, primaryBase, jobID, "", buildVideoRequestProfile, request.Progress)
+		return a.pollVideoJob(ctx, credential, accessToken, primaryBase, jobID, "", buildVideoRequestProfile, request.Progress, nil)
 	}
 	var upstream *videoUpstreamError
 	if !asVideoUpstreamError(createErr, &upstream) || !isHTTPForbidden(upstream.status) {
@@ -245,7 +245,7 @@ func (a *Adapter) generateVideoOnXAI(ctx context.Context, request provider.Video
 	if request.Progress != nil {
 		request.Progress(1)
 	}
-	return a.pollVideoJob(ctx, credential, accessToken, base, jobID, assetID, xaiVideoRequestProfile, request.Progress)
+	return a.pollVideoJob(ctx, credential, accessToken, base, jobID, assetID, xaiVideoRequestProfile, request.Progress, request.WaitingUpload)
 }
 
 // buildVideoCheckpoint is the resumable state of one Build video job.
@@ -279,7 +279,7 @@ func (a *Adapter) createVideoJob(ctx context.Context, request provider.VideoRequ
 func (a *Adapter) DownloadVideo(ctx context.Context, credential account.Credential, rawURL string) (io.ReadCloser, string, int64, error) {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || parsed.Scheme != "https" || parsed.User != nil || !trustedBuildVideoAssetHost(parsed.Hostname()) {
-		return nil, "", 0, fmt.Errorf("视频内容 URL 不受信任")
+		return nil, "", 0, fmt.Errorf("%w: 视频内容 URL 不受信任", provider.ErrInvalidVideoSource)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
@@ -295,19 +295,12 @@ func (a *Adapter) DownloadVideo(ctx context.Context, credential account.Credenti
 	if err := normalizeGzipResponse(response); err != nil {
 		return nil, "", 0, err
 	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
+	contentType, err := provider.VideoDownloadHeaders(response)
+	if err != nil {
 		_ = response.Body.Close()
-		return nil, "", 0, fmt.Errorf("下载视频返回 %d", response.StatusCode)
+		return nil, "", 0, err
 	}
-	contentType := strings.ToLower(strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0]))
-	if contentType == "" || contentType == "application/octet-stream" {
-		contentType = "video/mp4"
-	}
-	if !strings.HasPrefix(contentType, "video/") {
-		_ = response.Body.Close()
-		return nil, "", 0, fmt.Errorf("上游视频 Content-Type 无效")
-	}
-	return response.Body, contentType, response.ContentLength, nil
+	return provider.CheckedVideoBody(response.Body, response.ContentLength), contentType, response.ContentLength, nil
 }
 
 // buildVideoCreateBody encodes the create request with staged inputs read into
@@ -399,7 +392,7 @@ func videoCreatePayload(request provider.VideoRequest, uploadURL string, profile
 	return payload, nil
 }
 
-func (a *Adapter) pollVideoJob(ctx context.Context, credential account.Credential, accessToken, base, jobID, assetID string, profile videoRequestProfile, progress func(int)) (provider.VideoResult, error) {
+func (a *Adapter) pollVideoJob(ctx context.Context, credential account.Credential, accessToken, base, jobID, assetID string, profile videoRequestProfile, progress func(int), waitingUpload func()) (provider.VideoResult, error) {
 	ticker := time.NewTicker(buildVideoPollEvery)
 	defer ticker.Stop()
 	failures := 0
@@ -421,7 +414,25 @@ func (a *Adapter) pollVideoJob(ctx context.Context, credential account.Credentia
 					if issuer == nil {
 						return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStagePoll, 0, fmt.Errorf("XAI 视频需要媒体上传接收服务"))
 					}
-					contentType, waitErr := issuer.WaitVideoUpload(ctx, assetID)
+					if waitingUpload != nil {
+						waitingUpload()
+					}
+					waitCtx := ctx
+					cancel := func() {}
+					if result.URL != "" {
+						// Reserve time for the CDN. A delayed PUT must not use
+						// the same deadline as the fallback download.
+						grace := 15 * time.Second
+						if deadline, ok := ctx.Deadline(); ok {
+							grace = min(grace, time.Until(deadline)/4)
+						}
+						waitCtx, cancel = context.WithTimeout(ctx, grace)
+					}
+					contentType, waitErr := issuer.WaitVideoUpload(waitCtx, assetID)
+					cancel()
+					if ctx.Err() != nil {
+						return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStagePoll, 0, ctx.Err())
+					}
 					if waitErr != nil {
 						// 上游 done 但本地未收到上传：若 status 带 CDN URL 仍可回退远程读取。
 						if result.URL != "" {
@@ -527,8 +538,13 @@ func parseVideoStatusResponse(body []byte, progress func(int), allowMissingURL b
 		progress(value)
 	}
 	status := strings.ToLower(strings.TrimSpace(firstString(statusSource, "status", "state")))
+	if status == "" {
+		status = strings.ToLower(strings.TrimSpace(firstString(root, "status", "state")))
+	}
 	switch status {
-	case "failed", "error", "cancelled", "canceled":
+	case "pending", "processing", "in_progress", "in-progress", "running", "queued", "generating", "submitted", "waiting", "starting", "rendering":
+		return provider.VideoResult{}, false, nil
+	case "failed", "error", "cancelled", "canceled", "expired":
 		message := firstNestedString(statusSource, "error", "message")
 		if message == "" {
 			message = firstString(statusSource, "error_message", "message")
@@ -544,6 +560,9 @@ func parseVideoStatusResponse(body []byte, progress func(int), allowMissingURL b
 		}
 		return provider.VideoResult{URL: videoURL, ContentType: "video/mp4"}, true, nil
 	default:
+		if status != "" {
+			return provider.VideoResult{}, false, nil
+		}
 		if videoURL := extractBuildVideoURL(root); videoURL != "" {
 			return provider.VideoResult{URL: videoURL, ContentType: "video/mp4"}, true, nil
 		}
@@ -655,4 +674,25 @@ func buildVideoImageCount(request provider.VideoRequest) int {
 		}
 	}
 	return count
+}
+
+func (a *Adapter) RefreshVideoURL(ctx context.Context, credential account.Credential, raw string) (string, error) {
+	var cp buildVideoCheckpoint
+	if json.Unmarshal([]byte(raw), &cp) != nil || cp.RequestID == "" {
+		return "", provider.ErrInvalidVideoSource
+	}
+	token, err := a.cipher.Decrypt(credential.EncryptedAccessToken)
+	if err != nil {
+		return "", err
+	}
+	base, profile := a.primaryBaseURL(), buildVideoRequestProfile
+	if cp.XAI {
+		base, profile = a.fallbackBaseURL(), xaiVideoRequestProfile
+	}
+	body, err := a.doVideoJSON(ctx, credential, token, http.MethodGet, base, "/videos/"+url.PathEscape(cp.RequestID), nil, profile, false)
+	if err != nil {
+		return "", err
+	}
+	result, _, err := parseVideoStatusResponse(body, nil, false)
+	return result.URL, err
 }

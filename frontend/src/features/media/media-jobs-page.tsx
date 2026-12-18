@@ -17,7 +17,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useProviders, type ProviderDTO } from "@/entities/provider/provider-api";
 import { cancelMediaJob, deleteMediaJobs, getMediaJobStats, listMediaJobs, retryMediaJob } from "@/features/media/media-api";
-import { mediaAssetPath, mediaJobActions, mediaJobsRefetchInterval, mediaJobStatuses, mediaProviders, type MediaJobDTO, type MediaJobStatsDTO, type MediaJobStatus, type MediaKind } from "@/features/media/media-model";
+import { mediaAssetPath, mediaProgress, mediaJobActions, mediaJobsRefetchInterval, mediaJobStatuses, mediaProviders, type MediaJobDTO, type MediaJobStatsDTO, type MediaJobStatus, type MediaKind } from "@/features/media/media-model";
 import { ProviderTag, VideoPreview } from "@/features/media/media-ui";
 import { EmptyState, ErrorState, TableLoadingRow } from "@/shared/components/data-state";
 import { DataTableFilters } from "@/shared/components/data-table-filters";
@@ -306,7 +306,7 @@ export function MediaJobsPage() {
                     <TableActionCell>
                       <div className="flex items-center justify-end gap-0.5">
                         {actions.retry ? <Button type="button" variant="ghost" size="icon" className="size-8" disabled={retryMutation.isPending} title={t("media.jobs.retry")} aria-label={t("media.jobs.retry")} onClick={() => retryMutation.mutate(job.id)}><RotateCcw /></Button> : null}
-                        {actions.resume ? <Button type="button" variant="ghost" size="icon" className="size-8" disabled={retryMutation.isPending} title={t("media.jobs.resumeHint")} aria-label={t("media.jobs.resume")} onClick={() => retryMutation.mutate(job.id)}><Download /></Button> : null}
+                        {actions.resume ? <Button type="button" variant="ghost" size="icon" className="size-8" disabled={retryMutation.isPending} title={t(job.kind === "video" ? "media.jobs.retryDownload" : "media.jobs.resumeHint")} aria-label={t(job.kind === "video" ? "media.jobs.retryDownload" : "media.jobs.resume")} onClick={() => retryMutation.mutate(job.id)}><Download /></Button> : null}
                         {actions.cancel ? <Button type="button" variant="ghost" size="icon" className="size-8 text-destructive hover:text-destructive" title={t("media.jobs.cancel")} aria-label={t("media.jobs.cancel")} onClick={() => setCancelTarget(job)}><Ban /></Button> : null}
                         <Button type="button" variant="ghost" size="icon" className="size-8" title={t("media.jobs.details")} aria-label={t("media.jobs.details")} onClick={() => setViewing(job)}><Eye /></Button>
                       </div>
@@ -358,6 +358,13 @@ export function MediaJobsPage() {
             <DialogDescription className="min-w-0 truncate font-mono" title={viewing?.id}>{viewing?.id}</DialogDescription>
           </DialogHeader>
           {viewedJob ? <JobDetails job={viewedJob} providers={providers} locale={i18n.language} /> : null}
+          {viewedJob?.kind === "video" && mediaJobActions(viewedJob).resume && (
+            <div className="flex justify-end">
+              <Button type="button" size="sm" disabled={retryMutation.isPending} onClick={() => retryMutation.mutate(viewedJob.id)}>
+                {retryMutation.isPending ? <Spinner /> : <Download />}{t("media.jobs.retryDownload")}
+              </Button>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </div>
@@ -367,7 +374,10 @@ export function MediaJobsPage() {
 function JobDetails({ job, providers, locale }: { job: MediaJobDTO; providers?: ProviderDTO[]; locale: string }) {
   const { t } = useTranslation();
   const fields: Array<[string, ReactNode]> = [
-    [t("media.jobs.status"), <JobStatus key="status" status={job.status} />],
+    [t("media.jobs.status"), <JobStatus key="status" job={job} />],
+    [t("media.jobs.elapsed"), formatElapsed(job.elapsedMs)],
+    [t("media.jobs.downloaded"), formatTransfer(job)],
+    [t("media.jobs.retryCount"), Math.max(0, (job.downloadAttempt ?? 0) - 1)],
     [t("media.provider"), <ProviderTag key="provider" id={job.provider} providers={providers} />],
     [t("media.model"), job.model || "-"],
     [t("media.operation"), `${t(`media.kind.${job.kind}`)} · ${job.operation ? t(`media.jobOperation.${job.operation}`, { defaultValue: job.operation }) : "-"}`],
@@ -381,6 +391,7 @@ function JobDetails({ job, providers, locale }: { job: MediaJobDTO; providers?: 
     <div className="min-w-0 space-y-4 text-xs">
       {job.errorCode || job.errorMessage ? (
         <div className="rounded-md bg-destructive/10 px-3 py-2 text-destructive">
+          {job.status === "failed" && job.phase && <p className="font-medium">{t("media.jobs.failedAt", { stage: t(`media.jobs.stages.${job.phase}`, { defaultValue: job.phase }) })}</p>}
           {job.errorCode ? <p className="font-mono text-[11px]">{job.errorCode}</p> : null}
           {job.errorMessage ? <p className="mt-0.5 whitespace-pre-wrap break-words">{job.errorMessage}</p> : null}
         </div>
@@ -440,20 +451,34 @@ function SummaryItem({ icon: Icon, label, value, tone }: { icon: LucideIcon; lab
   );
 }
 
-function JobStatus({ status }: { status: MediaJobStatus }) {
+function formatElapsed(ms?: number): string {
+  if (ms == null) return "–";
+  const seconds = Math.floor(ms / 1000);
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+function formatTransfer(job: MediaJobDTO): string {
+  if (!job.downloadAttempt && !job.downloadBytes) return "–";
+  const mib = (bytes: number) => (bytes / 1048576).toFixed(1);
+  return `${mib(job.downloadBytes ?? 0)}${job.downloadTotal ? " / " + mib(job.downloadTotal) : ""} MiB`;
+}
+
+function JobStatus({ job }: { job: MediaJobDTO }) {
   const { t } = useTranslation();
-  const tone = statusTones[status];
+  const { status, phase } = job;
+  const tone = statusTones[phase === "expired" ? "canceled" : status];
+  const label = t(`media.jobStatus.${status}`);
   return (
     <span className={cn("inline-flex items-center gap-1.5 whitespace-nowrap text-xs", tone.text)}>
       <span className={cn("size-1.5 rounded-full", tone.dot)} />
-      {t(`media.jobStatus.${status}`)}
+      {phase && (phase === "expired" || status === "in_progress") ? t(`media.jobs.phases.${phase}`, { defaultValue: label }) : label}
     </span>
   );
 }
 
 function JobProgress({ job, locale }: { job: MediaJobDTO; locale: string }) {
   const { t } = useTranslation();
-  const normalized = Math.max(0, Math.min(100, job.progress));
+  const normalized = mediaProgress(job);
   const error = [job.errorCode, job.errorMessage].filter(Boolean).join(": ");
   return (
     <div className="w-32 space-y-2">
@@ -461,16 +486,18 @@ function JobProgress({ job, locale }: { job: MediaJobDTO; locale: string }) {
         {error ? (
           <Tooltip>
             <TooltipTrigger asChild>
-              <span className="inline-flex cursor-help" tabIndex={0}><JobStatus status={job.status} /></span>
+              <span className="inline-flex cursor-help" tabIndex={0}><JobStatus job={job} /></span>
             </TooltipTrigger>
             <TooltipContent side="top" className="max-w-80 whitespace-normal break-words text-left leading-relaxed">{error}</TooltipContent>
           </Tooltip>
-        ) : <JobStatus status={job.status} />}
-        <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{formatNumber(normalized, locale, 0)}%</span>
+        ) : <JobStatus job={job} />}
+        <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{normalized == null ? formatElapsed(job.elapsedMs) : `${formatNumber(normalized, locale, 0)}%`}</span>
       </div>
-      <span className="block h-1 w-full overflow-hidden rounded-full bg-muted">
+      {normalized !== null && <span className="block h-1 w-full overflow-hidden rounded-full bg-muted">
         <span className={cn("block h-full rounded-full", statusTones[job.status].dot)} style={{ width: `${normalized}%` }} />
-      </span>
+      </span>}
+      {job.status === "in_progress" && job.phase === "downloading" && <span className="block text-[11px] tabular-nums text-muted-foreground">{formatTransfer(job)}</span>}
+      {job.status === "failed" && job.phase && <span className="block text-[11px] text-muted-foreground">{t("media.jobs.failedAt", { stage: t(`media.jobs.stages.${job.phase}`, { defaultValue: job.phase }) })}</span>}
       {job.usagePending ? (
         <Tooltip>
           <TooltipTrigger asChild><span tabIndex={0} className="block cursor-help text-xs text-muted-foreground">{t("media.jobs.usagePending")}</span></TooltipTrigger>
