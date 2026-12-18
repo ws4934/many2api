@@ -293,6 +293,7 @@ export function MediaJobsPage() {
                     <TableCell>
                       <div className="space-y-0.5 text-xs">
                         <span className="block truncate" title={formatSpec(job)}>{formatSpec(job)}</span>
+                        {job.requestedImages && <span className="block text-[11px] text-muted-foreground">{t("media.jobs.imageCount", { delivered: job.deliveredImages, requested: job.requestedImages })}</span>}
                         {job.kind === "video" ? <span className="block text-[11px] text-muted-foreground">{t("media.jobs.seconds", { count: job.seconds })}</span> : null}
                       </div>
                     </TableCell>
@@ -373,11 +374,18 @@ export function MediaJobsPage() {
 
 function JobDetails({ job, providers, locale }: { job: MediaJobDTO; providers?: ProviderDTO[]; locale: string }) {
   const { t } = useTranslation();
+  const missing = (job.deliveredImages ?? 0) - job.assetIds.length;
+  const transfer: Array<[string, ReactNode]> = job.requestedImages ? [
+    [t("media.jobs.outputCount"), t("media.jobs.imageCount", { delivered: job.deliveredImages, requested: job.requestedImages })],
+    [t("media.images.request"), <span key="request" className="font-mono">{job.requestId}</span>],
+  ] : [
+    [t("media.jobs.downloaded"), formatTransfer(job)],
+    [t("media.jobs.retryCount"), Math.max(0, (job.downloadAttempt ?? 0) - 1)],
+  ];
   const fields: Array<[string, ReactNode]> = [
     [t("media.jobs.status"), <JobStatus key="status" job={job} />],
     [t("media.jobs.elapsed"), formatElapsed(job.elapsedMs)],
-    [t("media.jobs.downloaded"), formatTransfer(job)],
-    [t("media.jobs.retryCount"), Math.max(0, (job.downloadAttempt ?? 0) - 1)],
+    ...transfer,
     [t("media.provider"), <ProviderTag key="provider" id={job.provider} providers={providers} />],
     [t("media.model"), job.model || "-"],
     [t("media.operation"), `${t(`media.kind.${job.kind}`)} · ${job.operation ? t(`media.jobOperation.${job.operation}`, { defaultValue: job.operation }) : "-"}`],
@@ -400,7 +408,7 @@ function JobDetails({ job, providers, locale }: { job: MediaJobDTO; providers?: 
         {fields.map(([label, value]) => (
           <div className="contents" key={label}>
             <dt className="text-muted-foreground">{label}</dt>
-            <dd className="min-w-0 truncate">{value}</dd>
+            <dd className="min-w-0 break-words [overflow-wrap:anywhere]">{value}</dd>
           </div>
         ))}
       </dl>
@@ -410,14 +418,20 @@ function JobDetails({ job, providers, locale }: { job: MediaJobDTO; providers?: 
       </div>
       <div className="space-y-2">
         <p className="text-muted-foreground">{t("media.jobs.results")}</p>
-        {job.assetIds.length === 0 ? <p className="text-muted-foreground">{t("media.jobs.noResults")}</p> : job.kind === "video" ? (
+        {missing > 0 && <p className="text-muted-foreground">{t("media.jobs.missingImages", { count: missing })}</p>}
+        {job.assetIds.length === 0 ? (job.deliveredImages ? null : <p className="text-muted-foreground">{t("media.jobs.noResults")}</p>) : job.kind === "video" ? (
           <VideoPreview key={job.assetIds[0]} assetId={job.assetIds[0]} />
         ) : (
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             {job.assetIds.map((id, index) => (
-              <a key={id} href={mediaAssetPath("image", id)} target="_blank" rel="noreferrer" className="block aspect-square overflow-hidden rounded-md bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40" aria-label={t("media.jobs.openResult", { index: index + 1 })}>
-                <img src={mediaAssetPath("image", id)} alt={id} loading="lazy" decoding="async" className="size-full object-cover" />
-              </a>
+              <div key={id} className="relative">
+                <a href={mediaAssetPath("image", id)} target="_blank" rel="noreferrer" className="block aspect-square overflow-hidden rounded-md bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40" aria-label={t("media.jobs.openResult", { index: index + 1 })}>
+                  <img src={mediaAssetPath("image", id)} alt="" loading="lazy" decoding="async" className="size-full object-contain" />
+                </a>
+                <a href={mediaAssetPath("image", id)} download className="absolute right-1.5 bottom-1.5 grid size-8 place-items-center rounded-full bg-background/90 shadow-sm hover:bg-background focus-visible:ring-2 focus-visible:ring-ring" aria-label={t("media.jobs.downloadResult", { index: index + 1 })} title={t("media.jobs.downloadResult", { index: index + 1 })}>
+                  <Download className="size-4" />
+                </a>
+              </div>
             ))}
           </div>
         )}
@@ -466,8 +480,9 @@ function formatTransfer(job: MediaJobDTO): string {
 function JobStatus({ job }: { job: MediaJobDTO }) {
   const { t } = useTranslation();
   const { status, phase } = job;
-  const tone = statusTones[phase === "expired" ? "canceled" : status];
-  const label = t(`media.jobStatus.${status}`);
+  const partial = status === "completed" && (job.deliveredImages ?? 0) < (job.requestedImages ?? 0);
+  const tone = statusTones[phase === "expired" ? "canceled" : partial ? "uncertain" : status];
+  const label = partial ? t("media.jobs.partial") : t(`media.jobStatus.${status}`);
   return (
     <span className={cn("inline-flex items-center gap-1.5 whitespace-nowrap text-xs", tone.text)}>
       <span className={cn("size-1.5 rounded-full", tone.dot)} />
@@ -478,7 +493,7 @@ function JobStatus({ job }: { job: MediaJobDTO }) {
 
 function JobProgress({ job, locale }: { job: MediaJobDTO; locale: string }) {
   const { t } = useTranslation();
-  const normalized = mediaProgress(job);
+  const normalized = job.requestedImages ? null : mediaProgress(job);
   const error = [job.errorCode, job.errorMessage].filter(Boolean).join(": ");
   return (
     <div className="w-32 space-y-2">

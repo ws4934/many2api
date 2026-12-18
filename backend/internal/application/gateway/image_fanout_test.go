@@ -29,11 +29,12 @@ import (
 // singleImageAdapter draws one image per upstream request, like ChatGPT Web.
 type singleImageAdapter struct {
 	staleTokenImageAdapter
-	delay     time.Duration
-	failFor   uint64
-	drawMu    sync.Mutex
-	byAccount map[uint64]int
-	counts    []int
+	delay        time.Duration
+	failFor      uint64
+	drawMu       sync.Mutex
+	beforeReturn func(context.Context, *provider.Response)
+	byAccount    map[uint64]int
+	counts       []int
 }
 
 func (a *singleImageAdapter) Definition() provider.Definition {
@@ -43,7 +44,7 @@ func (a *singleImageAdapter) Definition() provider.Definition {
 	return definition
 }
 
-func (a *singleImageAdapter) draw(credential account.Credential, count int) (*provider.Response, error) {
+func (a *singleImageAdapter) draw(ctx context.Context, credential account.Credential, count int) (*provider.Response, error) {
 	a.drawMu.Lock()
 	a.byAccount[credential.ID]++
 	a.counts = append(a.counts, count)
@@ -54,21 +55,26 @@ func (a *singleImageAdapter) draw(credential account.Credential, count int) (*pr
 		return nil, errors.New("upstream drawing failed")
 	}
 	body := fmt.Sprintf(`{"created":1,"data":[{"b64_json":"image-%d"}],"usage":{"input_tokens":5,"output_tokens":100,"total_tokens":105,"output_tokens_details":{"image_tokens":100}}}`, drawn)
-	return &provider.Response{
+	response := &provider.Response{
 		StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{"Content-Type": {"application/json"}, "Content-Length": {"999"}},
 		Body: io.NopCloser(strings.NewReader(body)), QuotaUnits: 1,
-	}, nil
+	}
+	if a.beforeReturn != nil {
+		a.beforeReturn(ctx, response)
+	}
+	return response, nil
 }
 
-func (a *singleImageAdapter) GenerateImage(_ context.Context, request provider.ImageGenerationRequest) (*provider.Response, error) {
-	return a.draw(request.Credential, request.Count)
+func (a *singleImageAdapter) GenerateImage(ctx context.Context, request provider.ImageGenerationRequest) (*provider.Response, error) {
+	return a.draw(ctx, request.Credential, request.Count)
 }
 
-func (a *singleImageAdapter) EditImage(_ context.Context, request provider.ImageEditRequest) (*provider.Response, error) {
-	return a.draw(request.Credential, request.Count)
+func (a *singleImageAdapter) EditImage(ctx context.Context, request provider.ImageEditRequest) (*provider.Response, error) {
+	return a.draw(ctx, request.Credential, request.Count)
 }
 
 type fanOutFixture struct {
+	database *relational.Database
 	service  *Service
 	audits   *relational.AuditRepository
 	keys     *relational.ClientKeyRepository
@@ -97,7 +103,7 @@ func newFanOutFixture(t *testing.T, accounts int, adapter *singleImageAdapter) f
 	}); err != nil {
 		t.Fatal(err)
 	}
-	fixture := fanOutFixture{audits: auditRepo, keys: keyRepo}
+	fixture := fanOutFixture{database: database, audits: auditRepo, keys: keyRepo}
 	for index := range accounts {
 		name := fmt.Sprintf("fan-%d", index)
 		credential, _, err := accountRepo.UpsertByIdentity(ctx, account.Credential{

@@ -574,7 +574,7 @@ func (r *MediaJobRepository) ListMediaJobs(ctx context.Context, input repository
 	}
 	if search := strings.TrimSpace(input.Page.Search); search != "" {
 		pattern := "%" + strings.ToLower(search) + "%"
-		query = query.Where("LOWER(id) LIKE ? OR LOWER(prompt) LIKE ? OR LOWER(model) LIKE ? OR LOWER(account_name) LIKE ? OR LOWER(client_key_name) LIKE ? OR account_id IN (?)", pattern, pattern, pattern, pattern, pattern, accountIdentitySearchIDs(query, pattern))
+		query = query.Where("LOWER(id) LIKE ? OR LOWER(request_id) LIKE ? OR LOWER(prompt) LIKE ? OR LOWER(model) LIKE ? OR LOWER(account_name) LIKE ? OR LOWER(client_key_name) LIKE ? OR account_id IN (?)", pattern, pattern, pattern, pattern, pattern, pattern, accountIdentitySearchIDs(query, pattern))
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
@@ -594,7 +594,7 @@ func (r *MediaJobRepository) ListMediaJobs(ctx context.Context, input repository
 	// account_id and checkpoint_json tell whether a failed image job can resume.
 	// usage_recorded_at distinguishes settled jobs from pending audit recovery.
 	if err := query.Select(
-		"id", "kind", "provider", "client_key_name", "account_id", "account_name", "model", "operation", "prompt", "seconds", "size", "quality",
+		"id", "kind", "provider", "params_json", "request_id", "client_key_name", "account_id", "account_name", "model", "operation", "prompt", "seconds", "size", "quality",
 		"phase", "download_attempt", "download_bytes", "download_total", "upstream_url", "status", "progress", "progress_started_at", "result_asset_id", "checkpoint_json", "submitted", "error_code", "error_message", "created_at", "completed_at", "usage_recorded_at",
 	).Offset(input.Page.Offset).Limit(input.Page.Limit).Find(&rows).Error; err != nil {
 		return nil, 0, err

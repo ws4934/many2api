@@ -9,7 +9,7 @@ import (
 
 func TestImageResultCountsActualOutputsWithoutRetainingBase64(t *testing.T) {
 	raw := `{"data":[{"b64_json":"` + strings.Repeat("A", 2<<20) + `"},{"url":"https://example.test/2.png"},{"b64_json":""}]}`
-	body, counter, err := prefetchImageResult(io.NopCloser(strings.NewReader(raw)))
+	body, counter, err := prefetchImageResult(io.NopCloser(strings.NewReader(raw)), nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func BenchmarkImageResultInspection(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		body, counter, err := prefetchImageResult(io.NopCloser(strings.NewReader(raw)))
+		body, counter, err := prefetchImageResult(io.NopCloser(strings.NewReader(raw)), nil, 0)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -82,7 +82,7 @@ func BenchmarkImageResultInspection(b *testing.B) {
 
 func TestImageResultRejectsZeroOutputsBeforeDownstreamHeaders(t *testing.T) {
 	for _, raw := range []string{`{"data":[]}`, `{"data":[{"b64_json":""}]}`, `{"data":[{"url":""}]}`, `{"data":[`, `{}`} {
-		body, _, err := prefetchImageResult(io.NopCloser(strings.NewReader(raw)))
+		body, _, err := prefetchImageResult(io.NopCloser(strings.NewReader(raw)), nil, 0)
 		if body != nil {
 			_ = body.Close()
 		}

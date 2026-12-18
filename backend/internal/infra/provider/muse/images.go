@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/domain/media"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 )
 
@@ -69,6 +70,9 @@ func (a *Adapter) drawImage(ctx context.Context, credential account.Credential, 
 		}
 		item["url"] = a.assets.PublicImageURL(asset.ID)
 	} else {
+		if archive := media.ImageOutputsFrom(ctx).Archive; archive != nil {
+			archive(ctx, file.Data)
+		}
 		item["b64_json"] = file.Data
 	}
 	response := jsonResponse(http.StatusOK, map[string]any{"created": time.Now().Unix(), "data": []any{item}})

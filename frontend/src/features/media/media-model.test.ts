@@ -102,6 +102,14 @@ describe("media decoders", () => {
     assert.throws(() => mediaJobSchema.parse(missing));
   });
 
+  it("keeps the delivered count when only some sync results remain", () => {
+    const sync = mediaJobSchema.parse({ ...jobPayload, status: "completed", requestId: "req-1", requestedImages: 3, deliveredImages: 2, assetIds: ["a"], cancellable: false });
+    assert.equal(sync.deliveredImages, 2);
+    assert.equal(sync.requestedImages, 3);
+    assert.equal(sync.requestId, "req-1");
+    assert.deepEqual(mediaJobActions(sync), { cancel: false, retry: false, resume: false, delete: true, results: true });
+  });
+
   it("rejects unknown statuses and kinds", () => {
     assert.throws(() => mediaJobSchema.parse({ ...jobPayload, status: "paused" }));
     assert.throws(() => mediaJobSchema.parse({ ...jobPayload, kind: "audio" }));

@@ -387,6 +387,7 @@ Authorization: Bearer g2a_xxx_xxx
 
 - **纯文本生成**：用 JSON 请求 `POST /v1/images/generations`。带参考图或蒙版会返回 400，不会忽略输入继续出图。
 - **图片编辑**：`POST /v1/images/edits` 接受 JSON 或 multipart。JSON 多图推荐用 `images` 数组；multipart 可混传文件和 HTTPS URL，按提交顺序编号。仅使用第一张 `mask`，支持情况和图片数上限见[模型能力表](./MODEL_CAPABILITIES.md#3-图片模型参考图数与出图数分开看)。
+- **同步请求记录**：图片生成和编辑结束后，可在「媒体任务 → 图片」按请求 ID 查找。一次请求只记一条，列出实际交付与请求张数，已归档的图片（含 Base64 返回的图片）可逐张预览、下载。同步记录不支持重新执行；删除记录不会删除图库文件。
 - **异步任务**：支持恢复的 ChatGPT 和 Adobe 模型可通过 `POST /v1/responses` 使用 `image_generation` 工具和 `background: true`。每个任务一张图片；Codex 图片模型请使用上述同步接口。图片任务可用 `GET /v1/responses/{id}?view=status` 查询状态和可用的 `asset_id` 或错误，不传输图片内容；省略 `view` 仍返回包含 Base64 图片的标准响应。
 
 ### 视频任务：选择响应格式

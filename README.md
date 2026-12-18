@@ -426,6 +426,7 @@ Set the batch limit under **Settings → Media jobs** (1–10, default 10). Stud
 
 - **Text to image:** Send JSON to `POST /v1/images/generations`. Reference images and masks return 400 rather than being silently ignored.
 - **Edits:** `POST /v1/images/edits` accepts JSON or multipart. Use an `images` array for ordered JSON references. Multipart files and HTTPS URLs keep their submission order. Only the first `mask` is used. See [model capabilities](./MODEL_CAPABILITIES.md) for input limits and mask support.
+- **Synchronous history:** After generation or editing, search **Media jobs → Images** by request ID. Each request has one entry showing delivered and requested counts. Archived images, including Base64 outputs, can be previewed and downloaded individually. History entries cannot be replayed. Deleting an entry leaves its gallery images intact.
 - **Background jobs:** Resumable ChatGPT and Adobe models support one image per `POST /v1/responses` with the `image_generation` tool and `background: true`. Use the synchronous Images endpoints for Codex image models. For image jobs, `GET /v1/responses/{id}?view=status` returns the status and an `asset_id` or error without image bytes. Omit `view` for the standard response with Base64 output.
 
 ### Video task formats

@@ -54,3 +54,21 @@ func WithClaim(ctx context.Context, job Job) context.Context {
 	return context.WithValue(ctx, claimKey{}, Claim{Generation: job.Generation, Token: job.ClaimToken})
 }
 func ClaimFrom(ctx context.Context) Claim { c, _ := ctx.Value(claimKey{}).(Claim); return c }
+
+// ImageOutputs links locally stored images to a synchronous request without
+// parsing public URLs or retaining image data in the task record.
+type ImageOutputs struct {
+	Saved   func(id string)
+	Archive func(context.Context, []byte)
+}
+
+type imageOutputsKey struct{}
+
+func WithImageOutputs(ctx context.Context, outputs ImageOutputs) context.Context {
+	return context.WithValue(ctx, imageOutputsKey{}, outputs)
+}
+
+func ImageOutputsFrom(ctx context.Context) ImageOutputs {
+	outputs, _ := ctx.Value(imageOutputsKey{}).(ImageOutputs)
+	return outputs
+}

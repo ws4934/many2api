@@ -50,10 +50,13 @@ type NormalizedRequestMetadata struct {
 
 // Response represents an upstream response that has not yet been written downstream.
 type Response struct {
-	StatusCode  int
-	Status      string
-	Header      http.Header
-	Body        io.ReadCloser
+	StatusCode int
+	Status     string
+	Header     http.Header
+	Body       io.ReadCloser
+	// InlineImage receives a decoded b64_json result only when the adapter
+	// forwards upstream JSON directly, without storing the image itself.
+	InlineImage func([]byte)
 	QuotaUnits  int
 	UpstreamURL string
 	Diagnostic  *DiagnosticResponse

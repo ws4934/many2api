@@ -71,8 +71,17 @@ const (
 	VideoOperationExtend   VideoOperation = "extend"
 )
 
+// SyncImageResult is a terminal snapshot. It has no executable inputs,
+// upstream checkpoint or reservation of its own.
+type SyncImageResult struct {
+	Requested int      `json:"requested"`
+	Delivered int      `json:"delivered"`
+	AssetIDs  []string `json:"asset_ids,omitempty"`
+}
+
 // JobParams are immutable execution and image-output options.
 type JobParams struct {
+	SyncImage *SyncImageResult `json:"sync_image,omitempty"`
 	// Empty on existing xAI jobs. Polling must retain the creation dialect after restart.
 	VideoProtocol string `json:"video_protocol,omitempty"`
 	VideoPath     string `json:"video_path,omitempty"`
@@ -104,7 +113,7 @@ func (j Job) CanRetryDownload() bool {
 	return j.Kind == KindVideo && j.Status == StatusFailed && j.ErrorCode == "download_failed" && (j.UpstreamURL != "" || j.Submitted && j.Checkpoint != "" && j.Checkpoint != "{}") && j.AccountID != 0 && !j.UsagePending()
 }
 
-// Job 表示可跨进程重启恢复的异步媒体任务（视频或图片）。
+// Job 表示异步媒体任务或同步图片请求的终态记录。
 type Job struct {
 	Transfer
 	ResultMissing     bool

@@ -10,6 +10,9 @@ import (
 // compact JSON still goes through the normal decoder, and skipped strings must
 // have valid JSON escapes too; a truncated/invalid image never becomes success.
 type Projection struct {
+	// Only enabled on passthrough image responses, never on request logs.
+	Inline  *InlineImages
+	capture bool
 	// MaxStringBytes bounds diagnostic request strings before decoding them.
 	// Zero keeps the response-inspection contract: only image payloads are skipped.
 	MaxStringBytes  int
@@ -38,6 +41,9 @@ func (p *Projection) Append(dst, data []byte) []byte {
 			for n < len(data) && data[n] != '"' && data[n] != '\\' && data[n] >= ' ' {
 				n++
 			}
+			if n > 0 && p.capture {
+				p.Inline.write(data[:n])
+			}
 			data = data[n:]
 			p.payloadObserved = p.payloadObserved || n > 0
 			if n > 0 && !p.skipFilled {
@@ -55,6 +61,14 @@ func (p *Projection) Append(dst, data []byte) []byte {
 			// The forwarded bytes are unaffected; this is an inspection copy.
 			if !p.skipping && p.MaxStringBytes > 0 && len(dst)-p.stringStart > p.MaxStringBytes && !p.escaped && p.unicodeDigits == 0 && c != '"' && (c < 0x80 || c >= 0xc0) {
 				p.skipping, p.skipFilled, p.Truncated = true, true, true
+			}
+			if p.capture {
+				if p.escaped || p.unicodeDigits > 0 || c != '"' {
+					p.Inline.write([]byte{c})
+				} else {
+					p.Inline.finish()
+					p.capture = false
+				}
 			}
 			if p.skipping && (c != '"' || p.escaped || p.unicodeDigits > 0) {
 				p.payloadObserved = true
@@ -94,6 +108,9 @@ func (p *Projection) Append(dst, data []byte) []byte {
 			}
 			continue
 		}
+		if p.Inline != nil {
+			p.Inline.token(c, p.lastString)
+		}
 		dst = append(dst, c)
 		switch c {
 		case '"':
@@ -102,25 +119,32 @@ func (p *Projection) Append(dst, data []byte) []byte {
 			p.stringStart = len(dst) - 1
 			p.skipValue = false
 		case ':':
-			p.skipValue = imagePayloadKey(p.lastString)
+			key := imagePayloadKey(p.lastString)
+			p.skipValue = key != ""
+			p.capture = p.Inline != nil && p.Inline.inData && p.Inline.depth == 3 && p.Inline.Remaining > 0 && key == "b64_json"
 			p.lastString = nil
 		case ' ', '\t', '\r':
 		default:
-			p.skipValue = false
+			p.skipValue, p.capture = false, false
 			p.lastString = nil
 		}
 	}
 	return dst
 }
 
-func imagePayloadKey(raw []byte) bool {
-	if bytes.Equal(raw, []byte(`"b64_json"`)) || bytes.Equal(raw, []byte(`"partial_image_b64"`)) {
-		return true
+func imagePayloadKey(raw []byte) string {
+	if bytes.Equal(raw, []byte(`"b64_json"`)) {
+		return "b64_json"
+	}
+	if bytes.Equal(raw, []byte(`"partial_image_b64"`)) {
+		return "partial_image_b64"
 	}
 	// Escaped JSON member names have the same meaning as their plain forms.
 	if len(raw) < 128 && bytes.IndexByte(raw, '\\') >= 0 {
 		var key string
-		return json.Unmarshal(raw, &key) == nil && (key == "b64_json" || key == "partial_image_b64")
+		if json.Unmarshal(raw, &key) == nil && (key == "b64_json" || key == "partial_image_b64") {
+			return key
+		}
 	}
-	return false
+	return ""
 }

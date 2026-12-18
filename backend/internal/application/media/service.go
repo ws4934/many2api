@@ -202,6 +202,9 @@ func (s *Service) storeImage(ctx context.Context, data []byte, mimeType string, 
 		_ = s.objects.Delete(context.WithoutCancel(ctx), storageKey)
 		return mediadomain.Asset{}, err
 	}
+	if saved := mediadomain.ImageOutputsFrom(ctx).Saved; expiresAt == nil && saved != nil {
+		saved(asset.ID)
+	}
 	if s.totalBytes.Add(asset.SizeBytes) > cleanupThresholdBytes(cfg) {
 		select {
 		case s.cleanupSignal <- struct{}{}:
@@ -350,7 +353,9 @@ func (s *Service) AdminListJobs(ctx context.Context, page, pageSize int, search 
 	}
 	var ids []string
 	for _, job := range jobs {
-		if job.Status == mediadomain.StatusCompleted && job.ResultAssetID != "" {
+		if sync := job.Params.SyncImage; sync != nil {
+			ids = append(ids, sync.AssetIDs...)
+		} else if job.Status == mediadomain.StatusCompleted && job.ResultAssetID != "" {
 			ids = append(ids, job.ResultAssetID)
 		}
 	}
@@ -361,23 +366,47 @@ func (s *Service) AdminListJobs(ctx context.Context, page, pageSize int, search 
 	if err != nil {
 		return nil, 0, err
 	}
+	available := func(id string) (bool, error) {
+		key := keys[id]
+		if key == "" {
+			return false, nil
+		}
+		obj, err := s.objects.Open(ctx, key)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		_ = obj.Close()
+		return true, nil
+	}
 	for i, job := range jobs {
+		if result := job.Params.SyncImage; result != nil {
+			// Gallery cleanup can expire one image without invalidating the rest.
+			visible := *result
+			visible.AssetIDs = nil
+			for _, id := range result.AssetIDs {
+				ok, err := available(id)
+				if err != nil {
+					return nil, 0, err
+				}
+				if ok {
+					visible.AssetIDs = append(visible.AssetIDs, id)
+				}
+			}
+			jobs[i].Params.SyncImage = &visible
+			jobs[i].ResultMissing = len(result.AssetIDs) > 0 && len(visible.AssetIDs) == 0
+			continue
+		}
 		if job.Status != mediadomain.StatusCompleted || job.ResultAssetID == "" {
 			continue
 		}
-		key := keys[job.ResultAssetID]
-		missing := key == ""
-		if !missing {
-			obj, e := s.objects.Open(ctx, key)
-			if e == nil {
-				_ = obj.Close()
-			} else if errors.Is(e, os.ErrNotExist) {
-				missing = true
-			} else {
-				return nil, 0, e
-			}
+		ok, err := available(job.ResultAssetID)
+		if err != nil {
+			return nil, 0, err
 		}
-		if missing {
+		if !ok {
 			jobs[i].ResultMissing = true
 			jobs[i].ResultAssetID = ""
 		}

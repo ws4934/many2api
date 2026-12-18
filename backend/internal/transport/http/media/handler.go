@@ -330,7 +330,14 @@ func (h *Handler) jobDTO(job mediadomain.Job) mediaJobDTO {
 		completedAt = &formatted
 	}
 	assetID, assetIDs, assetURLs := "", []string{}, []string{}
-	if job.Kind == mediadomain.KindImage && job.ResultAssetID != "" {
+	requested, delivered := 0, 0
+	if result := job.Params.SyncImage; result != nil {
+		requested, delivered = result.Requested, result.Delivered
+		for _, id := range result.AssetIDs {
+			assetIDs = append(assetIDs, id)
+			assetURLs = append(assetURLs, h.service.PublicImageURL(id))
+		}
+	} else if job.Kind == mediadomain.KindImage && job.ResultAssetID != "" {
 		assetIDs, assetURLs = []string{job.ResultAssetID}, []string{h.service.PublicImageURL(job.ResultAssetID)}
 	} else if job.Kind != mediadomain.KindImage && job.Status == mediadomain.StatusCompleted && job.ResultAssetID != "" {
 		assetID = job.ResultAssetID
@@ -342,7 +349,7 @@ func (h *Handler) jobDTO(job mediadomain.Job) mediaJobDTO {
 	}
 	phase := job.Phase
 	switch {
-	case job.ResultMissing || job.Status == mediadomain.StatusCompleted && job.ResultAssetID == "" && job.UpstreamURL == "":
+	case job.ResultMissing || job.Params.SyncImage == nil && job.Status == mediadomain.StatusCompleted && job.ResultAssetID == "" && job.UpstreamURL == "":
 		phase = "expired"
 	case job.Status == mediadomain.StatusCompleted || job.Status == mediadomain.StatusQueued || job.Status == mediadomain.StatusCanceled:
 		phase = string(job.Status)
@@ -354,6 +361,7 @@ func (h *Handler) jobDTO(job mediadomain.Job) mediaJobDTO {
 		end = *job.CompletedAt
 	}
 	return mediaJobDTO{
+		RequestID: job.RequestID, RequestedImages: requested, DeliveredImages: delivered,
 		Phase: phase, DownloadAttempt: job.DownloadAttempt, DownloadBytes: job.DownloadBytes, DownloadTotal: job.DownloadTotal, ElapsedMS: max(0, end.Sub(job.CreatedAt).Milliseconds()),
 		ID: job.ID, Kind: string(job.Kind), Provider: job.Provider, Model: job.Model, Operation: string(job.Operation),
 		Prompt: job.Prompt, Status: string(job.Status), Progress: job.DisplayProgress(time.Now()), Seconds: job.Seconds, Size: job.Size, Quality: job.Quality,

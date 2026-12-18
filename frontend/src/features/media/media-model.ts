@@ -8,6 +8,9 @@ export type MediaKind = "image" | "video";
 export const assetOperations = ["image", "image_edit", "video"] as const;
 
 export const mediaJobSchema = z.object({
+  requestId: z.string().optional(),
+  requestedImages: z.number().int().positive().optional(),
+  deliveredImages: z.number().int().nonnegative().optional(),
   id: z.string(),
   kind: z.enum(["image", "video"]),
   provider: z.string(),

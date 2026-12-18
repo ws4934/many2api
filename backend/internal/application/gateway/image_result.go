@@ -82,8 +82,11 @@ func (b *imageResultBody) outputCount() int {
 // prefetchImageResult catches empty/invalid small responses before sending
 // downstream 200. Base64 bodies are released as soon as image bytes arrive;
 // only their short prefix is replayed, not the whole image response.
-func prefetchImageResult(body io.ReadCloser) (io.ReadCloser, *imageResultBody, error) {
+func prefetchImageResult(body io.ReadCloser, archive func([]byte), count int) (io.ReadCloser, *imageResultBody, error) {
 	inspector := &imageResultBody{ReadCloser: body}
+	if archive != nil {
+		inspector.projection.Inline = &imagejson.InlineImages{Save: archive, Remaining: count}
+	}
 	var prefix bytes.Buffer
 	buffer := make([]byte, 4096)
 	for !inspector.finished && !inspector.projection.PayloadObserved() {

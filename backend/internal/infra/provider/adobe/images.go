@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/domain/media"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 	"github.com/chenyme/grok2api/backend/internal/pkg/mediafile"
 )
@@ -140,6 +141,9 @@ func (a *Adapter) imageResponseBody(ctx context.Context, in genInput, images [][
 			}
 			item["url"] = a.assets.PublicImageURL(asset.ID)
 		} else {
+			if archive := media.ImageOutputsFrom(ctx).Archive; archive != nil {
+				archive(ctx, raw)
+			}
 			item["b64_json"] = raw
 		}
 		data = append(data, item)

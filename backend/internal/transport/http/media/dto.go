@@ -28,6 +28,9 @@ type imageStatsDTO struct {
 }
 
 type mediaJobDTO struct {
+	RequestID       string `json:"requestId,omitempty"`
+	RequestedImages int    `json:"requestedImages,omitempty"`
+	DeliveredImages int    `json:"deliveredImages"`
 	Phase           string `json:"phase"`
 	DownloadAttempt int    `json:"downloadAttempt"`
 	DownloadBytes   int64  `json:"downloadBytes"`

@@ -16,6 +16,7 @@ import (
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	egressdomain "github.com/chenyme/grok2api/backend/internal/domain/egress"
+	"github.com/chenyme/grok2api/backend/internal/domain/media"
 	modeldomain "github.com/chenyme/grok2api/backend/internal/domain/model"
 	infraegress "github.com/chenyme/grok2api/backend/internal/infra/egress"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
@@ -231,7 +232,11 @@ func (a *Adapter) forwardConsoleMedia(ctx context.Context, credential account.Cr
 		cancel()
 	}
 	result := responseResult(response, provider.NewReleaseReadCloser(response.Body, release))
-	// Base64 output is counted by the shared result reader without buffering it.
+	// Keep the upstream JSON stream intact. The shared result reader can
+	// archive one inline image at a time while counting the returned items.
+	if archive := media.ImageOutputsFrom(ctx).Archive; archive != nil {
+		result.InlineImage = func(raw []byte) { archive(ctx, raw) }
+	}
 	result.QuotaUnits = 0
 	result.RateLimit = rateLimit
 	return result, nil

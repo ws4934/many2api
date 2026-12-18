@@ -205,3 +205,21 @@ func TestVideoJobDTOUsesSharedDisplayProgress(t *testing.T) {
 		t.Fatalf("DTO progress = %d, raw = %d", value.Progress, job.Progress)
 	}
 }
+
+func TestSyncImageHistoryDTO(t *testing.T) {
+	h := NewHandler(mediaapp.NewService(nil, nil, nil, nil, mediaapp.Config{}))
+	now := time.Now().UTC()
+	j := mediadomain.Job{Kind: mediadomain.KindImage, RequestID: "test-request", Status: mediadomain.StatusCompleted, CreatedAt: now.Add(-2 * time.Second), CompletedAt: &now, UsageRecordedAt: &now, Params: mediadomain.JobParams{SyncImage: &mediadomain.SyncImageResult{Requested: 3, Delivered: 2, AssetIDs: []string{"img_first", "img_second"}}}}
+	dto := h.jobDTO(j)
+	if dto.RequestID != j.RequestID || dto.RequestedImages != 3 || dto.DeliveredImages != 2 || dto.Phase != "completed" || dto.ElapsedMS != 2000 || dto.Retryable || dto.Cancellable || dto.UsagePending || len(dto.AssetURLs) != 2 || dto.AssetURLs[1] != "/v1/media/images/img_second" {
+		t.Fatalf("%+v", dto)
+	}
+	j.Params.SyncImage.AssetIDs = nil
+	if dto := h.jobDTO(j); dto.Phase != "completed" || dto.AssetIDs == nil {
+		t.Fatalf("unarchived: %+v", dto)
+	}
+	j.ResultMissing = true
+	if dto := h.jobDTO(j); dto.Phase != "expired" {
+		t.Fatalf("missing: %+v", dto)
+	}
+}

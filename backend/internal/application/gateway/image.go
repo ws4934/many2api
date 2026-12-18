@@ -110,7 +110,7 @@ func (s *Service) EditImage(ctx context.Context, input ImageInput) (*Result, err
 
 // Build one option set for both auditing and routing. Each parallel batch
 // gets its own count without changing the original requested count.
-func (s *Service) runImages(ctx context.Context, in ImageInput, operation audit.Operation, capability modeldomain.Capability, supports imageProviderSupport, execute imageExecution) (*Result, error) {
+func (s *Service) runImages(ctx context.Context, in ImageInput, operation audit.Operation, capability modeldomain.Capability, supports imageProviderSupport, execute imageExecution) (result *Result, err error) {
 	options := provider.ImageRequestOptions{
 		Edit: operation == audit.OperationImageEdit, Count: in.Count, InputImages: len(in.ImageURLs), HasMask: in.MaskURL != "",
 		Size: in.Size, AspectRatio: in.AspectRatio, Resolution: in.Resolution, Quality: in.Quality,
@@ -126,10 +126,15 @@ func (s *Service) runImages(ctx context.Context, in ImageInput, operation audit.
 	if limit := int(s.maxImageCount.Load()); limit > 0 && in.Count > limit {
 		return nil, &ImageRequestRejectedError{Err: fmt.Errorf("单次最多生成 %d 张图片", limit)}
 	}
+	var history *imageHistory
+	if s.mediaJobs != nil {
+		history = newImageHistory(ctx, in, options.Edit)
+		defer func() { history.attach(s, result, err) }()
+	}
 	draw := func(ctx context.Context, count int, extra bool) (*Result, error) {
 		batch := options
 		batch.Count = count
-		return s.executeImage(ctx, in.RequestID, in.ClientKey, in.PublicModel, in.Prompt, operation, capability, supports, execute, batch, in.Method, in.Path, in.Headers, extra)
+		return s.executeImage(ctx, in.RequestID, in.ClientKey, in.PublicModel, in.Prompt, operation, capability, supports, execute, batch, in.Method, in.Path, in.Headers, extra, history)
 	}
 	if in.Count > 1 && !in.Streaming {
 		return s.drawImageBatches(ctx, in.Count, s.fansOutImages(ctx, in.PublicModel), draw)
@@ -155,6 +160,7 @@ func (s *Service) executeImage(
 	// gives up without an audit when no account is free
 	// (errImageAccountsBusy), so the next round can draw it later.
 	extra bool,
+	history *imageHistory,
 ) (*Result, error) {
 	ctx, parameters := requestparams.Start(ctx, imageParameters(publicModel, prompt, options))
 	ctx, egressTrace := infraegress.WithTrace(ctx)
@@ -229,6 +235,8 @@ func (s *Service) executeImage(
 		auditBase.MediaInputImages = int64(max(0, inputImageCount))
 	}
 	if err := s.checkLedgerReady(); err != nil {
+		auditBase.ErrorCode = "ledger_unavailable"
+		history.observe(auditBase, options, nil, "计费服务不可用")
 		return nil, err
 	}
 	failureAttempts := newFailureAttemptRecorder(method, path)
@@ -237,6 +245,7 @@ func (s *Service) executeImage(
 		record.StatusCode = statusCode
 		record.ErrorCode = errorCode
 		record.Attempts = failureAttempts.snapshot()
+		history.observe(record, options, credential, "")
 		s.persistFailureAudit(record, startedAt, egressTrace, credential)
 	}
 	pricingModel := s.providers.PricingModel(route.Provider, route.UpstreamModel)
@@ -354,6 +363,8 @@ func (s *Service) executeImage(
 		requestedCount = batchOptions.Count
 		parameters.SetEffective(imageParameters(route.UpstreamModel, prompt, batchOptions))
 		if err := reserveBatch(requestedCount); err != nil {
+			auditBase.ErrorCode = "billing_reservation_failed"
+			history.observe(auditBase, batchOptions, &lease.Credential, "图片请求费用预留失败")
 			releaseAttempt()
 			return nil, err
 		}
@@ -370,7 +381,7 @@ func (s *Service) executeImage(
 		}
 		lease.markSelectorUpstreamStarted()
 		// Assets the provider saves for this attempt carry its provenance.
-		originCtx := mediadomain.WithOrigin(ctx, mediadomain.Origin{
+		originCtx := history.withOutputs(ctx, s, mediadomain.Origin{
 			Provider: string(route.Provider), Model: externalModel, UpstreamModel: auditBase.ModelUpstreamModel,
 			ClientKeyID: key.ID, ClientKeyName: key.Name, AccountID: credential.ID, AccountName: credential.DisplayName(),
 			Operation: string(operation), RequestID: requestID, Prompt: prompt,
@@ -379,7 +390,7 @@ func (s *Service) executeImage(
 		response, err = execute(originCtx, route.Provider, credential, route.UpstreamModel, batchOptions)
 		if err == nil && !streaming && response.StatusCode >= 200 && response.StatusCode < 300 {
 			var prepared io.ReadCloser
-			prepared, imageBody, err = prefetchImageResult(response.Body)
+			prepared, imageBody, err = prefetchImageResult(response.Body, response.InlineImage, requestedCount)
 			if err == nil {
 				response.Body = prepared
 			} else {
@@ -611,6 +622,7 @@ func (s *Service) executeImage(
 					pricing.Apply(&record)
 				}
 			}
+			history.observe(record, batchOptions, &credential, "")
 			if err := budget.run("audit", finalizationAuditBudget, func(stageCtx context.Context) error {
 				return s.audits.Create(stageCtx, record)
 			}); err != nil {
