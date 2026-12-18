@@ -33,6 +33,7 @@ type quotaRefreshState struct {
 	queued              bool
 	running             bool
 	pending             bool
+	staleOnly           bool
 	failures            int
 	nextAttemptAt       time.Time
 }
@@ -82,6 +83,26 @@ func (s *Service) QuotaRefreshStats() QuotaRefreshStats {
 // QueueQuotaRefresh asynchronously refreshes the remote quota window after a successful request.
 func (s *Service) QueueQuotaRefresh(id uint64, mode string) {
 	s.quotaRefresh.enqueue(id, mode)
+}
+
+// QueueStaleQuotaRefreshes spreads expensive idle checks across the catch-up
+// interval. A refresh after a real request takes precedence over an idle check.
+func (s *Service) QueueStaleQuotaRefreshes(ids []uint64, mode string, spread time.Duration) {
+	q := &s.quotaRefresh
+	if len(ids) == 0 || !q.isDeclaredMode(mode) {
+		return
+	}
+	now := q.now().UTC()
+	step := spread / time.Duration(len(ids))
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for i, id := range ids {
+		key := strconv.FormatUint(id, 10) + ":" + mode
+		if id == 0 || q.states[key] != nil {
+			continue
+		}
+		q.states[key] = &quotaRefreshState{pending: true, generation: 1, staleOnly: true, nextAttemptAt: now.Add(time.Duration(i) * step)}
+	}
 }
 
 // RunQuotaRefresh uses a fixed worker set to avoid unbounded goroutine creation.
@@ -174,6 +195,10 @@ func (q *quotaRefreshQueue) enqueueAfter(id uint64, mode string, delay time.Dura
 		state = &quotaRefreshState{}
 		q.states[key] = state
 	}
+	if state.staleOnly {
+		state.staleOnly = false
+		state.nextAttemptAt = time.Time{}
+	}
 	if delay > 0 && !state.queued && !state.running && now.Add(delay).After(state.nextAttemptAt) {
 		state.nextAttemptAt = now.Add(delay)
 	}
@@ -227,6 +252,7 @@ func (q *quotaRefreshQueue) run(ctx context.Context) {
 					}
 					state.queued = false
 					state.running = true
+					state.staleOnly = false
 					state.pending = false
 					q.mu.Unlock()
 					if err := batch.Do(ctx, func(workCtx context.Context) error {
@@ -412,7 +438,7 @@ func (q *quotaRefreshQueue) refresh(parent context.Context, request quotaRefresh
 		}
 		attempted := !skipUpstream && refreshErr == nil && acquired
 		if attempted {
-			refreshErr = q.syncMode(ctx, request.accountID, refreshMode)
+			refreshErr = q.syncMode(provider.WithBackgroundQuota(ctx), request.accountID, refreshMode)
 		}
 		if release != nil {
 			release()
@@ -433,6 +459,11 @@ func (q *quotaRefreshQueue) refresh(parent context.Context, request quotaRefresh
 			}
 			if errors.Is(refreshErr, accountdomain.ErrReauthRequired) {
 				q.discard(parent, request, localGeneration, sharedGeneration, "account_inactive")
+				return
+			}
+			if errors.Is(refreshErr, provider.ErrQuotaDeferred) {
+				// Keep the dirty generation, but do not count local contention as a failed sync.
+				q.deferSuccess(request.key, true, 15*time.Second+time.Duration(rand.Int64N(int64(30*time.Second))))
 				return
 			}
 			minimum := quotaRetryMinimum(refreshErr)

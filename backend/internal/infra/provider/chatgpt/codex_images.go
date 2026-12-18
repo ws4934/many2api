@@ -174,8 +174,7 @@ func (a *Adapter) generateCodexImages(ctx context.Context, credential account.Cr
 				}
 				outputs, err = a.decodeCodexImages(drawCtx, job, resp, n)
 			}
-			a.logImageStage(ctx, credential, "codex", started, err, "engine", engine, "requested", n, "outputs", len(outputs))
-			return err
+			return imageStageFailure("codex", started, err)
 		})
 		var upstream *upstreamError
 		if errors.As(err, &upstream) && upstream.Status >= 400 && upstream.Status < 500 {

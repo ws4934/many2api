@@ -76,14 +76,22 @@ func (o *OpenAIImage) pollImageBatch(ctx context.Context, account wireAccount, c
 				return nil, terminal
 			}
 			lastErr = errors.New("upstream response contained no image reference")
-		} else if len(found) > 0 {
-			return found, nil
-		} else if !isRetryableOpenAIError(err) {
-			return nil, err
 		} else {
+			// Keep collecting siblings across transient read errors. A refusal
+			// that outlasts the poll budget cannot be recovered by polling.
+			if !isRetryableOpenAIError(err) || (upstream != nil && upstream.QuotaExhausted) || provider.ErrorRetryAfter(err) >= time.Until(deadline) {
+				if len(found) > 0 {
+					return found, nil
+				}
+				return nil, err
+			}
 			lastErr = err
 		}
-		wait := imagePollInterval
+		wait := max(imagePollInterval, provider.ErrorRetryAfter(err))
+		if len(found) > 0 && time.Until(deadline) <= wait+imagePollInterval {
+			// Leave time for downloading already available images.
+			return found, nil
+		}
 		if remaining := time.Until(deadline); remaining < wait {
 			wait = remaining
 		}

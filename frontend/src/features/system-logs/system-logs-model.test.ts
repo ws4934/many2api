@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { logQuery, logReason, logSummary, systemLogsSchema } from "./system-logs-model.ts";
+import { logQuery, logReason, logReasonKey, logSummary, systemLogsSchema } from "./system-logs-model.ts";
 
 it("encodes literal log filters and cursor without inventing provider routes", () => {
   const query = new URLSearchParams(logQuery({ search: " CF & 100% ", level: "WARN", provider: "console", accountId: "1364", requestId: "request-1" }, "42"));
@@ -21,4 +21,19 @@ it("collapses repeated historical Web quota errors without hiding different fail
   const entry = { id: 1, createdAt: "2026-12-12T11:00:00Z", level: "WARN", message: "account_quota_sync_failed", instanceId: "", provider: "grok_web", accountId: 12, accountName: "", requestId: "", fields: { error: "HTTP 403\nHTTP 403" } };
   assert.equal(logReason(entry), "HTTP 403");
   assert.equal(logReason({ ...entry, fields: { error: "HTTP 403\nHTTP 502" } }), "HTTP 403\nHTTP 502");
+});
+
+it("summarizes known image and browser failures while retaining raw detail", () => {
+  const base = { id: 3, createdAt: "2026-12-18T10:00:00Z", level: "ERROR", message: "image_upstream_failed", instanceId: "", provider: "chatgpt", accountId: 3, accountName: "", requestId: "req" };
+  for (const [error, key] of [
+    ["OpenAI image prepare returned no conduit token", "missingToken"],
+    ["OpenAI image result polling deadline exceeded: upstream response contained no image reference", "missingImage"],
+    ["muse browser pages busy: all 2 pages in use", "museBusy"],
+    ["HTTP 429 at /backend-api/codex/images/edits: usage_limit_reached", "codexQuota"],
+    ["HTTP 429 at /backend-api/codex/images/edits: rate_limit_exceeded", ""],
+  ]) {
+    const entry = { ...base, fields: { error } };
+    assert.equal(logReasonKey(entry), key);
+    assert.equal(logReason(entry), error);
+  }
 });

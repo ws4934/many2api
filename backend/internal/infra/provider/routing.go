@@ -9,6 +9,18 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/domain/clientkey"
 )
 
+// Background quota work can yield local capacity without reporting an
+// upstream failure. The refresh or recovery queue retains the request.
+type backgroundQuotaKey struct{}
+
+func WithBackgroundQuota(ctx context.Context) context.Context {
+	return context.WithValue(ctx, backgroundQuotaKey{}, true)
+}
+
+func IsBackgroundQuota(ctx context.Context) bool {
+	return ctx.Value(backgroundQuotaKey{}) == true
+}
+
 type QuotaSnapshot struct {
 	Tier     account.WebTier
 	Windows  []account.QuotaWindow

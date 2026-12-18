@@ -54,3 +54,14 @@ export function logSummary(entry: SystemLog): string {
   }
   return "";
 }
+
+// Keep raw diagnostics intact in the detail view and copied JSON. Older
+// installations wrote the same upstream cause under different event names.
+export function logReasonKey(entry: SystemLog) {
+  const reason = logReason(entry);
+  if (reason.includes("muse browser pages busy")) return "museBusy";
+  if (reason.includes("image prepare returned no conduit token")) return "missingToken";
+  if (reason.includes("image result polling") && reason.includes("no image reference")) return "missingImage";
+  if (reason.includes("/codex/images/") && reason.includes("usage_limit_reached")) return "codexQuota";
+  return "";
+}

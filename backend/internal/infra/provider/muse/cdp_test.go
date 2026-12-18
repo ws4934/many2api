@@ -168,19 +168,19 @@ func TestEngineReconnects(t *testing.T) {
 
 func TestAcquireHonorsMaxPages(t *testing.T) {
 	e := newBrowserEngine(func() Config { return Config{MaxPages: 1} }, slog.Default)
-	if err := e.acquire(context.Background()); err != nil {
+	if err := e.acquire(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
 	short, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	// No page in time is local capacity, not an upstream timeout: request-scoped 503.
-	err := e.acquire(short)
+	err := e.acquire(short, false)
 	var known *museError
 	if !errors.Is(err, errBrowserBusy) || !errors.As(classify(err), &known) || known.status != 503 || !known.requestScoped {
 		t.Fatalf("second acquire = %v, want a request-scoped busy error", err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- e.acquire(context.Background()) }()
+	go func() { done <- e.acquire(context.Background(), false) }()
 	e.release()
 	if err := <-done; err != nil {
 		t.Fatal(err)

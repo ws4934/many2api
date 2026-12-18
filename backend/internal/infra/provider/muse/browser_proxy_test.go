@@ -197,7 +197,7 @@ func TestBrowserProxyAllocatedOnlyAfterPageSlot(t *testing.T) {
 		})
 	}
 	// Saturated page capacity must not open any relays for queued requests.
-	if err := engine.acquire(t.Context()); err != nil {
+	if err := engine.acquire(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)

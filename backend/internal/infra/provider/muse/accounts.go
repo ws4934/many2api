@@ -311,6 +311,9 @@ func (a *Adapter) SyncAccountIdentity(ctx context.Context, credential account.Cr
 
 // --- quota (QuotaAdapter) ---
 
+// QuotaSyncConcurrency leaves a page for generation during bulk maintenance.
+func (a *Adapter) QuotaSyncConcurrency() int { return max(1, a.config().maxPages()-1) }
+
 // SyncQuota reads the weekly usage panel in the browser. A failed read
 // returns an error, so stored windows stay.
 func (a *Adapter) SyncQuota(ctx context.Context, credential account.Credential) (provider.QuotaSnapshot, error) {

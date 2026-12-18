@@ -401,6 +401,14 @@ func (a *Application) runWebQuotaCatchup(ctx context.Context) {
 			if len(ids) == 0 {
 				continue
 			}
+			if catchup.provider == accountdomain.ProviderMuse {
+				// Each stale snapshot needs a browser page. Coalesce with normal
+				// post-generation refreshes instead of blocking other providers.
+				mode := a.providers.QuotaMode(catchup.provider, "")
+				a.accounts.QueueStaleQuotaRefreshes(ids, mode, webQuotaCatchupEvery/2)
+				found += len(ids)
+				continue
+			}
 			runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			succeeded, _, syncErr := a.accounts.SyncQuotaAccounts(runCtx, ids)
 			cancel()

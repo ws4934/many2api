@@ -2,6 +2,7 @@ package muse
 
 import (
 	"cmp"
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 )
 
 const (
@@ -31,13 +34,13 @@ type browserEngine struct {
 	connMu sync.Mutex
 	conn   *cdpConn
 
-	slotMu sync.Mutex
-	active int
-	freed  chan struct{} // closed and replaced whenever a page slot frees up
+	slotMu            sync.Mutex
+	active            int
+	foreground, quota list.List
 }
 
 func newBrowserEngine(cfg func() Config, logger func() *slog.Logger) *browserEngine {
-	return &browserEngine{cfg: cfg, logger: logger, freed: make(chan struct{})}
+	return &browserEngine{cfg: cfg, logger: logger}
 }
 
 func (e *browserEngine) Chat(ctx context.Context, s session, turn chatTurn, onText func(string) error) (string, error) {
@@ -69,7 +72,7 @@ func (e *browserEngine) Generate(ctx context.Context, s session, job mediaJob) (
 		return mediaFile{}, fmt.Errorf("invalid muse thread path %q", path)
 	}
 	var file mediaFile
-	err := e.withSlot(ctx, timeout, s, func(ctx context.Context, proxy string) error {
+	err := e.withSlot(ctx, timeout, s, false, func(ctx context.Context, proxy string) error {
 		return runMediaTurns(ctx, job, func(turn mediaJob) error {
 			return e.openAndRun(ctx, s, path, proxy, func(ctx context.Context, p *page) error {
 				var err error
@@ -135,10 +138,12 @@ func (e *browserEngine) Usage(ctx context.Context, s session) (usage, error) {
 		location = loaded
 	}
 	var u usage
-	err := e.withPage(ctx, usageTimeout, s, "/thread/new", func(ctx context.Context, p *page) error {
-		var err error
-		u, err = p.readUsage(ctx, location)
-		return err
+	err := e.withSlot(ctx, usageTimeout, s, true, func(ctx context.Context, proxy string) error {
+		return e.openAndRun(ctx, s, "/thread/new", proxy, func(ctx context.Context, p *page) error {
+			var err error
+			u, err = p.readUsage(ctx, location)
+			return err
+		})
 	})
 	return u, err
 }
@@ -156,13 +161,13 @@ func timedOut(parent context.Context, err error) error {
 // and runs work within timeout, which starts once the slot is taken; the page's
 // browser context is always disposed.
 func (e *browserEngine) withPage(parent context.Context, timeout time.Duration, s session, path string, work func(context.Context, *page) error) error {
-	return e.withSlot(parent, timeout, s, func(ctx context.Context, proxy string) error {
+	return e.withSlot(parent, timeout, s, false, func(ctx context.Context, proxy string) error {
 		return e.openAndRun(ctx, s, path, proxy, work)
 	})
 }
 
-func (e *browserEngine) withSlot(parent context.Context, timeout time.Duration, s session, work func(context.Context, string) error) error {
-	if err := e.acquire(parent); err != nil {
+func (e *browserEngine) withSlot(parent context.Context, timeout time.Duration, s session, quota bool, work func(context.Context, string) error) error {
+	if err := e.acquire(parent, quota); err != nil {
 		return err
 	}
 	defer e.release()
@@ -273,36 +278,79 @@ func (e *browserEngine) openAndRun(ctx context.Context, s session, path, proxySe
 	return work(ctx, p)
 }
 
-// acquire takes one of cfg().maxPages() page slots, waiting at most
-// pageWait; a changed limit applies from the next acquire or release.
-func (e *browserEngine) acquire(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, pageWait)
+// Only the granted waiter wakes. Manual quota reads queue behind generation;
+// scheduled reads yield immediately instead of tying up shared workers.
+func (e *browserEngine) acquire(ctx context.Context, quota bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.slotMu.Lock()
+	queue := &e.foreground
+	limit := e.cfg().maxPages()
+	if quota {
+		queue = &e.quota
+		limit = max(1, limit-1)
+	}
+	// Do not allocate a waiter or a timer for an immediate grant or a
+	// deferred maintenance read. Existing waiters always go first.
+	if e.active < limit && queue.Len() == 0 && e.foreground.Len() == 0 {
+		e.active++
+		e.slotMu.Unlock()
+		return nil
+	}
+	if quota && provider.IsBackgroundQuota(ctx) {
+		e.slotMu.Unlock()
+		return provider.ErrQuotaDeferred
+	}
+	ready := make(chan struct{})
+	entry := queue.PushBack(ready)
+	e.slotMu.Unlock()
+
+	wait, cancel := context.WithTimeout(ctx, pageWait)
 	defer cancel()
-	for {
-		e.slotMu.Lock()
-		if e.active < e.cfg().maxPages() {
-			e.active++
-			e.slotMu.Unlock()
+	select {
+	case <-ready:
+		if wait.Err() == nil {
 			return nil
 		}
-		freed := e.freed
-		e.slotMu.Unlock()
-		select {
-		case <-freed:
-		case <-ctx.Done():
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return fmt.Errorf("%w: all %d pages in use", errBrowserBusy, e.cfg().maxPages())
+	case <-wait.Done():
+	}
+	e.slotMu.Lock()
+	select {
+	case <-ready:
+		// Cancellation raced a grant. Return the reserved slot.
+		e.active--
+	default:
+		queue.Remove(entry)
+	}
+	e.grantPages()
+	e.slotMu.Unlock()
+	if errors.Is(wait.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("%w: waited for a free page (limit %d)", errBrowserBusy, e.cfg().maxPages())
+	}
+	return wait.Err()
+}
+
+// Caller holds slotMu. A single-page installation still refreshes when idle.
+func (e *browserEngine) grantPages() {
+	limit := e.cfg().maxPages()
+	for e.active < limit {
+		queue := &e.foreground
+		if queue.Len() == 0 {
+			if e.active >= max(1, limit-1) || e.quota.Len() == 0 {
+				return
 			}
-			return fmt.Errorf("waiting for a free muse page: %w", ctx.Err())
+			queue = &e.quota
 		}
+		e.active++
+		close(queue.Remove(queue.Front()).(chan struct{}))
 	}
 }
 
 func (e *browserEngine) release() {
 	e.slotMu.Lock()
 	e.active--
-	close(e.freed)
-	e.freed = make(chan struct{})
+	e.grantPages()
 	e.slotMu.Unlock()
 }
 

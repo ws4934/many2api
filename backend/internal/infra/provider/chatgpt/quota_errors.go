@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // quotaRejection reads explicit error/detail fields, never assistant prose or
@@ -24,9 +25,10 @@ func quotaRejection(value any) *upstreamError {
 		message := detailText(problem)
 		text := strings.ToLower(message)
 		limited := strings.Contains(code, "rate_limit")
+		exhausted := false
 		switch code {
 		case "usage_limit_reached", "model_cap_exceeded", "insufficient_quota", "quota_exceeded", "quota_exhausted", "image_generation_limit_exceeded":
-			limited = true
+			limited, exhausted = true, true
 		}
 		if code == "" && (strings.Contains(text, "you've reached the limit of messages") || strings.Contains(text, "you have reached the limit of messages") || strings.Contains(text, "you've reached your image creation limit") || strings.Contains(text, "you've hit your image generation limit")) {
 			limited = true
@@ -45,13 +47,13 @@ func quotaRejection(value any) *upstreamError {
 		if retryAfter == "" {
 			retryAfter = quotaRetryAfter(root)
 		}
-		return &upstreamError{Status: http.StatusTooManyRequests, Message: message, Body: string(body), RetryAfter: retryAfter}
+		return &upstreamError{Status: http.StatusTooManyRequests, Message: message, Body: string(body), RetryAfter: retryAfter, QuotaExhausted: exhausted}
 	}
 	return nil
 }
 
 func quotaRetryAfter(fields map[string]any) string {
-	for _, key := range []string{"retry_after", "retry_after_seconds", "clears_in"} {
+	for _, key := range []string{"retry_after", "retry_after_seconds", "clears_in", "resets_in_seconds", "reset_after_seconds", "resets_at", "reset_at"} {
 		var seconds float64
 		switch value := fields[key].(type) {
 		case float64:
@@ -60,6 +62,9 @@ func quotaRetryAfter(fields map[string]any) string {
 			seconds = float64(value)
 		case string:
 			seconds, _ = strconv.ParseFloat(value, 64)
+		}
+		if key == "resets_at" || key == "reset_at" {
+			seconds -= float64(time.Now().Unix())
 		}
 		if seconds > 0 && seconds <= math.MaxInt32 {
 			return strconv.FormatInt(int64(math.Ceil(seconds)), 10)

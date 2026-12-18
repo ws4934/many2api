@@ -10,6 +10,16 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/domain/media"
 )
 
+// ImageStageError carries adapter diagnostics to the one gateway failure log.
+type ImageStageError struct {
+	Stage      string
+	DurationMS int64
+	Cause      error
+}
+
+func (e *ImageStageError) Error() string { return e.Cause.Error() }
+func (e *ImageStageError) Unwrap() error { return e.Cause }
+
 type ImageGenerationRequest struct {
 	Complexity        string
 	FrameCount        *int

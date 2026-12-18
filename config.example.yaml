@@ -208,5 +208,5 @@ provider:
   muse:
     # 无头 Chrome 的 DevTools HTTP 端点；compose 默认即此地址，留空也用它。
     browserURL: "http://muse-browser:9222"
-    # 同时打开的浏览器页面数，1–16；0 表示 2。
+    # 实例内所有账号共享的浏览器页面上限，1–16；0 表示 2。后台额度刷新让位于生成。
     maxPages: 2

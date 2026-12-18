@@ -263,6 +263,34 @@ func preserveActiveQuotaWindows(existing, incoming []accountdomain.QuotaWindow, 
 	return result
 }
 
+// RecordQuotaExhaustion is used only for an explicit upstream quota rejection,
+// not a generic 429. A first request can precede the first quota snapshot.
+// Persist just the rejected product; other products remain schedulable.
+func (s *Service) RecordQuotaExhaustion(ctx context.Context, id uint64, mode string, retryAfter time.Duration) (RateLimitReconcileState, error) {
+	windows, err := s.accounts.GetQuotaWindows(ctx, []uint64{id})
+	if err != nil {
+		return RateLimitReconcileInconclusive, err
+	}
+	now := s.now().UTC()
+	window, _ := quotaWindowByMode(windows[id], mode)
+	window.AccountID, window.Mode, window.Source = id, mode, accountdomain.QuotaSourceUpstream
+	window.Remaining, window.UsagePercent, window.SyncedAt = 0, 100, &now
+	window.ResetAt = quotaRecoveryDueAt(window, now, true)
+	if retryAfter > 0 {
+		reset := now.Add(retryAfter)
+		window.ResetAt = &reset
+	}
+	if err := s.accounts.SaveQuotaWindows(ctx, id, "", now, []accountdomain.QuotaWindow{window}); err != nil {
+		return RateLimitReconcileInconclusive, err
+	}
+	if s.quotaQueue != nil && window.ResetAt != nil {
+		if err := s.quotaQueue.ScheduleQuotaRecovery(ctx, accountdomain.QuotaRecoveryEvent{AccountID: id, Mode: mode, DueAt: *window.ResetAt}); err != nil {
+			return RateLimitReconcileInconclusive, err
+		}
+	}
+	return RateLimitReconcileExhausted, nil
+}
+
 // ReconcileRateLimit 根据额度模式核实 429。Web 周池和 Console
 // 均以上游快照为准；Console 的 resource-exhausted 还可能表示瞬时
 // RPS/RPM 限流，不能在未查询 /usage 时直接将账号冻结 24 小时。
@@ -371,6 +399,7 @@ func (s *Service) RefreshQuotaMode(ctx context.Context, id uint64, mode string) 
 // current claim and is responsible for acknowledging or rescheduling it.
 func (s *Service) ProbeQuotaMode(ctx context.Context, id uint64, mode string) (accountdomain.QuotaWindow, error) {
 	mode = strings.TrimSpace(mode)
+	ctx = provider.WithBackgroundQuota(ctx)
 	key := quotaSyncKey(id, mode)
 	result, err, _ := s.quotaSyncs.Do(key, func() (any, error) {
 		if isWebImagineQuotaMode(mode) {
@@ -713,7 +742,13 @@ func (s *Service) SyncAllQuotasWithProgress(ctx context.Context, providerValue a
 		done, failed, n, err := s.refreshBillings(ctx, ids, progress)
 		return done, failed, skipped + n, err
 	}
-	done, failed, n, err := s.runMaintenanceBatch(ctx, string(providerValue)+"_quota_sync", ids, s.syncPool, progress, func(workCtx context.Context, id uint64) error {
+	pool := s.syncPool
+	if adapter, ok := s.providers.Quota(providerValue); ok {
+		if bounded, ok := adapter.(interface{ QuotaSyncConcurrency() int }); ok {
+			pool = batch.NewChildPool(min(pool.Limit(), bounded.QuotaSyncConcurrency()), pool)
+		}
+	}
+	done, failed, n, err := s.runMaintenanceBatch(ctx, string(providerValue)+"_quota_sync", ids, pool, progress, func(workCtx context.Context, id uint64) error {
 		_, err := s.RefreshQuota(workCtx, id)
 		return err
 	})

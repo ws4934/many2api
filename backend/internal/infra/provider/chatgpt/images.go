@@ -18,6 +18,7 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/media"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
+	"github.com/chenyme/grok2api/backend/internal/pkg/requestmeta"
 )
 
 // imageKeepAlive spaces the SSE comments sent while an image is drawn.
@@ -242,7 +243,11 @@ func imageFailure(err error, submitted bool) (*provider.Response, error) {
 	if submitted || (errors.As(err, &upstream) && upstream.Status >= 500) {
 		return nil, err
 	}
-	return failureResponse("", err)
+	response, failure := failureResponse("", err)
+	if response != nil && response.StatusCode == http.StatusTooManyRequests && upstream != nil && upstream.QuotaExhausted && strings.HasPrefix(upstream.Endpoint, "/backend-api/codex/images/") {
+		response.RateLimit = &provider.RateLimitMetadata{Scope: provider.RateLimitScopeQuota, RetryAfter: upstream.RetryAfterDuration()}
+	}
+	return response, failure
 }
 
 func (a *Adapter) streamImages(ctx context.Context, credential account.Credential, c credentials, job imageJob, model string) (*provider.Response, error) {
@@ -275,6 +280,11 @@ func (a *Adapter) streamImages(ctx context.Context, credential account.Credentia
 		}
 		stopKeepAlive()
 		if err != nil && runCtx.Err() == nil {
+			// Once SSE starts the gateway no longer receives an adapter error.
+			var stage *provider.ImageStageError
+			if errors.As(err, &stage) {
+				a.log().WarnContext(ctx, "chatgpt_image_stage_failed", "provider", account.ProviderChatGPT, "account_id", credential.ID, "request_id", requestmeta.RequestID(ctx), "stage", stage.Stage, "duration_ms", stage.DurationMS, "error", err)
+			}
 			code, message := publicFailure(err)
 			_ = out.send("error", map[string]any{"type": "error", "error": map[string]any{"type": "server_error", "code": code, "message": message, "param": nil}})
 		}
@@ -329,9 +339,8 @@ func (a *Adapter) generateImages(ctx context.Context, credential account.Credent
 		ctx = withConversationObserver(a.image.withTimezone(ctx, w), func(string) error { accept(); return nil })
 		started := time.Now()
 		id, files, err := a.submitDrawing(ctx, w, job, model, inputs, mask, uploads)
-		a.logImageStage(ctx, credential, "submit", started, err, "conversation_id", id, "image_refs", len(files), "conversation_model", model)
 		if err != nil {
-			return err
+			return imageStageFailure("submit", started, err)
 		}
 		accept()
 		// The generation is sent and costs quota: finish it even if the client
@@ -345,8 +354,7 @@ func (a *Adapter) generateImages(ctx context.Context, credential account.Credent
 				return a.image.downloadImageRef(finishCtx, w, id, files[i])
 			})
 		}
-		a.logImageStage(ctx, credential, "result", started, err, "conversation_id", id, "outputs", len(outputs))
-		return err
+		return imageStageFailure("result", started, err)
 	})
 	if err != nil {
 		if !accepted && imageSubmissionRejected(err) {
@@ -473,17 +481,31 @@ func (a *Adapter) submitDrawing(ctx context.Context, w wireAccount, job imageJob
 	if err != nil {
 		return "", nil, err
 	}
-	requirements, err := a.image.chatRequirements(ctx, w, scripts, build)
-	if err != nil {
-		return "", nil, err
-	}
 	prompt := job.prompt + (ImageOutputOptions{OutputFormat: job.outputFormat, Background: job.background, Size: job.size, AspectRatio: job.aspectRatio, Resolution: job.resolution, Complexity: job.complexity, FrameCount: job.frameCount, FrameDurationMS: job.frameDurationMS}).promptSuffix()
 	if job.count > 1 {
 		prompt += fmt.Sprintf("\nGenerate exactly %d separate image files, one variation per file. Do not combine them into a collage, grid, or contact sheet.", job.count)
 	}
-	conduit, err := a.image.prepare(ctx, w, requirements, prompt, model)
-	if err != nil {
-		return "", nil, err
+	// Only a missing token with no reported rejection is retryable here.
+	// Reuse uploads, renew requirements, and never repeat start.
+	var requirements openAIRequirements
+	var conduit string
+	for attempt := 0; ; attempt++ {
+		requirements, err = a.image.chatRequirements(ctx, w, scripts, build)
+		if err != nil {
+			return "", nil, err
+		}
+		conduit, err = a.image.prepare(ctx, w, requirements, prompt, model)
+		if err == nil {
+			break
+		}
+		if attempt != 0 || !errors.Is(err, errMissingConduit) {
+			return "", nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return "", nil, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
 	}
 	quality := job.quality
 	if quality == "" {
@@ -812,14 +834,12 @@ func (s *sseWriter) keepAlive(every time.Duration) func() {
 	return func() { close(done); <-finished }
 }
 
-// logImageStage records one image step so failures show where they happened
-// and whether the caller's context was already canceled.
-func (a *Adapter) logImageStage(ctx context.Context, credential account.Credential, stage string, started time.Time, err error, attrs ...any) {
-	attrs = append(attrs, "stage", stage, "account_id", credential.ID, "duration_ms", time.Since(started).Milliseconds())
-	if err != nil {
-		attrs = append(attrs, "error", err.Error(), "context_error", fmt.Sprint(ctx.Err()))
-		a.log().Warn("chatgpt_image_stage_failed", attrs...)
-		return
+func imageStageFailure(stage string, started time.Time, err error) error {
+	if err == nil {
+		return nil
 	}
-	a.log().Info("chatgpt_image_stage", attrs...)
+	if errors.Is(err, errMissingConduit) {
+		stage = "prepare"
+	}
+	return &provider.ImageStageError{Stage: stage, DurationMS: time.Since(started).Milliseconds(), Cause: err}
 }

@@ -77,6 +77,11 @@ func (a *Adapter) UpdateConfig(cfg Config) {
 	a.mu.Lock()
 	a.cfg = cfg
 	a.mu.Unlock()
+	if e, ok := a.engine.(*browserEngine); ok {
+		e.slotMu.Lock()
+		e.grantPages()
+		e.slotMu.Unlock()
+	}
 }
 
 func (a *Adapter) config() Config {

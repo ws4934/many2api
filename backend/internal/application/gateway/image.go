@@ -391,7 +391,7 @@ func (s *Service) executeImage(
 			Operation: string(operation), RequestID: requestID, Prompt: prompt,
 		})
 		attemptStarted = time.Now()
-		response, err = execute(originCtx, route.Provider, credential, route.UpstreamModel, batchOptions)
+		response, err = execute(requestmeta.WithRequestID(originCtx, requestID), route.Provider, credential, route.UpstreamModel, batchOptions)
 		if err == nil && !streaming && response.StatusCode >= 200 && response.StatusCode < 300 {
 			var prepared io.ReadCloser
 			prepared, imageBody, err = prefetchImageResult(response.Body, response.InlineImage, requestedCount)
@@ -405,7 +405,12 @@ func (s *Service) executeImage(
 		// Failed attempts (errors and non-2xx responses) appear in the request diagnostics.
 		_ = failureAttempts.captureResponse(credential, attemptStarted, response, err)
 		if err != nil {
-			s.logger.Error("image_upstream_failed", "event_id", eventID, "request_id", requestID, "model", externalModel, "provider", route.Provider, "account_id", credential.ID, "error", err)
+			attrs := []any{"event_id", eventID, "request_id", requestID, "model", externalModel, "provider", route.Provider, "account_id", credential.ID, "error", err}
+			var stage *provider.ImageStageError
+			if errors.As(err, &stage) {
+				attrs = append(attrs, "stage", stage.Stage, "duration_ms", stage.DurationMS)
+			}
+			s.logger.ErrorContext(ctx, "image_upstream_failed", attrs...)
 			if isSSOCredentialRejected(err, credential) {
 				s.markSSOCredentialRejected(ctx, credential, fmt.Sprintf("%s SSO credential rejected", credential.Provider))
 				failedCredential := credential
@@ -506,7 +511,12 @@ func (s *Service) executeImage(
 		}
 		if quotaKind, _ := s.providers.QuotaKind(credential.Provider); quotaKind == provider.QuotaRemoteWindow && response.StatusCode == http.StatusTooManyRequests && lease.QuotaMode != "" {
 			retryAfter := parseRetryAfter(response.Header.Get("Retry-After"), time.Now().UTC())
-			state, reconcileErr := s.accounts.ReconcileRateLimit(ctx, credential.ID, lease.QuotaMode, retryAfter)
+			reconcile := s.accounts.ReconcileRateLimit
+			if response.RateLimit != nil && response.RateLimit.Scope == provider.RateLimitScopeQuota {
+				reconcile = s.accounts.RecordQuotaExhaustion
+				s.logger.WarnContext(ctx, "image_quota_exhausted", "request_id", requestID, "provider", credential.Provider, "account_id", credential.ID, "model", externalModel, "mode", lease.QuotaMode, "upstream_status", response.StatusCode, "retry_after_seconds", int64(retryAfter/time.Second))
+			}
+			state, reconcileErr := reconcile(ctx, credential.ID, lease.QuotaMode, retryAfter)
 			s.applyRateLimitReconciliation(ctx, credential, response.StatusCode, retryAfter, state, reconcileErr)
 			if attemptPolicy.hasNext(attempt) {
 				body, _ := readRetryableBody(response.Body)

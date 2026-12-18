@@ -46,7 +46,8 @@ type upstreamError struct {
 	// Challenge marks a Cloudflare interstitial: the request never reached chatgpt.com.
 	Challenge bool
 	// RetryAfter is the upstream Retry-After header, when sent.
-	RetryAfter string
+	RetryAfter     string
+	QuotaExhausted bool
 }
 
 // UpstreamDiagnostic exposes the failed upstream response to request audits.

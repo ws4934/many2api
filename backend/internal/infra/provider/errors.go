@@ -8,6 +8,7 @@ import (
 )
 
 var (
+	ErrQuotaDeferred        = errors.New("quota refresh deferred for foreground work")
 	ErrAuthorizationPending = errors.New("authorization pending")
 	ErrSlowDown             = errors.New("authorization polling too fast")
 	ErrAuthorizationDenied  = errors.New("authorization denied")

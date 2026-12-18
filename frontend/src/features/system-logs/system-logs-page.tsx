@@ -19,7 +19,7 @@ import { useDebouncedValue } from "@/shared/hooks/use-debounced-value";
 import { cn } from "@/shared/lib/cn";
 import { formatCompactDateTime, formatNumber } from "@/shared/lib/format";
 import { clearSystemLogs, getSystemLogs } from "./system-logs-api";
-import { logAccountLabel, logProbeNode, logReason, logSummary, type LogFilters, type SystemLog } from "./system-logs-model";
+import { logAccountLabel, logProbeNode, logReason, logReasonKey, logSummary, type LogFilters, type SystemLog } from "./system-logs-model";
 
 export function SystemLogsPage() {
   const { t, i18n } = useTranslation();
@@ -57,9 +57,23 @@ export function SystemLogsPage() {
   const change = (key: keyof LogFilters, value: string) => setParams((current) => {
     const next = new URLSearchParams(current); if (value) next.set(key, value); else next.delete(key); return next;
   }, { replace: true });
-  const sourceLabel = (entry: SystemLog) => logProbeNode(entry) || providerLabel(entry.provider) || "—";
+  const sourceLabel = (entry: SystemLog) => logProbeNode(entry) || providerLabel(entry.provider) || (entry.message === "chatgpt_image_stage_failed" ? "ChatGPT" : "—");
   const eventLabel = (entry: SystemLog) => t(`systemLogs.events.${entry.message}`, { defaultValue: entry.message });
   const providerLabel = (value: string) => providers.find((provider) => provider.id === value)?.name ?? value;
+
+  const summary = (entry: SystemLog) => {
+    const key = logReasonKey(entry);
+    return key ? t(`systemLogs.reasons.${key}`) : logSummary(entry);
+  };
+  const accountButton = (entry: SystemLog) => entry.accountId ? (
+    <button className="block max-w-full text-left hover:underline" title={logAccountLabel(entry)} onClick={() => change("accountId", String(entry.accountId))}>
+      {entry.accountName && <span className="block truncate text-sm font-medium">{entry.accountName}</span>}
+      <span className="block font-mono text-xs text-muted-foreground">#{entry.accountId}</span>
+    </button>
+  ) : "—";
+  const requestButton = (id: string) => id ? (
+    <button className="block max-w-full truncate font-mono text-xs hover:underline" title={id} onClick={() => change("requestId", id)}>{id}</button>
+  ) : "—";
 
   async function copy(entry: SystemLog) {
     try { await navigator.clipboard.writeText(JSON.stringify(entry, null, 2)); toast.success(t("common.copied")); }
@@ -104,7 +118,7 @@ export function SystemLogsPage() {
         {status.lastError && <p className="break-words font-mono text-xs">{formatCompactDateTime(status.lastFailureAt, i18n.language)} · {status.lastError}</p>}
       </div>
     </div>}
-    <DataTableShell toolbar={<div className="flex w-full flex-wrap gap-3">
+    <DataTableShell className="@container" toolbar={<div className="flex w-full flex-wrap gap-3">
       <div className="relative min-w-56 flex-1"><Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input aria-label={t("systemLogs.search")} placeholder={t("systemLogs.search")} value={filters.search} maxLength={200} onChange={(event) => change("search", event.target.value)} className="bg-secondary/50 pl-9" /></div>
       <Select value={filters.level || "all"} onValueChange={(value) => change("level", value === "all" ? "" : value)}>
         <SelectTrigger className="w-32 bg-secondary/50" aria-label={t("systemLogs.level")}><SelectValue /></SelectTrigger>
@@ -124,26 +138,41 @@ export function SystemLogsPage() {
       </div>
       <span>{t("systemLogs.savedAt", { time: formatCompactDateTime(status?.lastSavedAt, i18n.language) })}</span>
     </div>}>
-      {query.isError ? <ErrorState message={query.error.message} onRetry={() => void query.refetch()} /> : <Table>
+      {query.isError ? <ErrorState message={query.error.message} onRetry={() => void query.refetch()} /> : <Table className="table-fixed">
         <TableHeader><TableRow>
-          <TableHead className="w-44">{t("systemLogs.time")}</TableHead><TableHead className="w-24">{t("systemLogs.level")}</TableHead><TableHead>{t("systemLogs.event")}</TableHead><TableHead className="w-40">{t("systemLogs.source")}</TableHead><TableHead className="w-44">{t("systemLogs.account")}</TableHead><TableHead className="w-40">{t("systemLogs.requestId")}</TableHead><TableHead className="w-20"><span className="sr-only">{t("systemLogs.detail")}</span></TableHead>
+          <TableHead className="hidden w-40 @min-[44rem]:table-cell">{t("systemLogs.time")}</TableHead>
+          <TableHead className="hidden w-20 @min-[44rem]:table-cell">{t("systemLogs.level")}</TableHead>
+          <TableHead>{t("systemLogs.event")}</TableHead>
+          <TableHead className="hidden w-32 @min-[54rem]:table-cell">{t("systemLogs.source")}</TableHead>
+          <TableHead className="hidden w-44 @min-[44rem]:table-cell @min-[64rem]:w-48">{t("systemLogs.account")}</TableHead>
+          <TableHead className="hidden w-36 @min-[64rem]:table-cell">{t("systemLogs.requestId")}</TableHead>
+          <TableHead className="w-24"><span className="sr-only">{t("systemLogs.detail")}</span></TableHead>
         </TableRow></TableHeader>
         <TableBody>
-          {query.isPending ? <TableLoadingRow colSpan={7} /> : !query.data?.items.length ? <TableRow><TableCell colSpan={7}><EmptyState message={t("systemLogs.empty")} /></TableCell></TableRow> : query.data.items.map((entry) => <TableRow key={entry.id}>
-            <TableCell className="whitespace-nowrap align-top text-xs text-muted-foreground">{formatCompactDateTime(entry.createdAt, i18n.language)}</TableCell>
-            <TableCell className="align-top"><LevelBadge level={entry.level} /></TableCell>
-            <TableCell className="min-w-72 max-w-xl whitespace-normal align-top"><p className="text-sm font-medium">{eventLabel(entry)}</p>
-              {eventLabel(entry) !== entry.message && <p className="mt-1 break-all font-mono text-xs text-muted-foreground">{entry.message}</p>}
-              {logSummary(entry) && <p className="mt-1 line-clamp-2 break-words text-sm text-muted-foreground">{logSummary(entry)}</p>}
-            </TableCell>
-            <TableCell className="align-top"><p>{sourceLabel(entry)}</p><p className="mt-1 max-w-36 truncate font-mono text-xs text-muted-foreground" title={entry.instanceId}>{entry.instanceId}</p></TableCell>
-            <TableCell className="align-top">{entry.accountId ? <button className="max-w-44 text-left hover:underline" title={logAccountLabel(entry)} onClick={() => change("accountId", String(entry.accountId))}>
-              {entry.accountName && <span className="block truncate text-sm font-medium">{entry.accountName}</span>}
-              <span className="block font-mono text-xs text-muted-foreground">#{entry.accountId}</span>
-            </button> : "—"}</TableCell>
-            <TableCell className="align-top">{entry.requestId ? <button className="max-w-36 truncate font-mono text-xs hover:underline" title={entry.requestId} onClick={() => change("requestId", entry.requestId)}>{entry.requestId}</button> : "—"}</TableCell>
-            <TableCell className="align-top"><Button variant="ghost" size="sm" onClick={() => setSelected(entry)} aria-label={`${t("systemLogs.detail")} #${entry.id}`}>{t("systemLogs.detail")}</Button></TableCell>
-          </TableRow>)}
+          {query.isPending ? <TableLoadingRow colSpan={7} /> : !query.data?.items.length ? <TableRow><TableCell colSpan={7}><EmptyState message={t("systemLogs.empty")} /></TableCell></TableRow> : query.data.items.map((entry) => {
+            const reason = summary(entry);
+            const time = formatCompactDateTime(entry.createdAt, i18n.language);
+            const source = sourceLabel(entry);
+            return <TableRow key={entry.id} className="[&>td]:align-top">
+              <TableCell className="hidden text-xs text-muted-foreground @min-[44rem]:table-cell">{time}</TableCell>
+              <TableCell className="hidden @min-[44rem]:table-cell"><LevelBadge level={entry.level} /></TableCell>
+              <TableCell className="whitespace-normal [overflow-wrap:anywhere]">
+                <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground @min-[44rem]:hidden"><LevelBadge level={entry.level} />{time}</div>
+                <p className="text-sm font-medium">{eventLabel(entry)}</p>
+                {reason && <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">{reason}</p>}
+                {source !== "—" && <p className="mt-1 text-xs text-muted-foreground @min-[54rem]:hidden">{source}</p>}
+                {!!entry.accountId && <div className="mt-1 @min-[44rem]:hidden">{accountButton(entry)}</div>}
+                {entry.requestId && <div className="mt-1 text-muted-foreground @min-[64rem]:hidden">{requestButton(entry.requestId)}</div>}
+              </TableCell>
+              <TableCell className="hidden @min-[54rem]:table-cell">
+                <p className="truncate" title={source}>{source}</p>
+                <p className="mt-1 truncate font-mono text-xs text-muted-foreground" title={entry.instanceId}>{entry.instanceId}</p>
+              </TableCell>
+              <TableCell className="hidden @min-[44rem]:table-cell">{accountButton(entry)}</TableCell>
+              <TableCell className="hidden @min-[64rem]:table-cell">{requestButton(entry.requestId)}</TableCell>
+              <TableCell className="text-right"><Button variant="ghost" size="sm" className="max-w-full px-2" onClick={() => setSelected(entry)} aria-label={`${t("systemLogs.detail")} #${entry.id}`}>{t("systemLogs.detail")}</Button></TableCell>
+            </TableRow>;
+          })}
         </TableBody>
       </Table>}
     </DataTableShell>
@@ -152,7 +181,7 @@ export function SystemLogsPage() {
         <DialogHeader><DialogTitle>{t("systemLogs.detail")}{selected && ` #${selected.id}`}</DialogTitle><DialogDescription>{selected && formatCompactDateTime(selected.createdAt, i18n.language)}</DialogDescription></DialogHeader>
         {selected && <div className="min-w-0 space-y-5">
           <div className="flex items-center justify-between gap-3"><div className="flex min-w-0 items-center gap-3"><LevelBadge level={selected.level} /><h2 className="break-all text-base font-medium">{eventLabel(selected)}</h2></div><Button variant="secondary" size="sm" onClick={() => void copy(selected)}><Copy />{t("common.copy")}</Button></div>
-          {logReason(selected) && <p className="whitespace-pre-wrap break-words rounded-lg bg-secondary/50 p-4 text-sm">{logReason(selected)}</p>}
+          {logReason(selected) && <p className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-secondary/50 p-4 text-sm">{logReason(selected)}</p>}
           <dl className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">{[
             [t("systemLogs.source"), [sourceLabel(selected), selected.instanceId].filter(Boolean).join(" · ")],
             [t("systemLogs.account"), logAccountLabel(selected)],
@@ -167,7 +196,7 @@ export function SystemLogsPage() {
 
 function LevelBadge({ level }: { level: string }) {
   const { t } = useTranslation();
-  return <span className={cn("inline-flex items-center rounded-md px-2 py-1 text-xs font-medium", level === "ERROR" ? "bg-red-500/10 text-red-600 dark:text-red-400" : level === "WARN" ? "bg-amber-500/10 text-amber-700 dark:text-amber-400" : "bg-secondary text-muted-foreground")}>
+  return <span className={cn("inline-flex shrink-0 items-center whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium", level === "ERROR" ? "bg-red-500/10 text-red-600 dark:text-red-400" : level === "WARN" ? "bg-amber-500/10 text-amber-700 dark:text-amber-400" : "bg-secondary text-muted-foreground")}>
     {t(`systemLogs.levels.${level}`, { defaultValue: level })}
   </span>;
 }

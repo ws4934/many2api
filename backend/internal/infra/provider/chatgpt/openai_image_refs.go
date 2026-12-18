@@ -7,7 +7,13 @@ import (
 	"strings"
 )
 
-var openAIImageFileIDPattern = regexp.MustCompile(`(?i)^file_[a-z0-9][a-z0-9_-]{5,}$`)
+var (
+	openAIImageFileIDPattern   = regexp.MustCompile(`(?i)^file_[a-z0-9][a-z0-9_-]{5,}$`)
+	imageConversationIDPattern = regexp.MustCompile(`(?i)"conversation[_-]?id"\s*:\s*"([^"]+)"`)
+	fileServicePattern         = regexp.MustCompile(`file-service://([A-Za-z0-9_-]+)`)
+	sedimentPattern            = regexp.MustCompile(`sediment://([A-Za-z0-9_-]+)`)
+	plainImageFilePattern      = regexp.MustCompile(`(?i)\b(file_[a-z0-9][a-z0-9_-]{5,})\b`)
+)
 
 func collectOpenAIImageRefs(value any, conversationID *string, fileIDs *[]string) {
 	switch typed := value.(type) {
@@ -18,8 +24,6 @@ func collectOpenAIImageRefs(value any, conversationID *string, fileIDs *[]string
 				if *conversationID == "" {
 					*conversationID = stringValue(item)
 				}
-			}
-			switch strings.ToLower(strings.TrimSpace(key)) {
 			case "asset_pointer", "assetpointer":
 				pointer := stringValue(item)
 				if strings.HasPrefix(pointer, "file-service://") {
@@ -41,21 +45,21 @@ func collectOpenAIImageRefs(value any, conversationID *string, fileIDs *[]string
 		}
 	case string:
 		if *conversationID == "" {
-			if match := regexp.MustCompile(`(?i)"conversation[_-]?id"\s*:\s*"([^"]+)"`).FindStringSubmatch(typed); len(match) == 2 {
+			if match := imageConversationIDPattern.FindStringSubmatch(typed); len(match) == 2 {
 				*conversationID = strings.TrimSpace(match[1])
 			}
 		}
-		for _, match := range regexp.MustCompile(`file-service://([A-Za-z0-9_-]+)`).FindAllStringSubmatch(typed, -1) {
+		for _, match := range fileServicePattern.FindAllStringSubmatch(typed, -1) {
 			if len(match) == 2 {
 				*fileIDs = append(*fileIDs, match[1])
 			}
 		}
-		for _, match := range regexp.MustCompile(`sediment://([A-Za-z0-9_-]+)`).FindAllStringSubmatch(typed, -1) {
+		for _, match := range sedimentPattern.FindAllStringSubmatch(typed, -1) {
 			if len(match) == 2 {
 				*fileIDs = append(*fileIDs, "sediment://"+match[1])
 			}
 		}
-		for _, match := range regexp.MustCompile(`(?i)\b(file_[a-z0-9][a-z0-9_-]{5,})\b`).FindAllStringSubmatch(typed, -1) {
+		for _, match := range plainImageFilePattern.FindAllStringSubmatch(typed, -1) {
 			if len(match) == 2 {
 				*fileIDs = append(*fileIDs, match[1])
 			}
@@ -80,7 +84,16 @@ func collectOpenAIGeneratedImageRefs(value any, conversationID *string, fileIDs 
 	}
 	mapping, ok := root["mapping"].(map[string]any)
 	if !ok {
-		return
+		// SSE carries individual message records before the persisted
+		// conversation mapping is available. Ignore untyped patch strings.
+		node := root
+		if nested, ok := root["v"].(map[string]any); ok {
+			node = nested
+		}
+		if _, ok := node["message"].(map[string]any); !ok {
+			return
+		}
+		mapping = map[string]any{"event": node}
 	}
 	records := make([]openAIImageOutputRecord, 0, len(mapping))
 	for messageID, rawNode := range mapping {
@@ -99,12 +112,10 @@ func collectOpenAIGeneratedImageRefs(value any, conversationID *string, fileIDs 
 		}
 		content := message["content"]
 		metadata := message["metadata"]
-		hasAssetPointer := hasOpenAIImageAssetPointer(content) || hasOpenAIImageAssetPointer(metadata)
-		refs := []string{}
-		if hasAssetPointer {
-			collectOpenAIAssetPointerRefs(content, &refs)
-			collectOpenAIAssetPointerRefs(metadata, &refs)
-		} else if role == "tool" {
+		var refs []string
+		collectOpenAIAssetPointerRefs(content, &refs)
+		collectOpenAIAssetPointerRefs(metadata, &refs)
+		if len(refs) == 0 && role == "tool" {
 			unusedConversationID := ""
 			collectOpenAIImageRefs(content, &unusedConversationID, &refs)
 			collectOpenAIImageRefs(metadata, &unusedConversationID, &refs)
@@ -156,39 +167,21 @@ func collectOpenAIConversationID(value any, conversationID *string) {
 	}
 }
 
-func hasOpenAIImageAssetPointer(value any) bool {
-	switch typed := value.(type) {
-	case map[string]any:
-		if strings.EqualFold(strings.TrimSpace(stringValue(typed["content_type"])), "image_asset_pointer") {
-			return true
-		}
-		pointer := strings.TrimSpace(stringValue(typed["asset_pointer"]))
-		if strings.HasPrefix(pointer, "file-service://") || strings.HasPrefix(pointer, "sediment://") {
-			return true
-		}
-		for _, item := range typed {
-			if hasOpenAIImageAssetPointer(item) {
-				return true
-			}
-		}
-	case []any:
-		for _, item := range typed {
-			if hasOpenAIImageAssetPointer(item) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func collectOpenAIAssetPointerRefs(value any, refs *[]string) {
 	switch typed := value.(type) {
 	case map[string]any:
-		pointer := strings.TrimSpace(stringValue(typed["asset_pointer"]))
-		if strings.HasPrefix(pointer, "file-service://") {
+		pointer := strings.TrimSpace(aiString(typed, "asset_pointer", "assetPointer"))
+		switch {
+		case strings.HasPrefix(pointer, "file-service://"):
 			*refs = append(*refs, strings.TrimPrefix(pointer, "file-service://"))
-		} else if strings.HasPrefix(pointer, "sediment://") {
+		case strings.HasPrefix(pointer, "sediment://"):
 			*refs = append(*refs, pointer)
+		case isOpenAIImageFileID(pointer):
+			*refs = append(*refs, pointer)
+		case typed["content_type"] == "image_asset_pointer":
+			if id := aiString(typed, "file_id", "fileId"); isOpenAIImageFileID(id) {
+				*refs = append(*refs, strings.TrimPrefix(id, "file-service://"))
+			}
 		}
 		for _, item := range typed {
 			collectOpenAIAssetPointerRefs(item, refs)

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -61,6 +62,8 @@ type openAIImageReference struct {
 	Height   int
 }
 
+var errMissingConduit = errors.New("OpenAI image prepare returned no conduit token")
+
 func (o *OpenAIImage) prepare(ctx context.Context, account wireAccount, requirements openAIRequirements, prompt, model string) (string, error) {
 	payload := map[string]any{
 		"action":                "next",
@@ -87,9 +90,18 @@ func (o *OpenAIImage) prepare(ctx context.Context, account wireAccount, requirem
 	if err := decodeOpenAIJSON(response, &value, "image conversation prepare"); err != nil {
 		return "", err
 	}
-	token := stringValue(value["conduit_token"])
+	if refusal := quotaRejection(value); refusal != nil {
+		return "", refusal
+	}
+	if terminal := openAIImageTerminalError(value, account.Token); terminal != nil {
+		return "", terminal
+	}
+	token := strings.TrimSpace(stringValue(value["conduit_token"]))
 	if token == "" {
-		return "", fmt.Errorf("OpenAI image prepare returned no conduit token")
+		if reason := detailText(value); reason != "" {
+			return "", openAIImageTerminalError(map[string]any{"error": reason}, account.Token)
+		}
+		return "", errMissingConduit
 	}
 	return token, nil
 }
@@ -246,7 +258,19 @@ func readOpenAIHTTPError(response *http.Response, target string, secrets ...stri
 		endpoint = response.Request.URL.Path
 		upstreamURL = (&url.URL{Scheme: response.Request.URL.Scheme, Host: response.Request.URL.Host, Path: response.Request.URL.Path}).String()
 	}
-	return &upstreamError{URL: upstreamURL, Status: response.StatusCode, Message: message, Body: message, Endpoint: endpoint, Challenge: isCloudflareChallenge(response.StatusCode, response.Header, string(raw)), RetryAfter: response.Header.Get("Retry-After")}
+	failure := &upstreamError{URL: upstreamURL, Status: response.StatusCode, Message: message, Body: message, Endpoint: endpoint, Challenge: isCloudflareChallenge(response.StatusCode, response.Header, string(raw)), RetryAfter: response.Header.Get("Retry-After")}
+	if failure.Status == http.StatusTooManyRequests {
+		var value any
+		if json.Unmarshal(raw, &value) == nil {
+			if refusal := quotaRejection(value); refusal != nil {
+				failure.QuotaExhausted = refusal.QuotaExhausted
+				if failure.RetryAfterDuration() == 0 {
+					failure.RetryAfter = refusal.RetryAfter
+				}
+			}
+		}
+	}
+	return failure
 }
 
 func scanOpenAISSE(reader io.Reader, onPayload func([]byte) bool) error {

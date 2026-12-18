@@ -11,6 +11,7 @@ import (
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/infra/persistence/relational"
+	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 	"github.com/chenyme/grok2api/backend/internal/infra/runtime/memory"
 	"github.com/chenyme/grok2api/backend/internal/repository"
 )
@@ -230,5 +231,25 @@ func TestQuotaRefreshDiscardInactiveAccountClearsSharedMarker(t *testing.T) {
 			service.quotaRefresh.refresh(context.Background(), takeQuotaRefreshRequest(t, &service.quotaRefresh))
 			assertQuotaRefreshDiscarded(t, &service.quotaRefresh)
 		})
+	}
+}
+
+func TestQuotaRefreshDeferralKeepsPendingWithoutWarning(t *testing.T) {
+	accounts, credential := quotaDiscardConsoleAccount(t)
+	service := NewService(accounts, nil, nil, nil, nil, nil, nil)
+	var logs bytes.Buffer
+	service.SetLogger(slog.New(slog.NewJSONHandler(&logs, nil)))
+	service.quotaRefresh.syncMode = func(ctx context.Context, _ uint64, _ string) error {
+		if !provider.IsBackgroundQuota(ctx) {
+			t.Fatal("missing background classification")
+		}
+		return provider.ErrQuotaDeferred
+	}
+	service.QueueQuotaRefresh(credential.ID, "console")
+	request := takeQuotaRefreshRequest(t, &service.quotaRefresh)
+	service.quotaRefresh.refresh(t.Context(), request)
+	state := service.quotaRefresh.states[request.key]
+	if state == nil || state.running || !state.pending || state.failures != 0 || !state.nextAttemptAt.After(service.now()) || logs.Len() != 0 {
+		t.Fatalf("state=%+v log=%s", state, logs.String())
 	}
 }

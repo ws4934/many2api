@@ -246,3 +246,22 @@ func TestDisplayQuotaModesDoNotControlRouting(t *testing.T) {
 		t.Fatal("display-only modes must not schedule recovery; routing modes must")
 	}
 }
+
+func TestStaleQuotaChecksYieldToActiveAccounts(t *testing.T) {
+	s := NewService(quotaFrequencyDatabase(t), nil, nil, nil, provider.NewRegistry(&snapshotThrottleAdapter{}), nil, nil)
+	ids := make([]uint64, 100)
+	for i := range ids {
+		ids[i] = uint64(i + 1)
+	}
+	s.QueueStaleQuotaRefreshes(ids, "image_gen", 15*time.Minute)
+	q := &s.quotaRefresh
+	q.requeue()
+	if len(q.requests) != 1 || len(q.states) != 100 {
+		t.Fatalf("stale work not spread: %d ready, %d total", len(q.requests), len(q.states))
+	}
+	s.QueueQuotaRefresh(100, "image_gen")
+	s.QueueStaleQuotaRefreshes(ids, "image_gen", 15*time.Minute)
+	if len(q.requests) != 2 || len(q.states) != 100 || !q.states["100:image_gen"].queued {
+		t.Fatal("idle checks delayed or duplicated post-request work")
+	}
+}

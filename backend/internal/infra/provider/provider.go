@@ -75,8 +75,9 @@ type Response struct {
 }
 
 const (
-	RateLimitScopeRPS = "rps"
-	RateLimitScopeRPM = "rpm"
+	RateLimitScopeQuota = "quota" // explicit rejection of the account’s active quota window
+	RateLimitScopeRPS   = "rps"
+	RateLimitScopeRPM   = "rpm"
 )
 
 // RateLimitMetadata contains transient rate-limit metadata that is safe to propagate from upstream.
