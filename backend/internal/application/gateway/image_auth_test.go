@@ -187,7 +187,7 @@ func TestImageSSORejectionFailsOver(t *testing.T) {
 				return nil, fmt.Errorf("image: %w", provider.ErrUnauthorized)
 			}
 			return &provider.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"data":[{"url":"https://example.com/image.png"}]}`))}, nil
-		}, provider.ImageRequestOptions{Count: 1}, "", "", nil, false, nil)
+		}, provider.ImageRequestOptions{Count: 1}, "", "", nil, &imageAdmission{}, nil)
 	if err != nil || len(calls) != 2 {
 		t.Fatalf("no failover after an SSO rejection: calls = %v, err = %v", calls, err)
 	}

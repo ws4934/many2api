@@ -229,8 +229,7 @@ func (s *Service) List(ctx context.Context, page, pageSize int, search string, f
 	now := s.now()
 	views := make([]View, 0, len(values))
 	for _, value := range values {
-		metadata := s.buildBotFlagMetadata(value)
-		view := View{Credential: value, BuildBotFlagged: metadata.BuildBotFlagged, BuildBotFlagSource: metadata.BuildBotFlagSource, CredentialKind: metadata.CredentialKind, RefreshUnsupported: metadata.RefreshUnsupported}
+		view := s.credentialView(value)
 		if billing, ok := billings[value.ID]; ok {
 			view.Billing = &billing
 		}
@@ -331,8 +330,7 @@ func (s *Service) Get(ctx context.Context, id uint64) (View, error) {
 	if err != nil {
 		return View{}, mapRepositoryError(err)
 	}
-	metadata := s.buildBotFlagMetadata(value)
-	view := View{Credential: value, BuildBotFlagged: metadata.BuildBotFlagged, BuildBotFlagSource: metadata.BuildBotFlagSource, CredentialKind: metadata.CredentialKind, RefreshUnsupported: metadata.RefreshUnsupported}
+	view := s.credentialView(value)
 	if billing, err := s.accounts.GetBilling(ctx, id); err == nil {
 		view.Billing = &billing
 	} else if !errors.Is(err, repository.ErrNotFound) {
@@ -360,6 +358,14 @@ func (s *Service) Get(ctx context.Context, id uint64) (View, error) {
 	}
 	view.DashboardQuota = currentDashboardQuota(value, dashboardQuotas, s.now())
 	return view, nil
+}
+
+func (s *Service) credentialView(value accountdomain.Credential) View {
+	metadata := s.buildBotFlagMetadata(value)
+	if metadata.WorkspaceID != "" || metadata.Plan != "" {
+		value.TeamID, value.Plan = metadata.WorkspaceID, metadata.Plan
+	}
+	return View{Credential: value, BuildBotFlagged: metadata.BuildBotFlagged, BuildBotFlagSource: metadata.BuildBotFlagSource, CredentialKind: metadata.CredentialKind, RefreshUnsupported: metadata.RefreshUnsupported}
 }
 
 func (s *Service) credentialMetadata(value accountdomain.Credential) provider.CredentialMetadata {

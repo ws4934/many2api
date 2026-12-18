@@ -20,6 +20,11 @@ func (s *Service) reserveImageQuota(lease *accountLease, options provider.ImageR
 	}
 	candidate := lease.routingCandidate
 	if candidate == nil || candidate.QuotaWindow == nil || candidate.QuotaWindow.Mode != lease.QuotaMode || candidate.QuotaWindow.Source != account.QuotaSourceUpstream {
+		// A complete snapshot with no window is unlimited. ChatGPT may
+		// also receive its first image request before the initial sync.
+		if lease.Credential.Provider == account.ProviderChatGPT && options.OutputFormat != "svg" && (candidate == nil || candidate.QuotaWindow == nil) {
+			return options, noop, nil
+		}
 		// Do not turn an unknown allowance into a blind multi-output request.
 		options.Count = 1
 		return options, noop, nil

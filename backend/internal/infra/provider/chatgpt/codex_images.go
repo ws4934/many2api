@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
-	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 )
 
 // Codex image routes draw through the Codex backend's Images API
@@ -48,7 +47,7 @@ func codexImageEngine(model string) (string, bool) {
 
 // codexPlan reports whether a plan may use Codex images; free plans get 403.
 func codexPlan(plan string) bool {
-	switch strings.ToLower(plan) {
+	switch normalizePlan(plan) {
 	case "plus", "pro", "team", "business", "enterprise", "edu":
 		return true
 	}
@@ -58,7 +57,8 @@ func codexPlan(plan string) bool {
 // planOf prefers the plan the access token carries (Codex tokens do; it is
 // current after each refresh) over the plan stored at import.
 func planOf(credential account.Credential, c credentials) string {
-	return provider.FirstNonEmptyFailure(claimsIdentity(c.AccessToken).Plan, credential.Plan)
+	_, plan := effectiveWorkspace(credential, c)
+	return plan
 }
 
 // AsyncImageModel reports whether a route can draw as a resumable image job.
@@ -71,7 +71,8 @@ func (a *Adapter) AsyncImageModel(upstreamModel string) bool {
 // codexAccountID is the workspace the Codex backend bills: the token's claim,
 // else the account found at import (platform tokens carry no claim).
 func codexAccountID(credential account.Credential, c credentials) string {
-	return provider.FirstNonEmptyFailure(claimsIdentity(c.AccessToken).TeamID, credential.TeamID)
+	id, _ := effectiveWorkspace(credential, c)
+	return id
 }
 
 // codexDo calls the Codex backend on ctx's egress. The image timeout comes
@@ -121,11 +122,11 @@ func (a *Adapter) codexDo(ctx context.Context, credential account.Credential, c 
 	return resp, nil
 }
 
-// generateCodexImage draws one image through the Codex Images API. The
-// request is sent at most once; inputs and mask go as data URLs and the mask
+// generateCodexImages submits a native batch through the Codex Images API. The
+// fallback requires an explicit refusal. Inputs and mask use data URLs; the mask
 // keeps the Images API alpha convention.
-func (a *Adapter) generateCodexImage(ctx context.Context, credential account.Credential, c credentials, job imageJob, engine string, onAccepted func()) (imageOutput, bool, error) {
-	payload := map[string]any{"model": engine, "prompt": job.prompt, "n": 1}
+func (a *Adapter) generateCodexImages(ctx context.Context, credential account.Credential, c credentials, job imageJob, engine string, onAccepted func()) ([]imageOutput, bool, error) {
+	payload := map[string]any{"model": engine, "prompt": job.prompt, "n": job.count}
 	for key, value := range map[string]string{"size": job.size, "quality": job.quality, "background": job.background, "output_format": job.outputFormat, "complexity": job.complexity} {
 		if value != "" {
 			payload[key] = value
@@ -143,7 +144,7 @@ func (a *Adapter) generateCodexImage(ctx context.Context, credential account.Cre
 		for _, value := range job.inputs {
 			input, err := a.loadInput(ctx, value)
 			if err != nil {
-				return imageOutput{}, false, err
+				return nil, false, err
 			}
 			images = append(images, map[string]string{"image_url": dataURL(input)})
 		}
@@ -151,46 +152,105 @@ func (a *Adapter) generateCodexImage(ctx context.Context, credential account.Cre
 		if job.mask != "" {
 			mask, err := a.loadInput(ctx, job.mask)
 			if err != nil {
-				return imageOutput{}, false, err
+				return nil, false, err
 			}
 			payload["mask"] = map[string]string{"image_url": dataURL(mask)}
 		}
 	}
-	var raw []byte
-	sent, err := a.attempt(ctx, credential, nil, func(ctx context.Context) error {
-		if err := markSubmitted(ctx); err != nil {
-			return err
-		}
-		// The generation costs quota once sent: finish it even if the client
-		// went away, so the image still lands in the gallery.
-		drawCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.image.RequestTimeout)
-		defer cancel()
-		started := time.Now()
-		resp, err := a.codexDo(drawCtx, credential, c, http.MethodPost, path, payload)
-		if err == nil {
-			if onAccepted != nil {
-				onAccepted()
+	draw := func(n int) ([]imageOutput, bool, error) {
+		payload["n"] = n
+		var outputs []imageOutput
+		sent, err := a.attempt(ctx, credential, nil, func(ctx context.Context) error {
+			if err := markSubmitted(ctx); err != nil {
+				return err
 			}
-			raw, err = decodeCodexImage(resp)
+			drawCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.image.RequestTimeout)
+			defer cancel()
+			started := time.Now()
+			resp, err := a.codexDo(drawCtx, credential, c, http.MethodPost, path, payload)
+			if err == nil {
+				if onAccepted != nil {
+					onAccepted()
+				}
+				outputs, err = a.decodeCodexImages(drawCtx, job, resp, n)
+			}
+			a.logImageStage(ctx, credential, "codex", started, err, "engine", engine, "requested", n, "outputs", len(outputs))
+			return err
+		})
+		var upstream *upstreamError
+		if errors.As(err, &upstream) && upstream.Status >= 400 && upstream.Status < 500 {
+			sent = false
 		}
-		a.logImageStage(ctx, credential, "codex", started, err, "engine", engine, "bytes", len(raw))
-		return err
-	})
+		return outputs, sent, err
+	}
+	outputs, sent, err := draw(job.count)
+	if job.count <= 1 || sent || !codexCountRejected(err) {
+		return outputs, sent, err
+	}
+	// An explicit validation rejection is the only safe fallback. Keep
+	// this lease and the prepared edit inputs. Stop on the first failure.
+	for len(outputs) < job.count && ctx.Err() == nil {
+		one, submitted, e := draw(1)
+		if e != nil {
+			if len(outputs) == 0 {
+				return nil, submitted, e
+			}
+			break
+		}
+		outputs = append(outputs, one...)
+	}
+	if len(outputs) == 0 {
+		return nil, false, ctx.Err()
+	}
+	return outputs, true, nil
+}
+
+// Never infer a count rejection from a generic 400, moderation response,
+// transport failure, partial result or ambiguous success.
+func codexCountRejected(err error) bool {
 	var upstream *upstreamError
-	if errors.As(err, &upstream) && upstream.Status >= 400 && upstream.Status < 500 {
-		// Rejected before drawing: the gateway may refresh the credential on
-		// 401, reconcile the Codex window on 429 or try another account.
-		sent = false
+	if !errors.As(err, &upstream) || upstream.Challenge || (upstream.Status != 400 && upstream.Status != 422) {
+		return false
 	}
-	if err != nil {
-		return imageOutput{}, sent, err
+	var body struct {
+		Error  struct{ Param, Code, Message string }
+		Detail json.RawMessage
+		Data   []json.RawMessage
 	}
-	mime, decoded, err := decodeImageDownload(raw)
-	if err != nil {
-		return imageOutput{}, true, err
+	if json.Unmarshal([]byte(upstream.Body), &body) != nil || len(body.Data) > 0 {
+		return false
 	}
-	output, err := a.archiveImage(ctx, job, downloadedImage{raw: raw, mime: mime, decoded: decoded})
-	return output, true, err
+	if body.Error.Param != "" && body.Error.Param != "n" {
+		return false
+	}
+	if body.Error.Param == "n" {
+		switch body.Error.Code {
+		case "unsupported_parameter", "unsupported_value", "invalid_value", "integer_above_max_value":
+			return true
+		}
+	}
+	var detail string
+	if len(body.Detail) > 0 && json.Unmarshal(body.Detail, &detail) != nil {
+		// Validation errors can also identify the exact field by location.
+		var issues []struct {
+			Loc  []string
+			Type string
+			Ctx  struct{ Le int }
+		}
+		if json.Unmarshal(body.Detail, &issues) != nil || len(issues) != 1 {
+			return false
+		}
+		issue := issues[0]
+		return len(issue.Loc) == 2 && issue.Loc[0] == "body" && issue.Loc[1] == "n" && issue.Type == "less_than_equal" && issue.Ctx.Le == 1
+	}
+	message := strings.ToLower(strings.TrimSpace(body.Error.Message + " " + detail))
+	message = strings.NewReplacer("'", "", "`", "", "\"", "").Replace(message)
+	for _, marker := range []string{"n must be 1", "n must be equal to 1", "only n=1", "only n = 1", "n must be less than or equal to 1", "n is not supported", "only one image per request"} {
+		if message == marker || strings.HasPrefix(message, marker+" ") || strings.HasPrefix(message, marker+".") {
+			return true
+		}
+	}
+	return false
 }
 
 func dataURL(input OpenAIImageInput) string {
@@ -201,21 +261,47 @@ func dataURL(input OpenAIImageInput) string {
 	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(input.Data)
 }
 
-// decodeCodexImage reads the first image of an Images API response.
-func decodeCodexImage(resp *http.Response) ([]byte, error) {
+// Decode each item independently so a malformed sibling cannot discard
+// already generated images. Never accept more outputs than requested.
+func (a *Adapter) decodeCodexImages(ctx context.Context, job imageJob, resp *http.Response, count int) ([]imageOutput, error) {
 	defer resp.Body.Close()
-	var body struct {
-		Data []struct {
-			B64JSON string `json:"b64_json"`
-		} `json:"data"`
+	// Scan to the data array, then decode and archive one element at a time.
+	// Do not retain an entire batch of Base64 payloads alongside output bytes.
+	dec := json.NewDecoder(io.LimitReader(resp.Body, 96<<20))
+	bad := errors.New("invalid Codex image response")
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		return nil, bad
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 96<<20)).Decode(&body); err != nil {
-		return nil, errors.New("decode Codex image response: " + err.Error())
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil, bad
+		}
+		if key != "data" {
+			var discard json.RawMessage
+			if dec.Decode(&discard) != nil {
+				return nil, bad
+			}
+			continue
+		}
+		if token, err := dec.Token(); err != nil || token != json.Delim('[') {
+			return nil, bad
+		}
+		return a.archiveBatch(ctx, job, count, func(_ int) (downloadedImage, error) {
+			if !dec.More() {
+				return downloadedImage{}, errBatchEnd
+			}
+			var item struct {
+				B64JSON []byte `json:"b64_json"`
+			}
+			if err := dec.Decode(&item); err != nil || len(item.B64JSON) == 0 {
+				return downloadedImage{}, errors.New("Codex image response carried no valid image")
+			}
+			mime, decoded, err := decodeImageDownload(item.B64JSON)
+			return downloadedImage{raw: item.B64JSON, mime: mime, decoded: decoded}, err
+		})
 	}
-	if len(body.Data) == 0 || body.Data[0].B64JSON == "" {
-		return nil, errors.New("Codex image response carried no image")
-	}
-	return base64.StdEncoding.DecodeString(body.Data[0].B64JSON)
+	return nil, bad
 }
 
 // codexQuotaWindows maps the Codex usage windows (/wham/usage) to percentage
@@ -271,7 +357,7 @@ func (a *Adapter) codexQuotaWindows(ctx context.Context, credential account.Cred
 	// The tighter window routes; when both are spent, the later reset frees it.
 	route := windows[0]
 	for _, window := range windows[1:] {
-		if window.Remaining < route.Remaining || (window.Remaining == route.Remaining && window.ResetAt != nil && (route.ResetAt == nil || window.ResetAt.After(*route.ResetAt))) {
+		if window.UsagePercent > route.UsagePercent || (window.UsagePercent == route.UsagePercent && window.ResetAt != nil && (route.ResetAt == nil || window.ResetAt.After(*route.ResetAt))) {
 			route = window
 		}
 	}
@@ -290,8 +376,13 @@ type codexUsageWindow struct {
 
 func (w codexUsageWindow) window(accountID uint64, mode string, now time.Time) account.QuotaWindow {
 	used := min(max(w.UsedPercent, 0), 100)
+	remaining := int(100 - used)
+	// Integer routing must not close a fractional last percent early.
+	if used < 100 && remaining == 0 {
+		remaining = 1
+	}
 	window := account.QuotaWindow{
-		AccountID: accountID, Mode: mode, Remaining: int(100 - used), Total: 100, UsagePercent: used,
+		AccountID: accountID, Mode: mode, Remaining: remaining, Total: 100, UsagePercent: used,
 		WindowSeconds: w.WindowSeconds, SyncedAt: &now, Source: account.QuotaSourceUpstream, UpdatedAt: now,
 	}
 	if w.ResetAt > 0 {

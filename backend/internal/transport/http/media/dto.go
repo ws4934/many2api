@@ -1,5 +1,7 @@
 package media
 
+import mediadomain "github.com/chenyme/grok2api/backend/internal/domain/media"
+
 type mediaAssetDTO struct {
 	ID        string `json:"id"`
 	Kind      string `json:"kind"`
@@ -28,25 +30,27 @@ type imageStatsDTO struct {
 }
 
 type mediaJobDTO struct {
-	RequestID       string `json:"requestId,omitempty"`
-	RequestedImages int    `json:"requestedImages,omitempty"`
-	DeliveredImages int    `json:"deliveredImages"`
-	Phase           string `json:"phase"`
-	DownloadAttempt int    `json:"downloadAttempt"`
-	DownloadBytes   int64  `json:"downloadBytes"`
-	DownloadTotal   int64  `json:"downloadTotal"`
-	ElapsedMS       int64  `json:"elapsedMs"`
-	ID              string `json:"id"`
-	Kind            string `json:"kind"`
-	Provider        string `json:"provider"`
-	Model           string `json:"model"`
-	Operation       string `json:"operation"`
-	Prompt          string `json:"prompt"`
-	Status          string `json:"status"`
-	Progress        int    `json:"progress"`
-	Seconds         int    `json:"seconds"`
-	Size            string `json:"size"`
-	Quality         string `json:"quality"`
+	ImageBatch      bool                         `json:"imageBatch,omitempty"`
+	ImageScheduling *mediadomain.ImageScheduling `json:"imageScheduling,omitempty"`
+	RequestID       string                       `json:"requestId,omitempty"`
+	RequestedImages int                          `json:"requestedImages,omitempty"`
+	DeliveredImages int                          `json:"deliveredImages"`
+	Phase           string                       `json:"phase"`
+	DownloadAttempt int                          `json:"downloadAttempt"`
+	DownloadBytes   int64                        `json:"downloadBytes"`
+	DownloadTotal   int64                        `json:"downloadTotal"`
+	ElapsedMS       int64                        `json:"elapsedMs"`
+	ID              string                       `json:"id"`
+	Kind            string                       `json:"kind"`
+	Provider        string                       `json:"provider"`
+	Model           string                       `json:"model"`
+	Operation       string                       `json:"operation"`
+	Prompt          string                       `json:"prompt"`
+	Status          string                       `json:"status"`
+	Progress        int                          `json:"progress"`
+	Seconds         int                          `json:"seconds"`
+	Size            string                       `json:"size"`
+	Quality         string                       `json:"quality"`
 	// AssetID is the video result; AssetIDs/AssetURLs list every result.
 	AssetID       string   `json:"assetId"`
 	AssetIDs      []string `json:"assetIds"`

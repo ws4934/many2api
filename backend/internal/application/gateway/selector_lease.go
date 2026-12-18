@@ -129,6 +129,7 @@ func (s *Selector) claimAccountSlotTracked(ctx context.Context, value account.Cr
 	}
 	releaseSlot := func() {
 		release()
+		s.imageQueue.notify(value.ID)
 		s.announceLeaseReturn()
 	}
 	if s.accounts != nil {
@@ -155,7 +156,7 @@ func (s *Selector) claimAccountSlotTracked(ctx context.Context, value account.Cr
 }
 
 func (s *Selector) acquirePinnedCapacity(ctx context.Context, value account.Credential, materialFailures *credentialMaterialFailureTracker) (*accountLease, error) {
-	_, _, _, capacityWait := s.routingConfig()
+	capacityWait := s.requestCapacityWait(ctx)
 	deadline := time.Now().Add(capacityWait)
 	for {
 		lease, err := s.claimAccountSlotTracked(ctx, value, materialFailures)

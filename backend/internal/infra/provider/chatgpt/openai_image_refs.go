@@ -101,15 +101,13 @@ func collectOpenAIGeneratedImageRefs(value any, conversationID *string, fileIDs 
 		metadata := message["metadata"]
 		hasAssetPointer := hasOpenAIImageAssetPointer(content) || hasOpenAIImageAssetPointer(metadata)
 		refs := []string{}
-		if role == "assistant" {
-			if !hasAssetPointer {
-				continue
-			}
+		if hasAssetPointer {
 			collectOpenAIAssetPointerRefs(content, &refs)
 			collectOpenAIAssetPointerRefs(metadata, &refs)
-		} else {
+		} else if role == "tool" {
 			unusedConversationID := ""
-			collectOpenAIImageRefs(map[string]any{"content": content, "metadata": metadata}, &unusedConversationID, &refs)
+			collectOpenAIImageRefs(content, &unusedConversationID, &refs)
+			collectOpenAIImageRefs(metadata, &unusedConversationID, &refs)
 		}
 		refs = uniqueStrings(refs)
 		filtered := refs[:0]

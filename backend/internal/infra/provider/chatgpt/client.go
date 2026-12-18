@@ -275,6 +275,9 @@ func (o *OpenAIImage) pollConversationOnce(ctx context.Context, a wireAccount, i
 	return v, e
 }
 func setOpenAIHeaders(req *http.Request, path, token string, a map[string]any) {
+	if id := aiString(a, "workspace_id"); id != "" {
+		req.Header.Set("ChatGPT-Account-ID", id)
+	}
 	fp := buildOpenAIFingerprint(a, token)
 	for k, v := range fp.Profile.Headers() {
 		req.Header.Set(k, v)

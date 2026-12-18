@@ -124,3 +124,37 @@ func TestMemoryClearSurvivesCredentialRotation(t *testing.T) {
 		t.Fatal(state, err)
 	}
 }
+
+type workspaceMetadataAdapter struct {
+	*memoryAdapter
+	workspace string
+}
+
+func (a *workspaceMetadataAdapter) CredentialMetadata(domain.Credential) provider.CredentialMetadata {
+	return provider.CredentialMetadata{WorkspaceID: a.workspace, Plan: "team"}
+}
+
+func TestChatGPTCurrentPlanAndStableWorkspace(t *testing.T) {
+	a := &workspaceMetadataAdapter{memoryAdapter: &memoryAdapter{Adapter: chatgpt.NewAdapter(chatgpt.Config{}, nil, nil, nil)}, workspace: "group"}
+	f := newLifecycleFixture(t, a)
+	ctx := t.Context()
+	c, _, err := f.accounts.UpsertByIdentity(ctx, domain.Credential{Provider: domain.ProviderChatGPT, AuthType: domain.AuthTypeOAuth, Name: "test", UserID: "user", TeamID: "group", Plan: "free", SourceKey: "fixture", EncryptedAccessToken: "opaque", Enabled: true, AuthStatus: domain.AuthStatusActive, Priority: 1, MaxConcurrent: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, n, err := f.service.List(ctx, 1, 10, "", ListFilter{Provider: "chatgpt"})
+	if err != nil || n != 1 || list[0].Credential.Plan != "team" {
+		t.Fatalf("current account plan: n=%v err=%v", n, err)
+	}
+	if err := f.service.SyncAccountIdentity(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.workspace = "different"
+	if err := f.service.SyncAccountIdentity(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.accounts.Get(ctx, c.ID)
+	if err != nil || got.Plan != "team" || got.TeamID != "group" {
+		t.Fatalf("stored plan=%q workspace=%q err=%v", got.Plan, got.TeamID, err)
+	}
+}

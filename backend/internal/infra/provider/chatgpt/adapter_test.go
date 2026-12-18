@@ -702,8 +702,8 @@ func imageUpstream(t *testing.T, path string, status int, submits *atomic.Int32)
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = w.Write([]byte("data: {\"conversation_id\":\"conv1\"}\n\ndata: [DONE]\n\n"))
 		case "/backend-api/conversation/conv1":
-			_, _ = w.Write([]byte(`{"conversation_id":"conv1","mapping":{"m1":{"message":{"author":{"role":"tool"},"create_time":1,"content":{"content_type":"multimodal_text","parts":[{"content_type":"image_asset_pointer","asset_pointer":"file-service://file_abc123456"}]}}}}}`))
-		case "/backend-api/files/file_abc123456/download":
+			_, _ = w.Write([]byte(`{"conversation_id":"conv1","is_generating":false,"mapping":{"m1":{"message":{"author":{"role":"tool"},"create_time":1,"content":{"content_type":"multimodal_text","parts":[{"content_type":"image_asset_pointer","asset_pointer":"file-service://file_abc123456"},{"content_type":"image_asset_pointer","asset_pointer":"file-service://file_abc123457"}]}}}}}`))
+		case "/backend-api/files/file_abc123456/download", "/backend-api/files/file_abc123457/download":
 			w.Header().Set("Content-Type", "image/png")
 			_, _ = w.Write(testPNG())
 		default:
@@ -727,7 +727,7 @@ func TestImageGenerationSyncAndStream(t *testing.T) {
 	}
 	body := decodeBody(t, response)
 	data, _ := body["data"].([]any)
-	if response.StatusCode != 200 || response.QuotaUnits != 2 || len(data) != 2 || data[0].(map[string]any)["b64_json"] == nil || body["size"] != "64x48" || body["quality"] != "high" || body["output_format"] != "png" || submits.Load() != 2 || assets.saved != 2 {
+	if response.StatusCode != 200 || response.QuotaUnits != 2 || len(data) != 2 || data[0].(map[string]any)["b64_json"] == nil || body["size"] != "64x48" || body["quality"] != "high" || body["output_format"] != "png" || submits.Load() != 1 || assets.saved != 2 {
 		t.Fatalf("images = %+v %v (submits %d)", response, body, submits.Load())
 	}
 	if usage := body["usage"].(map[string]any); usage["output_tokens"].(float64) != 2*float64(outputImageTokens(64, 48, "", "high")) || usage["input_tokens"].(float64) < 1 {

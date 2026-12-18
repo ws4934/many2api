@@ -154,24 +154,35 @@ func (s *Service) QuoteTextReservation(provider account.Provider, model string, 
 	return audit.EstimateOfficialTextReservation(model, body)
 }
 
+// ImageQuote pins a single rate version for all possible batch sizes.
+// Editing input costs apply once per request, not once per delivered image.
+func (s *Service) ImageQuote(provider account.Provider, model, resolution, quality string, edit bool, inputCount int) func(int) (audit.PricingResult, bool) {
+	op := pricingdomain.OperationImage
+	if edit {
+		op = pricingdomain.OperationImageEdit
+	}
+	price, custom := s.custom(provider, model, op)
+	official := !custom && s.official(provider)
+	return func(count int) (audit.PricingResult, bool) {
+		if custom {
+			return price.Quote(price.Breakdown(0, 0, 0, int64(inputCount), int64(count), 0))
+		}
+		if !official {
+			return audit.PricingResult{}, false
+		}
+		if edit {
+			return audit.EstimateOfficialImageEditCost(model, resolution, quality, count, inputCount)
+		}
+		return audit.EstimateOfficialImageCost(model, resolution, quality, count)
+	}
+}
+
 func (s *Service) QuoteImage(provider account.Provider, model, resolution, quality string, count int) (audit.PricingResult, bool) {
-	if price, ok := s.custom(provider, model, pricingdomain.OperationImage); ok {
-		return price.Quote(price.Breakdown(0, 0, 0, 0, int64(count), 0))
-	}
-	if !s.official(provider) {
-		return audit.PricingResult{}, false
-	}
-	return audit.EstimateOfficialImageCost(model, resolution, quality, count)
+	return s.ImageQuote(provider, model, resolution, quality, false, 0)(count)
 }
 
 func (s *Service) QuoteImageEdit(provider account.Provider, model, resolution, quality string, outputCount, inputCount int) (audit.PricingResult, bool) {
-	if price, ok := s.custom(provider, model, pricingdomain.OperationImageEdit); ok {
-		return price.Quote(price.Breakdown(0, 0, 0, int64(inputCount), int64(outputCount), 0))
-	}
-	if !s.official(provider) {
-		return audit.PricingResult{}, false
-	}
-	return audit.EstimateOfficialImageEditCost(model, resolution, quality, outputCount, inputCount)
+	return s.ImageQuote(provider, model, resolution, quality, true, inputCount)(outputCount)
 }
 
 func (s *Service) QuoteVideo(provider account.Provider, model, resolution string, seconds, inputImages int) (audit.PricingResult, bool) {

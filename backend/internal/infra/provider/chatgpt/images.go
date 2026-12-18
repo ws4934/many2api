@@ -84,6 +84,7 @@ func (a *Adapter) EditImage(ctx context.Context, request provider.ImageEditReque
 func (*Adapter) NormalizeImageRequest(o provider.ImageRequestOptions) (provider.ImageRequestOptions, error) {
 	if strings.EqualFold(o.OutputFormat, "svg") {
 		o.QuotaMode = quotaModeReason
+		o.Count = 1
 	}
 	o.InputImages = min(o.InputImages, 8)
 	return o, nil
@@ -190,7 +191,7 @@ func validImageSize(size string) bool {
 	return err == nil && fmt.Sprintf("%dx%d", w, h) == size && w >= 256 && h >= 256 && w <= 4096 && h <= 4096
 }
 
-// images runs each image synchronously: prepare, submit, poll, fetch, archive.
+// images submits one batch, then archives only the results received.
 // A failure before submission is a Response so the gateway may fail over;
 // after submission it is an error so the gateway never resubmits.
 func (a *Adapter) images(ctx context.Context, credential account.Credential, job imageJob) (*provider.Response, error) {
@@ -223,16 +224,9 @@ func (a *Adapter) images(ctx context.Context, credential account.Credential, job
 	if job.streaming {
 		return a.streamImages(ctx, credential, c, job, model)
 	}
-	var outputs []imageOutput
-	for len(outputs) < job.count {
-		output, submitted, err := a.generateImage(ctx, credential, c, job, model, nil)
-		if err != nil {
-			if len(outputs) > 0 {
-				break // ponytail: deliver the images already drawn instead of failing them all
-			}
-			return imageFailure(err, submitted)
-		}
-		outputs = append(outputs, output)
+	outputs, submitted, err := a.generateImages(ctx, credential, c, job, model, nil)
+	if err != nil {
+		return imageFailure(err, submitted)
 	}
 	data, err := json.Marshal(a.imageBody(job, outputs))
 	if err != nil {
@@ -264,19 +258,14 @@ func (a *Adapter) streamImages(ctx context.Context, credential account.Credentia
 		defer cancel()
 		defer writer.Close()
 		var stopKeepAlive func()
-		var err error
-		for delivered := 0; delivered < job.count; delivered++ {
-			var output imageOutput
-			output, _, err = a.generateImage(runCtx, credential, c, job, model, func() {
-				if stopKeepAlive == nil {
-					started <- nil
-					stopKeepAlive = out.keepAlive(imageKeepAlive)
-				}
-			})
-			if err == nil {
-				err = out.send(event, a.imageEvent(job, event, output))
+		outputs, _, err := a.generateImages(runCtx, credential, c, job, model, func() {
+			if stopKeepAlive == nil {
+				started <- nil
+				stopKeepAlive = out.keepAlive(imageKeepAlive)
 			}
-			if err != nil {
+		})
+		for _, output := range outputs {
+			if err = out.send(event, a.imageEvent(job, event, output)); err != nil {
 				break
 			}
 		}
@@ -297,21 +286,25 @@ func (a *Adapter) streamImages(ctx context.Context, credential account.Credentia
 	return &provider.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: header, Body: &streamBody{PipeReader: reader, cancel: cancel}, QuotaUnits: job.count}, nil
 }
 
-// generateImage draws one image. Uploads made before a retried egress failure
+// generateImages draws a batch. Uploads made before a retried egress failure
 // are reused; the generation request itself is sent at most once. onAccepted
 // starts downstream keepalives only after the upstream acknowledges the draw.
-func (a *Adapter) generateImage(ctx context.Context, credential account.Credential, c credentials, job imageJob, model string, onAccepted func()) (imageOutput, bool, error) {
+func (a *Adapter) generateImages(ctx context.Context, credential account.Credential, c credentials, job imageJob, model string, onAccepted func()) ([]imageOutput, bool, error) {
 	if job.outputFormat == "svg" {
-		return a.generateSVG(ctx, credential, c, job)
+		output, sent, err := a.generateSVG(ctx, credential, c, job)
+		if err != nil {
+			return nil, sent, err
+		}
+		return []imageOutput{output}, sent, nil
 	}
 	if _, ok := codexImageEngine(job.model); ok {
-		return a.generateCodexImage(ctx, credential, c, job, model, onAccepted)
+		return a.generateCodexImages(ctx, credential, c, job, model, onAccepted)
 	}
 	var inputs []OpenAIImageInput
 	var mask *OpenAIImageInput
 	prepared := false
 	uploads := map[int]openAIImageReference{}
-	var download downloadedImage
+	var outputs []imageOutput
 	accepted := false
 	accept := func() {
 		if !accepted {
@@ -346,18 +339,22 @@ func (a *Adapter) generateImage(ctx context.Context, credential account.Credenti
 		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.image.RequestTimeout)
 		defer cancel()
 		started = time.Now()
-		download, err = a.finishDrawing(finishCtx, w, id, files)
-		a.logImageStage(ctx, credential, "result", started, err, "conversation_id", id, "bytes", len(download.raw), "mime", download.mime)
+		files, err = a.image.pollImageBatch(finishCtx, w, id, files, job.count)
+		if err == nil {
+			outputs, err = a.archiveBatch(finishCtx, job, len(files), func(i int) (downloadedImage, error) {
+				return a.image.downloadImageRef(finishCtx, w, id, files[i])
+			})
+		}
+		a.logImageStage(ctx, credential, "result", started, err, "conversation_id", id, "outputs", len(outputs))
 		return err
 	})
 	if err != nil {
 		if !accepted && imageSubmissionRejected(err) {
 			sent = false
 		}
-		return imageOutput{}, sent, err
+		return nil, sent, err
 	}
-	output, err := a.archiveImage(ctx, job, download)
-	return output, true, err
+	return outputs, true, nil
 }
 
 // archiveImage applies the requested output format and background, then
@@ -481,6 +478,9 @@ func (a *Adapter) submitDrawing(ctx context.Context, w wireAccount, job imageJob
 		return "", nil, err
 	}
 	prompt := job.prompt + (ImageOutputOptions{OutputFormat: job.outputFormat, Background: job.background, Size: job.size, AspectRatio: job.aspectRatio, Resolution: job.resolution, Complexity: job.complexity, FrameCount: job.frameCount, FrameDurationMS: job.frameDurationMS}).promptSuffix()
+	if job.count > 1 {
+		prompt += fmt.Sprintf("\nGenerate exactly %d separate image files, one variation per file. Do not combine them into a collage, grid, or contact sheet.", job.count)
+	}
 	conduit, err := a.image.prepare(ctx, w, requirements, prompt, model)
 	if err != nil {
 		return "", nil, err
@@ -499,22 +499,49 @@ func (a *Adapter) submitDrawing(ctx context.Context, w wireAccount, job imageJob
 	return id, files, nil
 }
 
-// finishDrawing waits for the generated image and downloads the first one.
-func (a *Adapter) finishDrawing(ctx context.Context, w wireAccount, id string, files []string) (downloadedImage, error) {
-	if len(files) == 0 {
-		var err error
-		if files, err = a.image.pollConversation(ctx, w, id); err != nil {
-			return downloadedImage{}, err
+var errBatchEnd = errors.New("end of image batch")
+
+// Keep successful siblings even if another file was corrupt or unavailable.
+// Never draw replacements for an accepted request.
+func (a *Adapter) archiveBatch(ctx context.Context, job imageJob, count int, load func(int) (downloadedImage, error)) ([]imageOutput, error) {
+	var firstErr error
+	var outputs []imageOutput
+	for i := 0; i < count && len(outputs) < job.count; i++ {
+		download, err := load(i)
+		if err == errBatchEnd {
+			break
+		}
+		if err == nil {
+			var result imageOutput
+			result, err = a.archiveImage(ctx, job, download)
+			if err == nil {
+				if job.responseFormat == "url" {
+					result.data = nil
+				}
+				outputs = append(outputs, result)
+			}
+		}
+		if firstErr == nil {
+			firstErr = err
 		}
 	}
-	return a.image.downloadImageRef(ctx, w, id, files[0])
+	if len(outputs) > 0 {
+		return outputs, nil
+	}
+	if firstErr == nil {
+		firstErr = errors.New("no generated images")
+	}
+	if !provider.IsMediaPostProcessingError(firstErr) {
+		firstErr = provider.NewMediaPostProcessingError(provider.MediaPostProcessingDownload, firstErr)
+	}
+	return nil, firstErr
 }
 
 var _ provider.AsyncImageAdapter = (*Adapter)(nil)
 
 func asyncImageJob(request provider.ImageJobRequest) imageJob {
 	return imageJob{
-		model: request.Model, edit: len(request.ImageURLs) > 0, prompt: request.Prompt, count: 1, size: request.Size, quality: request.Quality,
+		model: request.Model, edit: len(request.ImageURLs) > 0, prompt: request.Prompt, count: max(1, request.Count), size: request.Size, quality: request.Quality,
 		complexity: request.Complexity, frameCount: request.FrameCount, frameDurationMS: request.FrameDurationMS, outputFormat: request.OutputFormat, background: request.Background, inputs: request.ImageURLs, mask: request.MaskURL,
 	}.adapted()
 }
@@ -597,7 +624,7 @@ func (a *Adapter) SubmitImage(ctx context.Context, request provider.ImageJobRequ
 
 // PollImage waits for the submitted conversation to produce its image.
 func (a *Adapter) PollImage(ctx context.Context, request provider.ImageJobRequest, cp provider.ImageCheckpoint) (provider.ImageCheckpoint, error) {
-	if len(cp.Outputs) > 0 {
+	if len(cp.Outputs) >= max(1, request.Count) {
 		return cp, nil
 	}
 	if cp.UpstreamID == "" {
@@ -612,13 +639,13 @@ func (a *Adapter) PollImage(ctx context.Context, request provider.ImageJobReques
 		if err != nil {
 			return err
 		}
-		cp.Outputs, err = a.image.pollConversation(ctx, w, cp.UpstreamID)
+		cp.Outputs, err = a.image.pollImageBatch(ctx, w, cp.UpstreamID, cp.Outputs, max(1, request.Count))
 		return err
 	})
 	return cp, err
 }
 
-// FetchImage downloads the first generated image and applies the output options.
+// FetchImage receives the checkpoint scoped to one output by the worker.
 func (a *Adapter) FetchImage(ctx context.Context, request provider.ImageJobRequest, cp provider.ImageCheckpoint) ([]byte, error) {
 	if len(cp.Outputs) == 0 {
 		return nil, errors.New("image checkpoint has no output")

@@ -58,6 +58,7 @@ var (
 
 // ImageJobInput is a validated asynchronous image request.
 type ImageJobInput struct {
+	Count           int
 	Complexity      string
 	FrameCount      *int
 	FrameDurationMS *int
@@ -134,6 +135,14 @@ func imageJobOperation(job media.Job) audit.Operation {
 		return audit.OperationImageEdit
 	}
 	return audit.OperationImage
+}
+
+func imageJobRoute(job media.Job, upstream string) modeldomain.Route {
+	capability := modeldomain.CapabilityImage
+	if job.Operation == media.VideoOperationEdit {
+		capability = modeldomain.CapabilityImageEdit
+	}
+	return modeldomain.Route{ID: job.ModelRouteID, Provider: accountdomain.Provider(job.Provider), UpstreamModel: upstream, PublicID: job.Model, Capability: capability}
 }
 
 // UpdateDefaultImageModel sets the image route of a Responses image_generation
@@ -213,9 +222,7 @@ func (s *Service) idempotentJob(ctx context.Context, clientKeyID uint64, key, ha
 	return job, true, nil
 }
 
-// CreateImageJob admits a durable job for one image on a route whose provider
-// draws resumable images, reserves its price and queues it. Several images
-// are several jobs, which run in parallel on different accounts.
+// CreateImageJob admits a durable request, reserves its full quote and queues it.
 func (s *Service) CreateImageJob(ctx context.Context, input ImageJobInput) (media.Job, error) {
 	if s.mediaJobs == nil || s.mediaQueue == nil {
 		return media.Job{}, errors.New("图片任务服务未配置")
@@ -242,6 +249,13 @@ func (s *Service) CreateImageJob(ctx context.Context, input ImageJobInput) (medi
 		return media.Job{}, ErrImageInputTooLarge
 	}
 	params := media.JobParams{Complexity: input.Complexity, FrameCount: input.FrameCount, FrameDurationMS: input.FrameDurationMS, OutputFormat: input.OutputFormat, Background: input.Background, ResponseModel: input.ResponseModel, ResponseBackground: input.ResponseBackground, PinnedAccountID: creativeAccountID(ctx)}
+	if input.Count < 0 || input.Count > 10 {
+		return media.Job{}, &ImageRequestRejectedError{Err: errors.New("n 必须在 1–10 之间")}
+	}
+	input.Count = max(1, input.Count)
+	if input.Count > 1 {
+		params.ImageBatch = &media.ImageBatch{ImageResults: media.ImageResults{Requested: input.Count}}
+	}
 	// The inputs enter as a digest: they can be 32 MiB of data URIs.
 	hash := payloadHash(struct {
 		Model, Prompt, Size, Quality string
@@ -250,6 +264,9 @@ func (s *Service) CreateImageJob(ctx context.Context, input ImageJobInput) (medi
 	}{input.PublicModel, input.Prompt, input.Size, input.Quality, sha256.Sum256(inputJSON), params})
 	if existing, found, err := s.idempotentJob(ctx, input.ClientKey.ID, input.IdempotencyKey, hash); err != nil || found {
 		return existing, err
+	}
+	if limit := int(s.maxImageCount.Load()); limit > 0 && input.Count > limit {
+		return media.Job{}, &ImageRequestRejectedError{Err: fmt.Errorf("单次最多生成 %d 张图片", limit)}
 	}
 	routes, err := s.models.GetByPublicIDCandidates(ctx, input.PublicModel)
 	if err != nil {
@@ -265,7 +282,7 @@ func (s *Service) CreateImageJob(ctx context.Context, input ImageJobInput) (medi
 		return media.Job{}, &ImageRequestRejectedError{Err: errors.New("该模型不支持异步生图任务，请使用 Images API")}
 	}
 	options := provider.ImageRequestOptions{
-		Edit: edit, Count: 1, InputImages: len(input.ImageURLs), HasMask: input.MaskURL != "",
+		Edit: edit, Count: input.Count, InputImages: len(input.ImageURLs), HasMask: input.MaskURL != "",
 		Size: input.Size, Quality: input.Quality, Complexity: input.Complexity, FrameCount: input.FrameCount, FrameDurationMS: input.FrameDurationMS, OutputFormat: input.OutputFormat, Background: input.Background,
 	}
 	clientParameters := imageJobParameters(input)
@@ -278,6 +295,10 @@ func (s *Service) CreateImageJob(ctx context.Context, input ImageJobInput) (medi
 	}
 	for _, candidate := range routes {
 		if candidate.Capability != capability || !supports(candidate.Provider) {
+			continue
+		}
+		if input.Count > 1 && candidate.Provider != accountdomain.ProviderChatGPT {
+			rejection = &ImageRequestRejectedError{Err: errors.New("该模型仅支持单张异步图片任务")}
 			continue
 		}
 		candidateOptions := options
@@ -317,18 +338,26 @@ func (s *Service) CreateImageJob(ctx context.Context, input ImageJobInput) (medi
 		return media.Job{}, err
 	}
 	pricingModel := s.providers.PricingModel(route.Provider, route.UpstreamModel)
-	var price audit.PricingResult
-	if edit {
-		price, _ = s.pricing.QuoteImageEdit(route.Provider, pricingModel, "", input.Quality, 1, len(input.ImageURLs))
-	} else {
-		price, _ = s.pricing.QuoteImage(route.Provider, pricingModel, "", input.Quality, 1)
+	quote := s.pricing.ImageQuote(route.Provider, pricingModel, "", input.Quality, edit, len(input.ImageURLs))
+	price, _ := quote(input.Count)
+	if batch := params.ImageBatch; batch != nil {
+		batch.QuoteTicks = make([]int64, input.Count)
+		for i := range batch.QuoteTicks {
+			part, _ := quote(i + 1)
+			batch.QuoteTicks[i] = part.CostInUSDTicks
+		}
 	}
-	lease, err := selection.Acquire(ctx, nil, false)
-	if err != nil {
+	// An available account is only a hint for the worker. A busy pool
+	// must not reject a durable request before it can enter the queue.
+	var accountID uint64
+	var accountName string
+	lease, err := selection.Acquire(imageTry(ctx), nil, false)
+	if err == nil {
+		accountID, accountName = lease.Credential.ID, lease.Credential.DisplayName()
+		lease.Release()
+	} else if !isSelectionUnavailable(err, SelectionSaturated) {
 		return media.Job{}, fmt.Errorf("%w: %w", ErrNoAvailableAccount, err)
 	}
-	accountID, accountName := lease.Credential.ID, lease.Credential.DisplayName()
-	lease.Release()
 	token, err := security.NewHexToken(16)
 	if err != nil {
 		return media.Job{}, err
@@ -434,6 +463,7 @@ func (s *Service) runImageJob(parent context.Context, job media.Job, route model
 		}
 	}
 	request := provider.ImageJobRequest{
+		Count: job.Params.ImageCount(),
 		Model: route.UpstreamModel, Prompt: job.Prompt, ImageURLs: inputs.ImageURLs, MaskURL: inputs.MaskURL,
 		Size: job.Size, Quality: job.Quality, Complexity: job.Params.Complexity, FrameCount: job.Params.FrameCount, FrameDurationMS: job.Params.FrameDurationMS, OutputFormat: job.Params.OutputFormat, Background: job.Params.Background,
 	}
@@ -556,58 +586,125 @@ func (s *Service) drawImage(ctx context.Context, job *media.Job, route modeldoma
 		_ = attempts.captureResponse(request.Credential, stageStarted, nil, err)
 		return imageOutcome{status: media.StatusFailed, code: code, err: err, upstreamStatus: provider.ErrorHTTPStatusOrZero(err), attempts: attempts.snapshot()}
 	}
-	cp, err := adapter.PollImage(ctx, request, cp)
+	batch := job.Params.ImageBatch
+	if batch != nil && batch.Limit > 0 {
+		request.Count = batch.Limit
+	}
+	// Once archiving starts, use the persisted order even if the remote
+	// conversation changes while the service restarts.
+	var err error
+	if batch == nil || batch.Next == 0 {
+		cp, err = adapter.PollImage(ctx, request, cp)
+	}
 	if err != nil {
 		return fail("generation_failed", err)
 	}
 	if err := save(cp); err != nil {
 		return imageOutcome{err: err}
 	}
+	var failure imageOutcome
+	operation := imageJobOperation(*job)
+	first, limit := 0, 1
+	if batch != nil {
+		first, limit = batch.Next, min(request.Count, len(cp.Outputs))
+	}
+	for index := first; index < limit; index++ {
+		item := cp
+		if batch != nil {
+			item.Outputs = cp.Outputs[index : index+1]
+		}
+		stageStarted = time.Now()
+		assetID, stage, err := s.archiveJobImage(ctx, job, adapter, request, item, operation)
+		if err != nil {
+			if stage == "" || ctx.Err() != nil {
+				return imageOutcome{err: err}
+			}
+			failure = fail(stage, err)
+			continue
+		}
+		if batch == nil {
+			job.ResultAssetID = assetID
+		} else {
+			batch.AssetIDs = append(batch.AssetIDs, assetID)
+			batch.Delivered, batch.Next = len(batch.AssetIDs), index+1
+			if err := s.saveMediaJob(ctx, job); err != nil {
+				return imageOutcome{err: err}
+			}
+		}
+	}
+	ready := *job
+	delivered := finalizeImageBatch(&ready)
+	if ready.ResultAssetID == "" {
+		if failure.err != nil {
+			return failure
+		}
+		return fail("media_download_failed", errors.New("图片任务未返回可用的图片"))
+	}
+	applyMediaJobEgress(&ready, egressTrace, route.Provider)
+	ready.Checkpoint, ready.Submitted = "", false
+	ready.Progress = 99
+	if err := s.saveMediaJob(ctx, &ready); err != nil {
+		return imageOutcome{err: err}
+	}
+	*job = ready
+	succeeded = true
+	s.consumeMediaQuota(route, job.AccountID, quotaMode, max(1, delivered))
+	if err := s.recordImageAudit(context.WithoutCancel(ctx), *job, http.StatusOK, "", time.Since(startedAt).Milliseconds()); err != nil {
+		s.logger.Error("image_usage_record_failed", "job_id", job.ID, "event_id", imageEventID(*job), "error", err)
+	}
+	return imageOutcome{}
+}
+
+// Only publish the first asset as the result once the batch stops collecting
+// outputs. Until then recovery must continue at the saved cursor.
+func finalizeImageBatch(job *media.Job) int {
+	batch := job.Params.ImageBatch
+	if batch == nil || len(batch.AssetIDs) == 0 {
+		return 0
+	}
+	batch.Delivered = len(batch.AssetIDs)
+	job.ResultAssetID = batch.AssetIDs[0]
+	if job.Price != nil && len(batch.QuoteTicks) >= batch.Delivered {
+		job.Price.CostInUSDTicks = batch.QuoteTicks[batch.Delivered-1]
+	}
+	return batch.Delivered
+}
+
+func (s *Service) archiveJobImage(ctx context.Context, job *media.Job, adapter provider.AsyncImageAdapter, request provider.ImageJobRequest, cp provider.ImageCheckpoint, operation audit.Operation) (string, string, error) {
 	var data []byte
-	stageStarted = time.Now()
+	var err error
 	for attempt := 0; attempt < videoOutputAttempts; attempt++ {
 		job.Phase = "downloading"
-		job.DownloadAttempt++
+		if attempt > 0 || job.DownloadAttempt == 0 {
+			job.DownloadAttempt++
+		}
 		if err := s.saveMediaJob(ctx, job); err != nil {
-			return imageOutcome{err: err}
+			return "", "", err
 		}
 		if data, err = adapter.FetchImage(ctx, request, cp); err == nil || ctx.Err() != nil || attempt+1 == videoOutputAttempts || isImageOutputFailure(err) || !retryDownload(err) {
 			break
 		}
 		job.Phase = "retrying"
 		if e := s.reportTransfer(ctx, job); e != nil {
-			return imageOutcome{err: e}
+			return "", "", e
 		}
 		if waitErr := waitVideoOutputRetry(ctx, attempt); waitErr != nil {
 			break
 		}
 	}
 	if err != nil {
-		return fail("media_download_failed", err)
+		return "", "media_download_failed", err
 	}
 	job.Phase = "archiving"
 	job.DownloadBytes, job.DownloadTotal = int64(len(data)), int64(len(data))
 	if e := s.reportTransfer(ctx, job); e != nil {
-		return imageOutcome{err: e}
+		return "", "", e
 	}
-	operation := imageJobOperation(*job)
 	asset, err := s.mediaAssets.SaveImage(media.WithOrigin(ctx, media.JobOrigin(*job, string(operation))), data)
 	if err != nil {
-		return fail("media_storage_failed", err)
+		return "", "media_storage_failed", err
 	}
-	applyMediaJobEgress(job, egressTrace, route.Provider)
-	job.ResultAssetID = asset.ID
-	job.Checkpoint, job.Submitted = "", false
-	job.Progress = 99
-	if err := s.saveMediaJob(ctx, job); err != nil {
-		return imageOutcome{err: err}
-	}
-	succeeded = true
-	s.consumeMediaQuota(route, job.AccountID, quotaMode, 1)
-	if err := s.recordImageAudit(context.WithoutCancel(ctx), *job, http.StatusOK, "", time.Since(startedAt).Milliseconds()); err != nil {
-		s.logger.Error("image_usage_record_failed", "job_id", job.ID, "event_id", imageEventID(*job), "error", err)
-	}
-	return imageOutcome{}
+	return asset.ID, "", nil
 }
 
 // isImageOutputFailure reports a fetched image that fails the requested output
@@ -642,6 +739,12 @@ func (s *Service) submitImage(ctx context.Context, job *media.Job, route modeldo
 	attemptPolicy := newRequestRoutingAttemptPolicy(int(s.maxAttempts.Load()), creativeAccountID(ctx) != 0)
 	excluded := map[uint64]bool{}
 	retried := map[uint64]bool{}
+	admission := imageAdmission{jobID: job.ID, onWait: func(stats *media.ImageScheduling) error {
+		job.Phase = "waiting_account"
+		job.AccountID, job.AccountName = 0, ""
+		job.Params.ImageScheduling = stats
+		return s.saveMediaJob(ctx, job)
+	}}
 	pinned := job.AccountID
 	var selection *selectionSession
 	var lastErr error
@@ -649,8 +752,11 @@ func (s *Service) submitImage(ctx context.Context, job *media.Job, route modeldo
 		var lease *accountLease
 		var err error
 		if pinned > 0 && !excluded[pinned] {
-			if lease, err = s.selector.AcquirePinnedForKey(ctx, route.Provider, pinned, route.ID, route.UpstreamModel, quotaMode, true, scope); err != nil {
-				excluded[pinned], lease, err = true, nil, nil
+			if lease, err = s.selector.AcquirePinnedForKey(imageTry(ctx), route.Provider, pinned, route.ID, route.UpstreamModel, quotaMode, true, scope); err != nil {
+				if !isSelectionUnavailable(err, SelectionSaturated) {
+					excluded[pinned] = true
+				}
+				lease, err = nil, nil
 			}
 		}
 		pinned = 0
@@ -659,16 +765,46 @@ func (s *Service) submitImage(ctx context.Context, job *media.Job, route modeldo
 				selection, err = s.selector.beginSelectionSessionForKey(ctx, route.Provider, route.ID, route.UpstreamModel, quotaMode, "", excluded, false, scope)
 			}
 			if err == nil {
-				lease, err = selection.Acquire(ctx, excluded, false)
+				lease, err = selection.acquireImage(ctx, excluded, scope, &admission)
 			}
 		}
 		if err != nil {
+			if errors.Is(err, errJobLost) {
+				return stop("", "", err)
+			}
+			var unavailable *SelectionUnavailableError
+			if lastErr == nil && errors.As(err, &unavailable) {
+				job.Phase = "scheduling"
+				outLease, outCP, out := stop(media.StatusFailed, unavailable.Code(), err)
+				out.upstreamStatus = unavailable.HTTPStatus()
+				return outLease, outCP, out
+			}
 			if lastErr == nil {
 				lastErr = err
+				job.Phase = "scheduling"
 			}
 			return stop(media.StatusFailed, "account_unavailable", lastErr)
 		}
+		if job.Phase == "waiting_account" {
+			job.Phase = "generating"
+			job.AccountID, job.AccountName = lease.Credential.ID, lease.Credential.DisplayName()
+			// Fence cancellation by another process before using a released slot.
+			if err := s.saveMediaJob(ctx, job); err != nil {
+				lease.Release()
+				return stop("", "", err)
+			}
+		}
 		excluded[lease.Credential.ID] = true
+		if batch := job.Params.ImageBatch; batch != nil {
+			options, release, quotaErr := s.reserveImageQuota(lease, provider.ImageRequestOptions{Count: batch.Requested, UpstreamModel: route.UpstreamModel, Edit: job.Operation == media.VideoOperationEdit, InputImages: job.InputImageCount})
+			if quotaErr != nil {
+				lease.Release()
+				return stop(media.StatusFailed, "upstream_quota_exhausted", quotaErr)
+			}
+			batch.Limit, request.Count = options.Count, options.Count
+			returnSlot := lease.release
+			lease.release = func() { release(); returnSlot() }
+		}
 		attemptStarted := time.Now()
 		credential, err := s.accounts.EnsureCredential(ctx, lease.Credential, false)
 		if err != nil {
@@ -793,6 +929,16 @@ func (s *Service) consumeMediaQuota(route modeldomain.Route, accountID uint64, q
 // endImageJob writes the terminal state, releases the reservations of
 // undelivered images and records the remaining audits.
 func (s *Service) endImageJob(ctx context.Context, job *media.Job, status media.Status, code string, err error, upstreamStatus int, attempts ...audit.Attempt) {
+	// A deadline or an unavailable account can end recovery between files.
+	// Settle archived outputs instead of offering to resubmit the whole batch.
+	recovered := 0
+	if status != media.StatusCompleted && job.ResultAssetID == "" {
+		recovered = finalizeImageBatch(job)
+	}
+	if job.ResultAssetID != "" {
+		status, code, err = media.StatusCompleted, "", nil
+		job.Checkpoint, job.Submitted = "", false
+	}
 	if failure := ProviderUpstreamFailure(err, job.AccountID, job.AccountName); failure != nil && failure.SafetyRejection {
 		code = provider.ContentPolicyViolation
 	}
@@ -810,6 +956,14 @@ func (s *Service) endImageJob(ctx context.Context, job *media.Job, status media.
 	if writeErr := s.persistVideoJobWithRetry(ctx, *job); writeErr != nil {
 		s.logger.Error("image_job_terminal_write_failed", "job_id", job.ID, "error", writeErr)
 		return
+	}
+	if recovered > 0 {
+		// Only the worker that won the terminal write may consume quota.
+		if upstream, ok := modeldomain.NormalizeUpstreamModel(accountdomain.Provider(job.Provider), job.UpstreamModel); ok {
+			route := imageJobRoute(*job, upstream)
+			mode := s.providers.ImageQuotaMode(route.Provider, upstream, job.Operation == media.VideoOperationEdit)
+			s.consumeMediaQuota(route, job.AccountID, mode, recovered)
+		}
 	}
 	s.releaseJobReservations(*job)
 	if auditErr := s.recordImageJobAudits(context.Background(), *job, upstreamStatus, attempts...); auditErr != nil {
@@ -874,7 +1028,7 @@ func (s *Service) recordImageAudit(ctx context.Context, job media.Job, statusCod
 		record.MediaInputImages = int64(job.InputImageCount)
 	}
 	if statusCode == http.StatusOK {
-		record.MediaOutputImages = 1
+		record.MediaOutputImages = int64(max(1, len(job.ImageAssetIDs())))
 		if job.Price != nil && job.Price.Model != "" {
 			job.Price.Apply(&record)
 		}
@@ -977,6 +1131,9 @@ func (s *Service) cancelMediaJob(ctx context.Context, id string, clientKeyID uin
 		// An image delivered just before the cancel is billed; its audit may not
 		// be written yet. Reconciliation retries a failed write.
 		if job.Kind == media.KindImage {
+			if s.selector != nil {
+				s.selector.imageQueue.cancel(job.ID)
+			}
 			if err := s.recordImageJobAudits(context.WithoutCancel(ctx), job, 0); err != nil {
 				s.logger.Error("image_usage_record_failed", "job_id", job.ID, "error", err)
 			}
@@ -1028,7 +1185,7 @@ func (s *Service) RetryMediaJob(ctx context.Context, id, idempotencyKey string) 
 		var inputs imageJobInputs
 		_ = json.Unmarshal([]byte(inputJSON), &inputs)
 		return s.CreateImageJob(ctx, ImageJobInput{
-			RequestID: job.RequestID, ClientKey: key, PublicModel: job.Model, Prompt: job.Prompt,
+			Count: job.Params.ImageCount(), RequestID: job.RequestID, ClientKey: key, PublicModel: job.Model, Prompt: job.Prompt,
 			ImageURLs: inputs.ImageURLs, MaskURL: inputs.MaskURL,
 			Size: job.Size, Quality: job.Quality, Complexity: job.Params.Complexity, FrameCount: job.Params.FrameCount, FrameDurationMS: job.Params.FrameDurationMS, OutputFormat: job.Params.OutputFormat, Background: job.Params.Background,
 			ResponseModel: job.Params.ResponseModel, ResponseBackground: job.Params.ResponseBackground, IdempotencyKey: idempotencyKey,
@@ -1088,59 +1245,54 @@ func (s *Service) resumeMediaDelivery(ctx context.Context, job media.Job, key cl
 	return resumed, nil
 }
 
-// ImageJobAssetID checks availability without reading, decoding or encoding
-// the image. An empty ID means the completed job has no remaining result.
-func (s *Service) ImageJobAssetID(ctx context.Context, job media.Job) (string, error) {
+// ImageJobAssetIDs checks availability without reading or encoding payloads.
+func (s *Service) ImageJobAssetIDs(ctx context.Context, job media.Job) ([]string, error) {
 	if job.Status != media.StatusCompleted || job.ResultAssetID == "" {
-		return "", nil
+		return nil, nil
 	}
 	if s.mediaAssets == nil {
-		return "", errors.New("媒体存储未配置")
+		return nil, errors.New("媒体存储未配置")
 	}
-	asset, body, err := s.mediaAssets.OpenImage(ctx, job.ResultAssetID)
-	if errors.Is(err, mediaapp.ErrAssetNotFound) {
-		return "", nil
+	var ids []string
+	for _, id := range job.ImageAssetIDs() {
+		asset, body, err := s.mediaAssets.OpenImage(ctx, id)
+		if errors.Is(err, mediaapp.ErrAssetNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		body.Close()
+		ids = append(ids, asset.ID)
 	}
-	if err != nil {
-		return "", err
-	}
-	defer body.Close()
-	return asset.ID, nil
+	return ids, nil
 }
 
-// ImageJobOutput reads the delivered image (nil before delivery) and the
-// usage estimate of a job.
-func (s *Service) ImageJobOutput(ctx context.Context, job media.Job) (*ImageJobImage, map[string]any, error) {
-	if job.ResultAssetID == "" {
-		return nil, nil, nil
-	}
-	if s.mediaAssets == nil {
-		return nil, nil, errors.New("媒体存储未配置")
-	}
+func (s *Service) readJobImage(ctx context.Context, id string, budget int64) (*ImageJobImage, error) {
 	result := &ImageJobImage{Missing: true}
-	asset, body, err := s.mediaAssets.OpenImage(ctx, job.ResultAssetID)
+	asset, body, err := s.mediaAssets.OpenImage(ctx, id)
 	switch {
 	case errors.Is(err, mediaapp.ErrAssetNotFound):
 		// Still delivered and billed: it stays in the usage estimate at the default size.
 	case err != nil:
-		return nil, nil, err
+		return nil, err
 	default:
 		defer body.Close()
-		if asset.SizeBytes > imageResultMaxBytes {
-			return nil, nil, errors.New("图片结果超过读取限制")
+		if asset.SizeBytes > budget {
+			return nil, errors.New("图片结果超过读取限制")
 		}
 		var buf bytes.Buffer
-		limit := int64(imageResultMaxBytes)
+		limit := budget
 		if asset.SizeBytes > 0 {
 			limit = asset.SizeBytes
 			buf.Grow(int(limit) + bytes.MinRead + 1)
 		}
 		n, err := buf.ReadFrom(io.LimitReader(body, limit+1))
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		if n == 0 || n > imageResultMaxBytes || asset.SizeBytes > 0 && n != asset.SizeBytes {
-			return nil, nil, errors.New("图片结果大小异常")
+		if n == 0 || n > budget || asset.SizeBytes > 0 && n != asset.SizeBytes {
+			return nil, errors.New("图片结果大小异常")
 		}
 		data := buf.Bytes()
 		result = &ImageJobImage{Data: data, MIMEType: asset.MIMEType}
@@ -1148,9 +1300,32 @@ func (s *Service) ImageJobOutput(ctx context.Context, job media.Job) (*ImageJobI
 			result.Width, result.Height = config.Width, config.Height
 		}
 	}
+	return result, nil
+}
+
+// ImageJobOutputs preserves call order even when a gallery file has expired.
+func (s *Service) ImageJobOutputs(ctx context.Context, job media.Job) ([]*ImageJobImage, map[string]any, error) {
+	if job.ResultAssetID == "" {
+		return nil, nil, nil
+	}
+	if s.mediaAssets == nil {
+		return nil, nil, errors.New("媒体存储未配置")
+	}
+	var results []*ImageJobImage
+	var sizes []image.Point
+	budget := int64(imageResultMaxBytes)
+	for _, id := range job.ImageAssetIDs() {
+		result, err := s.readJobImage(ctx, id, budget)
+		if err != nil {
+			return nil, nil, err
+		}
+		budget -= int64(len(result.Data))
+		results = append(results, result)
+		sizes = append(sizes, image.Pt(result.Width, result.Height))
+	}
 	var usage map[string]any
 	if adapter, ok := s.providers.AsyncImages(accountdomain.Provider(job.Provider)); ok {
-		usage = adapter.ImageUsage(job.Prompt, job.InputImageCount, job.Quality, []image.Point{image.Pt(result.Width, result.Height)})
+		usage = adapter.ImageUsage(job.Prompt, job.InputImageCount, job.Quality, sizes)
 	}
-	return result, usage, nil
+	return results, usage, nil
 }

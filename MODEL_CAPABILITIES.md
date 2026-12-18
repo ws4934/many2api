@@ -135,21 +135,23 @@ Build 从上游 `/v1/models` 同步模型。以下条目是代码的已知模型
 
 | 模型 | 实际通路／引擎 | 编辑输入图上限 | API 目标输出 `n` | 蒙版／可恢复任务 | 账号条件 |
 |---|---|---:|---|---|---|
-| `gpt-image-2` | Web 对话模型 `gpt-5-3` 的图片工具 | 8 | 1–10；单次上游 1 张 | 支持蒙版；可恢复任务 | 账号目录中该对话模型启用生图工具 |
+| `gpt-image-2` | Web 对话模型 `gpt-5-3` 的图片工具 | 8 | 1–10；同一会话请求多图 | 支持蒙版；可恢复任务 | 账号目录中该对话模型启用生图工具 |
 | `gpt-image-2.5` | Web `gpt-6`，其次 `auto` | 8 | 同上 | 同上 | 账号有可用的图片工具 |
 | `gpt-image-2.5-flare` | 与 Web `gpt-image-2.5` 同一通路 | 8 | 同上 | 同上 | 兼容别名，不能强制 Flare 引擎 |
 | `gpt-image-2.5-sunburst` | 与 Web `gpt-image-2.5` 同一通路 | 8 | 同上 | 同上 | 兼容别名，不能强制 Sunburst 引擎 |
-| `gpt-image-2.6` | Web `gpt-6`，其次 `auto` | 8 | 1–10；单次上游 1 张 | 静态图支持蒙版；可恢复任务 | 账号有可用的图片工具；GIF 见下文 |
+| `gpt-image-2.6` | Web `gpt-6`，其次 `auto` | 8 | 1–10；同一会话请求多图 | 静态图支持蒙版；可恢复任务 | 账号有可用的图片工具；GIF 见下文 |
 | `gpt-image-2.6-flare` | 与 Web `gpt-image-2.6` 同一通路 | 8 | 同上 | 同上 | 兼容别名，不能强制 Flare 引擎 |
 | `gpt-image-2.6-sunburst` | 与 Web `gpt-image-2.6` 同一通路 | 8 | 同上 | 同上 | 兼容别名，不能强制 Sunburst 引擎 |
-| `codex-gpt-image-2` | Codex Images API：`gpt-image-2` | 8 | 1–10；网关拆分单图 | 支持蒙版；无可恢复上游任务 | 付费套餐 |
+| `codex-gpt-image-2` | Codex Images API：`gpt-image-2` | 8 | 1–10；原生批量优先 | 支持蒙版；无可恢复上游任务 | 付费套餐 |
 | `codex-gpt-image-2.5` | Codex Images API：`gpt-image-2.5` | 8 | 同上 | 同上 | 付费套餐 |
 | `codex-gpt-image-2.5-flare` | Codex Images API：`gpt-image-2.5-flare` | 8 | 同上 | 同上 | 付费套餐 |
 | `codex-gpt-image-2.5-sunburst` | Codex Images API：`gpt-image-2.5-sunburst` | 8 | 同上 | 同上 | 付费套餐 |
-| `codex-gpt-image-2.6-flare` | Codex Images API：`gpt-image-2.6-flare` | 8 | 1–10；网关拆分单图 | 静态图支持蒙版；无可恢复上游任务 | 付费套餐；GIF 还需上游开放权限 |
+| `codex-gpt-image-2.6-flare` | Codex Images API：`gpt-image-2.6-flare` | 8 | 1–10；原生批量优先 | 静态图支持蒙版；无可恢复上游任务 | 付费套餐；GIF 还需上游开放权限 |
 | `codex-gpt-image-2.6-sunburst` | Codex Images API：`gpt-image-2.6-sunburst` | 8 | 同上 | 同上 | 同上 |
 
 共同规则：
+
+- Web 用提示词请求独立图片，实际张数由上游决定。可恢复任务支持 `tools[0].n`，每个结果单独归档。Codex 使用同步接口的 `n`；仅明确拒绝批量参数时降级为同账号串行生成。部分出图按实际交付数计费，不自动补齐。
 
 - 超过 8 张保留前 8 张；**有蒙版时只能有 1 张输入图**。蒙版不是第 2 张参考图。
 - 静态图支持网关 SSE，但当前实现不提供真正的中间预览图，`partial_images` 不代表能获得逐步画面。

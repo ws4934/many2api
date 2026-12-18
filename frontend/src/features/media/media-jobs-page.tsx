@@ -293,7 +293,7 @@ export function MediaJobsPage() {
                     <TableCell>
                       <div className="space-y-0.5 text-xs">
                         <span className="block truncate" title={formatSpec(job)}>{formatSpec(job)}</span>
-                        {job.requestedImages && <span className="block text-[11px] text-muted-foreground">{t("media.jobs.imageCount", { delivered: job.deliveredImages, requested: job.requestedImages })}</span>}
+                        {job.requestedImages && <span className="block text-[11px] text-muted-foreground">{t(job.imageBatch ? "media.jobs.batchCount" : "media.jobs.imageCount", { delivered: job.deliveredImages, requested: job.requestedImages })}</span>}
                         {job.kind === "video" ? <span className="block text-[11px] text-muted-foreground">{t("media.jobs.seconds", { count: job.seconds })}</span> : null}
                       </div>
                     </TableCell>
@@ -374,9 +374,10 @@ export function MediaJobsPage() {
 
 function JobDetails({ job, providers, locale }: { job: MediaJobDTO; providers?: ProviderDTO[]; locale: string }) {
   const { t } = useTranslation();
+  const pool = job.imageScheduling;
   const missing = (job.deliveredImages ?? 0) - job.assetIds.length;
   const transfer: Array<[string, ReactNode]> = job.requestedImages ? [
-    [t("media.jobs.outputCount"), t("media.jobs.imageCount", { delivered: job.deliveredImages, requested: job.requestedImages })],
+    [t("media.jobs.outputCount"), t(job.imageBatch ? "media.jobs.batchCount" : "media.jobs.imageCount", { delivered: job.deliveredImages, requested: job.requestedImages })],
     [t("media.images.request"), <span key="request" className="font-mono">{job.requestId}</span>],
   ] : [
     [t("media.jobs.downloaded"), formatTransfer(job)],
@@ -412,6 +413,14 @@ function JobDetails({ job, providers, locale }: { job: MediaJobDTO; providers?: 
           </div>
         ))}
       </dl>
+      {pool && (
+        <div className="flex flex-wrap gap-x-5 gap-y-1 rounded-md bg-muted/50 px-3 py-2 tabular-nums">
+          <span className="font-medium">{job.phase === "waiting_account" ? t("media.jobs.phases.waiting_account") : t("media.jobs.queueWait", { time: formatElapsed(pool.waitMs) })}</span>
+          <span>{t("media.jobs.busyAccounts", { count: pool.busy })}</span>
+          <span>{t("media.jobs.coolingAccounts", { count: pool.cooling })}</span>
+          <span>{t("media.jobs.quotaBlocked", { count: pool.quotaBlocked })}</span>
+        </div>
+      )}
       <div className="space-y-1">
         <p className="text-muted-foreground">{t("media.prompt")}</p>
         <p className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-muted/50 px-3 py-2">{job.prompt || "-"}</p>
@@ -467,6 +476,7 @@ function SummaryItem({ icon: Icon, label, value, tone }: { icon: LucideIcon; lab
 
 function formatElapsed(ms?: number): string {
   if (ms == null) return "–";
+  if (ms < 1000) return `${ms} ms`;
   const seconds = Math.floor(ms / 1000);
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }

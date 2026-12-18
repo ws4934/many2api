@@ -993,14 +993,14 @@ function ImagePanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
     updateRecords((current) => current.map((record) => record.id === id ? { ...record, ...patch } : record));
   }
 
-  async function startImageJobs(record: ImageHistoryRecord, key: string): Promise<void> {
+  async function startImageJobs(record: ImageHistoryRecord, key: string, batch: boolean): Promise<void> {
     setSubmittingRecordId(record.id);
     const jobIds: string[] = [];
     try {
-      for (let index = 0; index < record.params.count && mounted.current; index += 1) {
+      for (let index = 0; index < (batch ? 1 : record.params.count) && mounted.current; index += 1) {
         const requestId = imageJobRequestId(record.id, index);
         try {
-          jobIds.push(await submitImageJob({ apiKey: key, accountId, model: record.model, prompt: record.prompt, params: record.params, requestId, imageURLs: record.imageURLs }));
+          jobIds.push(await submitImageJob({ apiKey: key, accountId, model: record.model, prompt: record.prompt, params: batch ? record.params : { ...record.params, count: 1 }, requestId, imageURLs: record.imageURLs }));
         } catch (error) {
           const detail = describeError(error);
           const errorDetail = { ...detail, requestId: detail.requestId ?? requestId };
@@ -1037,7 +1037,7 @@ function ImagePanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
     }
     updateRecords((current) => [record, ...current]);
     if (record.params.outputFormat !== "svg" && usesImageJobs(routes)) {
-      void startImageJobs(record, apiKey);
+      void startImageJobs(record, apiKey, routes.every((route) => route.provider === "chatgpt"));
       return;
     }
     mutation.reset();
@@ -1200,8 +1200,9 @@ function ImageJobPoller({ record, apiKey, onSettle }: { record: ImageHistoryReco
       const images: ImageResult[] = [];
       for (const [index, state] of states.entries()) {
         if (!state.succeeded) continue;
-        if (state.assetId) {
-          images.push({ url: mediaAssetPath("image", state.assetId) });
+        const ids = state.assetIds ?? (state.assetId ? [state.assetId] : []);
+        if (ids.length) {
+          images.push(...ids.map((id) => ({ url: mediaAssetPath("image", id) })));
           continue;
         }
         try {

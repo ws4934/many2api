@@ -251,13 +251,14 @@ type LocalMediaConfig struct {
 }
 
 type RoutingConfig struct {
-	StickyTTL        Duration `yaml:"stickyTTL"`
-	CooldownBase     Duration `yaml:"cooldownBase"`
-	CooldownMax      Duration `yaml:"cooldownMax"`
-	CapacityWait     Duration `yaml:"capacityWait"`
-	MaxAttempts      int      `yaml:"maxAttempts"`
-	VideoMaxAttempts int      `yaml:"videoMaxAttempts"`
-	PreferFreeBuild  bool     `yaml:"preferFreeBuild"`
+	StickyTTL         Duration `yaml:"stickyTTL"`
+	CooldownBase      Duration `yaml:"cooldownBase"`
+	CooldownMax       Duration `yaml:"cooldownMax"`
+	CapacityWait      Duration `yaml:"capacityWait"`
+	ImageCapacityWait Duration `yaml:"imageCapacityWait"`
+	MaxAttempts       int      `yaml:"maxAttempts"`
+	VideoMaxAttempts  int      `yaml:"videoMaxAttempts"`
+	PreferFreeBuild   bool     `yaml:"preferFreeBuild"`
 	// MarkBuildChatDeniedAsReauth 为 true 时，Build chat 权限拒绝标 reauthRequired，默认 false。
 	MarkBuildChatDeniedAsReauth bool     `yaml:"markBuildChatDeniedAsReauth"`
 	AccountIsolatedConnections  bool     `yaml:"accountIsolatedConnections"`
@@ -733,6 +734,9 @@ func (c Config) Validate() error {
 	if c.Routing.StickyTTL.Value() <= 0 || c.Routing.StickyTTL.Value() > maxRoutingTTL || c.Routing.CooldownBase.Value() <= 0 || c.Routing.CooldownMax.Value() < c.Routing.CooldownBase.Value() || c.Routing.CooldownMax.Value() > maxRoutingCooldown || c.Routing.CapacityWait.Value() <= 0 || c.Routing.CapacityWait.Value() > maxRoutingCapacityWait || (c.Routing.MaxAttempts < unlimitedRoutingAttempts || c.Routing.MaxAttempts == 0 || c.Routing.MaxAttempts > maxRoutingAttempts) || (c.Routing.VideoMaxAttempts < unlimitedRoutingAttempts || c.Routing.VideoMaxAttempts == 0 || c.Routing.VideoMaxAttempts > maxRoutingAttempts) {
 		return errors.New("routing 配置无效")
 	}
+	if c.Routing.ImageCapacityWait.Value() <= 0 || c.Routing.ImageCapacityWait.Value() > 2*time.Minute {
+		return errors.New("routing.imageCapacityWait 必须大于 0 且不超过 120 秒")
+	}
 	if c.Routing.SegmentedMinCandidates < 100 || c.Routing.SegmentedMinCandidates > 1000000 ||
 		c.Routing.SegmentedWindowSize < 8 || c.Routing.SegmentedWindowSize > 256 ||
 		c.Routing.SegmentedWindowSize > c.Routing.SegmentedMinCandidates {
@@ -994,6 +998,7 @@ func defaultConfig() Config {
 			CooldownBase:                Duration(30 * time.Second),
 			CooldownMax:                 Duration(30 * time.Minute),
 			CapacityWait:                Duration(500 * time.Millisecond),
+			ImageCapacityWait:           Duration(30 * time.Second),
 			MaxAttempts:                 999,
 			VideoMaxAttempts:            999,
 			MarkBuildChatDeniedAsReauth: false,

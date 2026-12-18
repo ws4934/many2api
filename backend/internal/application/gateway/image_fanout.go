@@ -57,11 +57,18 @@ func (s *Service) drawImageBatches(ctx context.Context, count int, parallel bool
 		if !parallel || !extra {
 			outcomes = outcomes[:1]
 		}
+		var direct *Result
 		var wait sync.WaitGroup
 		for index := range outcomes {
 			wait.Go(func() {
 				outcome := &outcomes[index]
 				outcome.result, outcome.err = draw(ctx, batchCount, extra)
+				// No aggregation is needed when the first native submission
+				// covered the whole request. Keep its streaming body and finalizer.
+				if !parallel && submitted == 0 && outcome.err == nil && outcome.result.imageBatchSize == count {
+					direct = outcome.result
+					return
+				}
 				if outcome.err == nil && auditRequestSucceeded(outcome.result.StatusCode, "") {
 					outcome.body, outcome.err = io.ReadAll(io.LimitReader(outcome.result.Body, maxFannedImageBody+1))
 					if outcome.err == nil && len(outcome.body) > maxFannedImageBody {
@@ -85,6 +92,9 @@ func (s *Service) drawImageBatches(ctx context.Context, count int, parallel bool
 			})
 		}
 		wait.Wait()
+		if direct != nil {
+			return direct, nil
+		}
 		extra = false
 		for _, outcome := range outcomes {
 			switch {

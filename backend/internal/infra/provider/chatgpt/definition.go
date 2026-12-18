@@ -1,7 +1,6 @@
 package chatgpt
 
 import (
-	"slices"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
@@ -52,7 +51,7 @@ func (a *Adapter) Definition() provider.Definition {
 			AuthType: account.AuthTypeOAuth, Import: true, Refresh: true, RedirectOAuth: true,
 		},
 		Conversation: provider.ConversationSurface{Responses: true, ChatCompletions: true, Messages: true},
-		Media:        provider.MediaSurface{ImageGeneration: true, ImageEdit: true, TTS: true, STT: true, SingleImagePerRequest: true},
+		Media:        provider.MediaSurface{ImageGeneration: true, ImageEdit: true, TTS: true, STT: true},
 		// SessionIdentity keeps a client session on one account, whose ChatGPT
 		// conversation a follow-up request then continues.
 		Inference: provider.InferencePolicy{Usage: provider.UsageEstimated, RetryForbiddenAsEgress: true, SessionIdentity: true},
@@ -110,7 +109,14 @@ func (a *Adapter) TierOrder(string) []account.WebTier { return nil }
 // on paid plans.
 func (a *Adapter) NormalizeAccountModelCapabilities(models []string, _ *account.Billing, credential account.Credential) []string {
 	capable := a.imageCapableFromCache(credential.ID, models)
-	result := append(slices.Clip(models), TTSModel, STTModel)
+	// A remote catalog entry must not bypass the native paid-plan gate.
+	result := make([]string, 0, len(models)+len(imageModels)+len(codexImageModels)+2)
+	for _, model := range models {
+		if _, native := codexImageEngine(model); !native {
+			result = append(result, model)
+		}
+	}
+	result = append(result, TTSModel, STTModel)
 	for _, item := range imageModels {
 		if pickImageModel(a.imageCandidates(item.id), capable) != "" {
 			result = append(result, item.id)

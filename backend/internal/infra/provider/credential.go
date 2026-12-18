@@ -209,6 +209,10 @@ type CredentialImportPreparer interface {
 // CredentialMetadata contains non-sensitive display data safely derived from a stored credential.
 // Raw tokens and complete JWT claims must never be exposed through this structure.
 type CredentialMetadata struct {
+	// Workspace and plan from the current login. Never combine one
+	// workspace's identity with another workspace's subscription.
+	WorkspaceID string
+	Plan        string
 	// BuildBotFlagInspected is true only when the Build token was successfully
 	// decrypted and decoded. False means the risk source is unknown, not clean.
 	BuildBotFlagInspected bool

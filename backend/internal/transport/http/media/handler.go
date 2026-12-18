@@ -331,7 +331,7 @@ func (h *Handler) jobDTO(job mediadomain.Job) mediaJobDTO {
 	}
 	assetID, assetIDs, assetURLs := "", []string{}, []string{}
 	requested, delivered := 0, 0
-	if result := job.Params.SyncImage; result != nil {
+	if result := job.Params.ImageResults(); result != nil {
 		requested, delivered = result.Requested, result.Delivered
 		for _, id := range result.AssetIDs {
 			assetIDs = append(assetIDs, id)
@@ -348,8 +348,13 @@ func (h *Handler) jobDTO(job mediadomain.Job) mediaJobDTO {
 		message = provider.LocalizePublicErrorMessage(http.StatusBadGateway, job.ErrorCode, message)
 	}
 	phase := job.Phase
+	if job.Kind == mediadomain.KindImage && job.Status == mediadomain.StatusFailed {
+		if reason := gateway.ImageSchedulingMessage(job.ErrorCode); reason != "" {
+			phase, message = "scheduling", reason
+		}
+	}
 	switch {
-	case job.ResultMissing || job.Params.SyncImage == nil && job.Status == mediadomain.StatusCompleted && job.ResultAssetID == "" && job.UpstreamURL == "":
+	case job.ResultMissing || job.Params.ImageResults() == nil && job.Status == mediadomain.StatusCompleted && job.ResultAssetID == "" && job.UpstreamURL == "":
 		phase = "expired"
 	case job.Status == mediadomain.StatusCompleted || job.Status == mediadomain.StatusQueued || job.Status == mediadomain.StatusCanceled:
 		phase = string(job.Status)
@@ -361,7 +366,7 @@ func (h *Handler) jobDTO(job mediadomain.Job) mediaJobDTO {
 		end = *job.CompletedAt
 	}
 	return mediaJobDTO{
-		RequestID: job.RequestID, RequestedImages: requested, DeliveredImages: delivered,
+		ImageBatch: job.Params.ImageBatch != nil, ImageScheduling: job.Params.ImageScheduling, RequestID: job.RequestID, RequestedImages: requested, DeliveredImages: delivered,
 		Phase: phase, DownloadAttempt: job.DownloadAttempt, DownloadBytes: job.DownloadBytes, DownloadTotal: job.DownloadTotal, ElapsedMS: max(0, end.Sub(job.CreatedAt).Milliseconds()),
 		ID: job.ID, Kind: string(job.Kind), Provider: job.Provider, Model: job.Model, Operation: string(job.Operation),
 		Prompt: job.Prompt, Status: string(job.Status), Progress: job.DisplayProgress(time.Now()), Seconds: job.Seconds, Size: job.Size, Quality: job.Quality,

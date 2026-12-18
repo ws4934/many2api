@@ -792,3 +792,29 @@ func TestMaxImageCountPersistedAndReloaded(t *testing.T) {
 		t.Fatal("invalid limit applied")
 	}
 }
+
+func TestImageCapacityWaitUpgradeAndValidation(t *testing.T) {
+	cfg := testConfig(t)
+	old := toDomainConfig(cfg)
+	old.Routing.ImageCapacityWait = 0
+	applied := applyDomainConfig(cfg, old)
+	if applied.Routing.ImageCapacityWait.Value() != 30*time.Second {
+		t.Fatal("old settings lost the image wait default")
+	}
+	in := toEditable(applied)
+	in.Routing.ImageCapacityWait = "90s"
+	next, err := mergeEditable(applied, in)
+	if err != nil || toDomainConfig(next).Routing.ImageCapacityWait != 90*time.Second || next.Routing.CapacityWait != cfg.Routing.CapacityWait {
+		t.Fatalf("image wait: %v %v", next.Routing, err)
+	}
+	in.Routing.ImageCapacityWait = ""
+	if compat, err := mergeEditable(next, in); err != nil || compat.Routing.ImageCapacityWait != next.Routing.ImageCapacityWait {
+		t.Fatal("old client overwrote timeout")
+	}
+	for _, bad := range []string{"0s", "121s", "invalid"} {
+		in.Routing.ImageCapacityWait = bad
+		if _, err := mergeEditable(next, in); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}

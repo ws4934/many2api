@@ -191,7 +191,7 @@ func (s *Selector) acquirePinned(ctx context.Context, provider account.Provider,
 		}
 		return nil, err
 	}
-	lease.Billing = candidate.Billing
+	lease.Billing, lease.routingCandidate = candidate.Billing, &candidate
 	lease.QuotaMode = s.effectiveQuotaMode(candidate, quotaMode)
 	return lease, nil
 }

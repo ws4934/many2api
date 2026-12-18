@@ -20,13 +20,14 @@ import (
 // OpenAI's asynchronous image API is the Responses API: POST /v1/responses
 // with the image_generation tool (optionally background: true), then
 // GET /v1/responses/{id} and POST /v1/responses/{id}/cancel. Routes whose
-// provider draws resumable images run it as an image job; each response
-// produces one image, matching the official tool.
+// provider draws resumable images run it as an image job. Web supports
+// the optional tool.n extension; default responses remain single-image.
 
 // imageKeepAlive spaces the SSE comments sent while an image is drawn.
 var imageKeepAlive = 15 * time.Second
 
 type imageGenerationTool struct {
+	Count             *int   `json:"n,omitempty"`
 	Complexity        string `json:"complexity,omitempty"`
 	FrameCount        *int   `json:"frame_count,omitempty"`
 	FrameDurationMS   *int   `json:"frame_duration_ms,omitempty"`
@@ -84,6 +85,9 @@ func decodeImageResponse(data []byte, strict bool) (imageResponseRequest, imageR
 		return r, out, errors.New("exactly one image_generation tool with supported options is required")
 	}
 	t := out.Tool
+	if t.Count != nil && (*t.Count < 1 || *t.Count > 10) {
+		return r, out, errors.New("image_generation.n must be between 1 and 10")
+	}
 	if invalidGIFOptions(t.OutputFormat, r.Stream, t.PartialImages, t.Mask != nil, t.OutputCompression) {
 		return r, out, errGIFOptions
 	}
@@ -243,7 +247,12 @@ func (h *Handler) handleImageResponse(c *gin.Context, body []byte, key clientkey
 	if tool.Mask != nil {
 		mask = string(tool.Mask.ImageURL)
 	}
+	count := 1
+	if tool.Count != nil {
+		count = *tool.Count
+	}
 	job, err := h.gateway.CreateImageJob(ctx, gateway.ImageJobInput{
+		Count:     count,
 		RequestID: requestID, ClientKey: key, PublicModel: model, Prompt: in.Prompt, ImageURLs: in.Images, MaskURL: mask,
 		Size: normalizeImageOption(tool.Size), Quality: normalizeImageOption(tool.Quality),
 		Complexity: normalizeImageOption(tool.Complexity), FrameCount: tool.FrameCount, FrameDurationMS: tool.FrameDurationMS, OutputFormat: normalizeImageOption(tool.OutputFormat), Background: normalizeImageOption(tool.Background),
@@ -325,16 +334,20 @@ func (h *Handler) writeImageStatus(c *gin.Context, job mediadomain.Job) {
 		c.JSON(http.StatusOK, gin.H{"id": job.ID, "status": response["status"], "error": response["error"]})
 		return
 	}
-	id, err := h.gateway.ImageJobAssetID(c.Request.Context(), job)
+	ids, err := h.gateway.ImageJobAssetIDs(c.Request.Context(), job)
 	if err != nil {
 		writeOpenAIError(c, http.StatusServiceUnavailable, "result_unavailable", "Image result unavailable")
 		return
 	}
-	if id == "" {
+	if len(ids) == 0 {
 		c.JSON(http.StatusOK, gin.H{"id": job.ID, "status": "failed", "error": missingImageError()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"id": job.ID, "status": "completed", "asset_id": id})
+	view := gin.H{"id": job.ID, "status": "completed", "asset_id": ids[0]}
+	if job.Params.ImageBatch != nil {
+		view["asset_ids"] = ids
+	}
+	c.JSON(http.StatusOK, view)
 }
 
 // cancelResponse serves POST /v1/responses/{id}/cancel. Only image jobs can be
@@ -356,7 +369,7 @@ func (h *Handler) cancelResponse(c *gin.Context) {
 }
 
 func (h *Handler) writeImageResponse(c *gin.Context, job mediadomain.Job) {
-	result, usage, err := h.gateway.ImageJobOutput(c.Request.Context(), job)
+	result, usage, err := h.gateway.ImageJobOutputs(c.Request.Context(), job)
 	if err != nil {
 		writeOpenAIError(c, http.StatusServiceUnavailable, "result_unavailable", "Image result unavailable")
 		return
@@ -370,7 +383,7 @@ func imageCallID(job mediadomain.Job) string {
 
 // imageResponseObject renders a job as an OpenAI Response with its
 // image_generation_call; result is nil until the image is delivered.
-func imageResponseObject(job mediadomain.Job, result *gateway.ImageJobImage, usage map[string]any) gin.H {
+func imageResponseObject(job mediadomain.Job, results []*gateway.ImageJobImage, usage map[string]any) gin.H {
 	status := "failed"
 	switch job.Status {
 	case mediadomain.StatusQueued:
@@ -394,7 +407,68 @@ func imageResponseObject(job mediadomain.Job, result *gateway.ImageJobImage, usa
 		quality = "auto"
 	}
 	output := []any{}
-	call := gin.H{"id": imageCallID(job), "type": "image_generation_call", "status": "failed", "result": nil}
+	for index, result := range results {
+		output = append(output, imageOutputItem(job, result, index, format, background, quality))
+	}
+	var call gin.H
+	if len(results) == 0 && job.Status != mediadomain.StatusQueued && job.Status != mediadomain.StatusCanceled {
+		call = imageOutputItem(job, nil, 0, format, background, quality)
+		output = append(output, call)
+	}
+	var problem any
+	if status == "failed" {
+		code := "server_error"
+		message := provider.LocalizePublicErrorMessage(http.StatusBadGateway, job.ErrorCode, job.ErrorMessage)
+		switch job.ErrorCode {
+		case "invalid_request":
+			code, message = "invalid_prompt", provider.LocalizePublicErrorMessage(http.StatusBadRequest, job.ErrorCode, job.ErrorMessage)
+		case provider.ContentPolicyViolation:
+			code, message = "image_content_policy_violation", provider.ContentPolicyMessage
+			if call != nil {
+				call["error"] = gin.H{"code": provider.ContentPolicyViolation, "type": "invalid_request_error", "message": message, "param": nil}
+			}
+		case "submission_uncertain":
+			message = "上游可能已接收图片生成请求，但结果暂时无法确认，请查询任务状态，避免重复提交。"
+		case "rate_limited":
+			code, message = "rate_limit_exceeded", provider.LocalizePublicErrorMessage(http.StatusTooManyRequests, job.ErrorCode, job.ErrorMessage)
+		}
+		problem = gin.H{"code": code, "message": message}
+	}
+	model := params.ResponseModel
+	if model == "" {
+		model = job.Model
+	}
+	var usageValue any
+	if status == "completed" && usage != nil {
+		usageValue = usage
+	}
+	tool := gin.H{"type": "image_generation", "model": job.Model, "size": job.Size, "quality": job.Quality, "background": params.Background, "output_format": params.OutputFormat}
+	if params.ImageBatch != nil {
+		tool["n"] = params.ImageCount()
+	}
+	if params.Complexity != "" {
+		tool["complexity"] = params.Complexity
+	}
+	for name, value := range map[string]*int{"frame_count": params.FrameCount, "frame_duration_ms": params.FrameDurationMS} {
+		if value != nil {
+			tool[name] = *value
+		}
+	}
+	return gin.H{
+		"id": job.ID, "object": "response", "created_at": job.CreatedAt.Unix(), "status": status,
+		"background": params.ResponseBackground, "error": problem, "incomplete_details": nil, "instructions": nil,
+		"metadata": gin.H{}, "model": model, "output": output, "parallel_tool_calls": false,
+		"tool_choice": gin.H{"type": "image_generation"}, "store": true, "usage": usageValue,
+		"tools": []any{tool},
+	}
+}
+
+func imageOutputItem(job mediadomain.Job, result *gateway.ImageJobImage, index int, format, background, quality string) gin.H {
+	id := imageCallID(job)
+	if index > 0 {
+		id = fmt.Sprintf("%s_%d", id, index)
+	}
+	call := gin.H{"id": id, "type": "image_generation_call", "status": "failed", "result": nil}
 	switch {
 	case result != nil && result.Missing:
 		call["error"] = missingImageError()
@@ -416,55 +490,10 @@ func imageResponseObject(job mediadomain.Job, result *gateway.ImageJobImage, usa
 			call["status"] = "generating"
 		}
 	}
-	// A queued or canceled job has not started its call.
-	if result != nil || (job.Status != mediadomain.StatusQueued && job.Status != mediadomain.StatusCanceled) {
-		output = append(output, call)
-	}
-	var problem any
-	if status == "failed" {
-		code := "server_error"
-		message := provider.LocalizePublicErrorMessage(http.StatusBadGateway, job.ErrorCode, job.ErrorMessage)
-		switch job.ErrorCode {
-		case "invalid_request":
-			code, message = "invalid_prompt", provider.LocalizePublicErrorMessage(http.StatusBadRequest, job.ErrorCode, job.ErrorMessage)
-		case provider.ContentPolicyViolation:
-			code, message = "image_content_policy_violation", provider.ContentPolicyMessage
-			call["error"] = gin.H{"code": provider.ContentPolicyViolation, "type": "invalid_request_error", "message": message, "param": nil}
-		case "submission_uncertain":
-			message = "上游可能已接收图片生成请求，但结果暂时无法确认，请查询任务状态，避免重复提交。"
-		case "rate_limited":
-			code, message = "rate_limit_exceeded", provider.LocalizePublicErrorMessage(http.StatusTooManyRequests, job.ErrorCode, job.ErrorMessage)
-		}
-		problem = gin.H{"code": code, "message": message}
-	}
-	model := params.ResponseModel
-	if model == "" {
-		model = job.Model
-	}
-	var usageValue any
-	if status == "completed" && usage != nil {
-		usageValue = usage
-	}
-	tool := gin.H{"type": "image_generation", "model": job.Model, "size": job.Size, "quality": job.Quality, "background": params.Background, "output_format": params.OutputFormat}
-	if params.Complexity != "" {
-		tool["complexity"] = params.Complexity
-	}
-	for name, value := range map[string]*int{"frame_count": params.FrameCount, "frame_duration_ms": params.FrameDurationMS} {
-		if value != nil {
-			tool[name] = *value
-		}
-	}
-	return gin.H{
-		"id": job.ID, "object": "response", "created_at": job.CreatedAt.Unix(), "status": status,
-		"background": params.ResponseBackground, "error": problem, "incomplete_details": nil, "instructions": nil,
-		"metadata": gin.H{}, "model": model, "output": output, "parallel_tool_calls": false,
-		"tool_choice": gin.H{"type": "image_generation"}, "store": true, "usage": usageValue,
-		"tools": []any{tool},
-	}
+	return call
 }
 
-// streamImageResponse emits the official Responses event sequence for one
-// image_generation_call while the job runs. There are no partial images.
+// Additional calls start only once the number of delivered images is known.
 func (h *Handler) streamImageResponse(c *gin.Context, key clientkeydomain.Key, job mediadomain.Job) {
 	ctx := c.Request.Context()
 	c.Header("Content-Type", "text/event-stream")
@@ -509,10 +538,10 @@ func (h *Handler) streamImageResponse(c *gin.Context, key clientkeydomain.Key, j
 	}
 	var final gin.H
 	if err == nil {
-		var result *gateway.ImageJobImage
+		var results []*gateway.ImageJobImage
 		var usage map[string]any
-		if result, usage, err = h.gateway.ImageJobOutput(ctx, job); err == nil {
-			final = imageResponseObject(job, result, usage)
+		if results, usage, err = h.gateway.ImageJobOutputs(ctx, job); err == nil {
+			final = imageResponseObject(job, results, usage)
 		}
 	}
 	if err != nil {
@@ -526,9 +555,18 @@ func (h *Handler) streamImageResponse(c *gin.Context, key clientkeydomain.Key, j
 	}
 	markGenerating()
 	// A result removed from storage leaves the call failed inside a completed response.
-	if item, _ := output[0].(gin.H); item["status"] == "completed" {
-		send("response.image_generation_call.completed", gin.H{"output_index": 0, "item_id": id})
+	for index, raw := range output {
+		item := raw.(gin.H)
+		callID := item["id"]
+		if index > 0 {
+			send("response.output_item.added", gin.H{"output_index": index, "item": gin.H{"id": callID, "type": "image_generation_call", "status": "in_progress", "result": nil}})
+			send("response.image_generation_call.in_progress", gin.H{"output_index": index, "item_id": callID})
+			send("response.image_generation_call.generating", gin.H{"output_index": index, "item_id": callID})
+		}
+		if item["status"] == "completed" {
+			send("response.image_generation_call.completed", gin.H{"output_index": index, "item_id": callID})
+		}
+		send("response.output_item.done", gin.H{"output_index": index, "item": item})
 	}
-	send("response.output_item.done", gin.H{"output_index": 0, "item": output[0]})
 	send("response.completed", gin.H{"response": final})
 }

@@ -219,6 +219,19 @@ func (r *MediaAssetRepository) ListProtectedMediaAssetIDs(ctx context.Context) (
 			protected[id] = struct{}{}
 		}
 	}
+	// A batch may have archived siblings before its final result is committed.
+	var batchParams []string
+	if err := r.db.db.WithContext(ctx).Model(&mediaJobModel{}).Where("kind = ? AND status = ?", media.KindImage, media.StatusInProgress).Pluck("params_json", &batchParams).Error; err != nil {
+		return nil, err
+	}
+	for _, raw := range batchParams {
+		var p media.JobParams
+		if json.Unmarshal([]byte(raw), &p) == nil && p.ImageBatch != nil {
+			for _, id := range p.ImageBatch.AssetIDs {
+				protected[id] = struct{}{}
+			}
+		}
+	}
 	var ticketAssetIDs []string
 	now := time.Now().UTC()
 	if err := r.db.db.WithContext(ctx).Model(&mediaUploadTicketModel{}).
@@ -464,7 +477,11 @@ func (r *MediaJobRepository) UpdateMediaJob(ctx context.Context, value media.Job
 	}
 	// InputJSON and InputImageCount are immutable creation metadata. Progress and
 	// terminal updates must not resend a multi-megabyte Base64 payload.
-	result := query.Select("phase", "download_attempt", "download_bytes", "download_total", "request_id", "client_key_name", "account_id", "account_name", "egress_node_id", "egress_node_name", "egress_scope", "egress_mode", "provider", "model", "model_route_id", "upstream_model", "prompt", "seconds", "size", "quality", "status", "progress", "progress_started_at", "upstream_url", "result_asset_id", "checkpoint_json", "submitted", "content_type", "error_code", "error_message", "lease_until", "claim_token", "updated_at", "completed_at", "usage_recorded_at", "price_id", "pricing_model", "price_ticks").Updates(updates)
+	columns := []string{"phase", "download_attempt", "download_bytes", "download_total", "request_id", "client_key_name", "account_id", "account_name", "egress_node_id", "egress_node_name", "egress_scope", "egress_mode", "provider", "model", "model_route_id", "upstream_model", "prompt", "seconds", "size", "quality", "status", "progress", "progress_started_at", "upstream_url", "result_asset_id", "checkpoint_json", "submitted", "content_type", "error_code", "error_message", "lease_until", "claim_token", "updated_at", "completed_at", "usage_recorded_at", "price_id", "pricing_model", "price_ticks"}
+	if value.Kind == media.KindImage && (value.Params.ImageScheduling != nil || value.Params.ImageBatch != nil) {
+		columns = append(columns, "params_json")
+	}
+	result := query.Select(columns).Updates(updates)
 	if result.Error != nil {
 		return result.Error
 	}

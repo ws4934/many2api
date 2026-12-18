@@ -52,7 +52,7 @@ func (s *Selector) nextSegmentedActiveRequest(provider account.Provider, upstrea
 
 func (s *Selector) acquireSegmentedCandidates(ctx context.Context, values []account.RoutingCandidate, indexes []int, quotaMode string, tierOrder []account.WebTier, request segmentedSelectorActiveRequest, materialFailures *credentialMaterialFailureTracker) (*accountLease, error) {
 	startedAt := time.Now()
-	_, _, _, capacityWait := s.routingConfig()
+	capacityWait := s.requestCapacityWait(ctx)
 	waitDeadline := time.Now().Add(capacityWait)
 	windowsScanned := 0
 	candidatesScanned := 0

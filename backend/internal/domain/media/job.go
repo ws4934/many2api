@@ -71,17 +71,59 @@ const (
 	VideoOperationExtend   VideoOperation = "extend"
 )
 
-// SyncImageResult is a terminal snapshot. It has no executable inputs,
-// upstream checkpoint or reservation of its own.
-type SyncImageResult struct {
+// ImageResults keeps delivery counts even when an archived file expires.
+type ImageResults struct {
 	Requested int      `json:"requested"`
 	Delivered int      `json:"delivered"`
 	AssetIDs  []string `json:"asset_ids,omitempty"`
 }
 
-// JobParams are immutable execution and image-output options.
+// ImageScheduling describes the last saturated pool in the request's scope.
+// WaitMS is cumulative across pre-submission retries, never generation time.
+type ImageScheduling struct {
+	WaitMS       int64 `json:"waitMs"`
+	Busy         int   `json:"busy"`
+	Cooling      int   `json:"cooling"`
+	QuotaBlocked int   `json:"quotaBlocked"`
+}
+
+// ImageBatch stores the output cursor for crash recovery. QuoteTicks[n-1]
+// is the submission-time quote for n delivered images, including edit inputs.
+type ImageBatch struct {
+	ImageResults
+	Limit      int     `json:"limit,omitempty"`
+	Next       int     `json:"next,omitempty"`
+	QuoteTicks []int64 `json:"quote_ticks,omitempty"`
+}
+
+func (p JobParams) ImageResults() *ImageResults {
+	if p.ImageBatch != nil {
+		return &p.ImageBatch.ImageResults
+	}
+	return p.SyncImage
+}
+func (p JobParams) ImageCount() int {
+	if p.ImageBatch != nil {
+		return max(1, p.ImageBatch.Requested)
+	}
+	return 1
+}
+
+func (j Job) ImageAssetIDs() []string {
+	if result := j.Params.ImageResults(); result != nil {
+		return result.AssetIDs
+	}
+	if j.ResultAssetID != "" {
+		return []string{j.ResultAssetID}
+	}
+	return nil
+}
+
+// JobParams groups execution options and image output metadata.
 type JobParams struct {
-	SyncImage *SyncImageResult `json:"sync_image,omitempty"`
+	ImageBatch      *ImageBatch      `json:"image_batch,omitempty"`
+	ImageScheduling *ImageScheduling `json:"image_scheduling,omitempty"`
+	SyncImage       *ImageResults    `json:"sync_image,omitempty"`
 	// Empty on existing xAI jobs. Polling must retain the creation dialect after restart.
 	VideoProtocol string `json:"video_protocol,omitempty"`
 	VideoPath     string `json:"video_path,omitempty"`

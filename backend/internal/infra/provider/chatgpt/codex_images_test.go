@@ -216,3 +216,100 @@ func TestCodexModelsAreNotImageJobs(t *testing.T) {
 		t.Fatal("AsyncImageModel")
 	}
 }
+
+func TestCodexNativeImageBatches(t *testing.T) {
+	png := base64.StdEncoding.EncodeToString(testPNG())
+	item := `{"b64_json":"` + png + `"}`
+	for _, tc := range []struct {
+		name    string
+		status  int
+		body    string
+		calls   []int
+		outputs int
+	}{
+		{"generate", 200, `{"data":[` + item + "," + item + `]}`, []int{2}, 2},
+		{"edit", 200, `{"data":[` + item + "," + item + `]}`, []int{2}, 2},
+		{"partial", 200, `{"data":[` + item + `]}`, []int{2}, 1},
+		{"corrupt", 200, `{"data":[{"b64_json":"?"},` + item + `]}`, []int{2}, 1},
+		{"rejected", 400, `{"error":{"param":"n","code":"unsupported_value","message":"n must be 1"}}`, []int{2, 1, 1}, 2},
+		{"count limit", 422, `{"detail":[{"loc":["body","n"],"type":"less_than_equal","ctx":{"le":1}}]}`, []int{2, 1, 1}, 2},
+		{"unrelated limit", 422, `{"detail":[{"loc":["body","images"],"type":"less_than_equal","ctx":{"le":1}}]}`, []int{2}, 0},
+		{"other", 400, `{"error":{"param":"quality","message":"invalid quality"}}`, []int{2}, 0},
+		{"unknown", 502, `{"detail":"n must be 1"}`, []int{2}, 0},
+		{"empty", 200, `{"data":[]}`, []int{2}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					N      int
+					Images []map[string]string
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				if tc.name == "edit" && (len(body.Images) != 1 || r.URL.Path != "/backend-api/codex/images/edits") {
+					t.Error("missing edit inputs")
+				}
+				calls = append(calls, body.N)
+				if body.N == 1 {
+					_, _ = w.Write([]byte(`{"data":[` + item + `]}`))
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			a, assets := newTestAdapter(t, server)
+			c := testCredential(t, a, credentials{AccessToken: "AT"})
+			var response *provider.Response
+			var err error
+			if tc.name == "edit" {
+				response, err = a.EditImage(t.Context(), provider.ImageEditRequest{Credential: c, Model: "codex-gpt-image-2.6-sunburst", Count: 2, Prompt: "fox", ImageURLs: []string{"data:image/png;base64," + png}})
+			} else {
+				response, err = a.GenerateImage(t.Context(), provider.ImageGenerationRequest{Credential: c, Model: "codex-gpt-image-2.6-sunburst", Count: 2, Prompt: "fox"})
+			}
+			if !slices.Equal(calls, tc.calls) || assets.saved != tc.outputs {
+				t.Fatalf("calls=%v saved=%d err=%v", calls, assets.saved, err)
+			}
+			if tc.outputs == 0 {
+				if err == nil && response.StatusCode < 400 {
+					t.Fatal("empty generation succeeded")
+				}
+				if response != nil {
+					response.Body.Close()
+				}
+				return
+			}
+			if err != nil || response.QuotaUnits != tc.outputs {
+				t.Fatalf("result err=%v", err)
+			}
+			if data := decodeBody(t, response)["data"].([]any); len(data) != tc.outputs {
+				t.Fatalf("got %d outputs", len(data))
+			}
+		})
+	}
+}
+
+func TestWebBatchWaitsForDistinctOutputs(t *testing.T) {
+	previous := imagePollInterval
+	imagePollInterval = time.Millisecond
+	defer func() { imagePollInterval = previous }()
+	polls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		polls++
+		if polls == 1 {
+			_, _ = w.Write([]byte(`{"is_generating":true,"mapping":{"a":{"message":{"author":{"role":"tool"},"content":{"asset_pointer":"file-service://file_first01"}}}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"is_generating":false,"mapping":{"a":{"message":{"author":{"role":"tool"},"content":{"asset_pointer":"file-service://file_first01"}}},"b":{"message":{"author":{"role":"user"},"content":{"asset_pointer":"file-service://file_input01"}}},"c":{"message":{"author":{"role":"assistant"},"content":{"asset_pointer":"file-service://file_second2"}}}}}`))
+	}))
+	defer server.Close()
+	a, _ := newTestAdapter(t, server)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	ids, err := a.image.pollImageBatch(ctx, wireAccount{Token: "AT"}, "conv", nil, 3)
+	if err != nil || polls != 2 || !slices.Equal(ids, []string{"file_first01", "file_second2"}) {
+		t.Fatalf("refs=%v polls=%d err=%v", ids, polls, err)
+	}
+}

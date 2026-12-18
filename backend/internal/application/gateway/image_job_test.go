@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -342,8 +343,8 @@ func TestImageJobDeliversTheImageAndBillsItsReservedQuote(t *testing.T) {
 	if err != nil || asset.Origin.JobID != job.ID || asset.Origin.Operation != string(audit.OperationImage) || asset.Origin.AccountID != f.accounts[0].ID {
 		t.Fatalf("asset origin = %#v err = %v", asset.Origin, err)
 	}
-	result, usage, err := f.service.ImageJobOutput(context.Background(), stored)
-	if err != nil || result == nil || result.Width != 1 || usage["output_tokens"] == nil {
+	result, usage, err := f.service.ImageJobOutputs(context.Background(), stored)
+	if err != nil || len(result) != 1 || result[0].Width != 1 || usage["output_tokens"] == nil {
 		t.Fatalf("output = %#v, usage %v, err %v", result, usage, err)
 	}
 }
@@ -885,8 +886,140 @@ func (s inconsistentImageStore) OpenImage(context.Context, string) (media.Asset,
 func TestImageJobDoesNotReturnTruncatedImages(t *testing.T) {
 	for _, size := range []int64{2, 4, imageResultMaxBytes + 1} {
 		service := Service{mediaAssets: inconsistentImageStore{size: size}}
-		if _, _, err := service.ImageJobOutput(t.Context(), media.Job{ResultAssetID: "result"}); err == nil {
+		if _, _, err := service.ImageJobOutputs(t.Context(), media.Job{ResultAssetID: "result"}); err == nil {
 			t.Errorf("accepted mismatched asset size %d", size)
 		}
+	}
+}
+
+func TestBatchJobSettlesPartialDeliveryAtOriginalPrice(t *testing.T) {
+	f := newImageJobFixture(t, 1)
+	ctx := t.Context()
+	in := ImageJobInput{Prompt: "fox", Count: 3, ClientKey: f.key, PublicModel: "gpt-image-2", IdempotencyKey: "batch"}
+	job := f.create(t, in)
+	if _, reserved := f.billing(t); reserved != 1200000000 {
+		t.Fatalf("reserved=%d", reserved)
+	}
+	in.Count = 2
+	if _, err := f.service.CreateImageJob(ctx, in); !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("count missing from hash: %v", err)
+	}
+	f.setPrice(t, "1.00")
+	f.service.processMediaJob(ctx, job.ID)
+	final := f.job(t, job.ID)
+	if final.Status != media.StatusCompleted || len(final.ImageAssetIDs()) != 1 || final.Params.ImageBatch.Requested != 3 || final.Params.ImageBatch.Delivered != 1 || len(f.adapter.Calls()) != 3 {
+		t.Fatalf("job=%+v calls=%v", final, f.adapter.Calls())
+	}
+	if billed, reserved := f.billing(t); billed != 400000000 || reserved != 0 {
+		t.Fatalf("billed=%d reserved=%d", billed, reserved)
+	}
+	if audit := f.auditsByEvent(t)[imageEventID(job)]; audit.MediaOutputImages != 1 || audit.EstimatedCostInUSDTicks != 400000000 {
+		t.Fatalf("wrong audit=%+v", audit)
+	}
+}
+
+type nativeChatGPTBatch struct{ *asyncImageAdapter }
+
+func (a *nativeChatGPTBatch) GenerateImage(_ context.Context, r provider.ImageGenerationRequest) (*provider.Response, error) {
+	a.record(fmt.Sprintf("%s:%d", r.Model, r.Count))
+	return &provider.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"data":[{"url":"https://example.test/a"},{"url":"https://example.test/b"}]}`)), QuotaUnits: 2}, nil
+}
+
+func TestChatGPTNativeBatchReachesAdapterOnce(t *testing.T) {
+	for _, model := range []string{"gpt-image-2", "codex-gpt-image-2.6-sunburst"} {
+		f := newImageJobFixture(t, 1)
+		f.service.providers = provider.NewRegistry(&nativeChatGPTBatch{f.adapter})
+		res, err := f.service.GenerateImage(t.Context(), ImageInput{ClientKey: f.key, RequestID: "batch-generate", Prompt: "fox", PublicModel: model, Count: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(readFanned(t, res).Data) != 2 || !slices.Equal(f.adapter.Calls(), []string{model + ":3"}) {
+			t.Fatalf("%s calls=%v", model, f.adapter.Calls())
+		}
+		records := f.auditsByEvent(t)
+		if len(records) != 1 {
+			t.Fatalf("unexpected billing events: %d", len(records))
+		}
+		for _, r := range records {
+			if r.MediaOutputImages != 2 {
+				t.Fatalf("delivered %d", r.MediaOutputImages)
+			}
+		}
+	}
+}
+
+func (f *imageJobFixture) interruptedBatch(t *testing.T) (media.Job, string) {
+	t.Helper()
+	ctx := t.Context()
+	job := f.create(t, ImageJobInput{Count: 2})
+	claimed := f.crashAfter(t, job.ID, `{"submitted":true,"upstream_id":"conv","outputs":["file-a","file-b"]}`)
+	asset, err := f.service.mediaAssets.SaveImage(media.WithOrigin(ctx, media.JobOrigin(job, "image")), f.adapter.image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := claimed.Params.ImageBatch
+	part.Next, part.Delivered, part.AssetIDs = 1, 1, []string{asset.ID}
+	return claimed, asset.ID
+}
+
+func TestBatchRecoverySettlesArchivedImageWhenAccountIsGone(t *testing.T) {
+	f := newImageJobFixture(t, 1)
+	ctx := t.Context()
+	job, first := f.interruptedBatch(t)
+	job.AccountID = 0
+	if err := f.jobs.UpdateMediaJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	f.service.processMediaJob(ctx, job.ID)
+	done := f.job(t, job.ID)
+	if done.Status != media.StatusCompleted || done.ResultAssetID != first || done.Submitted || done.Checkpoint != "{}" || done.ErrorCode != "" || len(f.adapter.Calls()) != 0 {
+		t.Fatalf("status=%s result=%s submitted=%v checkpoint=%q error=%s calls=%v", done.Status, done.ResultAssetID, done.Submitted, done.Checkpoint, done.ErrorCode, f.adapter.Calls())
+	}
+	if billed, reserved := f.billing(t); billed != 400000000 || reserved != 0 {
+		t.Fatalf("billed=%d reserved=%d", billed, reserved)
+	}
+	if audit := f.auditsByEvent(t)[imageEventID(job)]; audit.MediaOutputImages != 1 || audit.StatusCode != http.StatusOK {
+		t.Fatalf("wrong audit=%+v", audit)
+	}
+	if _, err := f.service.RetryMediaJob(ctx, job.ID, "retry"); !errors.Is(err, ErrMediaJobNotRetryable) {
+		t.Fatalf("partial delivery allowed resubmission: %v", err)
+	}
+}
+
+func TestBatchRecoveryPreservesArchivedSiblings(t *testing.T) {
+	f := newImageJobFixture(t, 1)
+	ctx := t.Context()
+	job, first := f.interruptedBatch(t)
+	if err := f.jobs.UpdateMediaJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	protected, err := f.assets.ListProtectedMediaAssetIDs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := protected[first]; !ok {
+		t.Fatal("in-flight output unprotected")
+	}
+	// A submitted batch must not depend on the current catalog.
+	f.service.models = &failingRoutes{routeResolver: f.service.models}
+	f.service.processMediaJob(ctx, job.ID)
+	done := f.job(t, job.ID)
+	ids, err := f.service.ImageJobAssetIDs(ctx, done)
+	if err != nil || done.Status != media.StatusCompleted || len(ids) != 2 || ids[0] != first || !slices.Equal(f.adapter.Calls(), []string{"fetch"}) {
+		t.Fatalf("recovery ids=%v calls=%v err=%v", ids, f.adapter.Calls(), err)
+	}
+	if billed, reserved := f.billing(t); billed != 800000000 || reserved != 0 {
+		t.Fatalf("billed=%d reserved=%d", billed, reserved)
+	}
+	if err = f.assets.DeleteMediaAsset(ctx, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	remaining, err := f.service.ImageJobAssetIDs(ctx, done)
+	if err != nil || !slices.Equal(remaining, ids[1:]) {
+		t.Fatalf("remaining=%v err=%v", remaining, err)
+	}
+	outputs, _, err := f.service.ImageJobOutputs(ctx, done)
+	if err != nil || len(outputs) != 2 || !outputs[0].Missing || outputs[1].Missing {
+		t.Fatalf("expired sibling lost or reordered usable result: %v", err)
 	}
 }

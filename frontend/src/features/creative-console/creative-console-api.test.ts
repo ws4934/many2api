@@ -139,6 +139,17 @@ describe("image generation body", () => {
     assert.deepEqual(await generateImage({ apiKey: "qa", basicProtocol: false, model: "renamed-web-image", prompt: "combine", params: { count: 1, aspectRatio: "21:9" }, imageURLs, requestId: "req-edit" }), [{ url: "https://example.com/result.png", revisedPrompt: undefined }]);
   });
 
+  it("submits a Web batch once and reads every archived output in order", async (t) => {
+    const fetch = t.mock.method(globalThis, "fetch", async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      assert.equal(body.tools[0].n, 3);
+      return Response.json({ id: "resp_img_batch" });
+    });
+    await submitImageJob({ apiKey: "test", model: "chatgpt/gpt-image-2.6", prompt: "fox", params: { count: 3 } });
+    assert.equal(fetch.mock.callCount(), 1);
+    assert.deepEqual(imageJobState({ status: "completed", asset_id: "a", asset_ids: ["a", "b", "a", ""] }, "req"), { done: true, succeeded: true, assetIds: ["a", "b"] });
+  });
+
   it("retains reference images in durable ChatGPT image submissions", async (t) => {
     t.mock.method(globalThis, "fetch", async (_url: string | URL | Request, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body));

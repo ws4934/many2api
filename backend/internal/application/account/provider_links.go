@@ -49,6 +49,16 @@ func (s *Service) syncAccountIdentity(ctx context.Context, id uint64) error {
 	// SSO Session 补齐或纠正 user_id。ChatGPT 记忆操作还需要工作区 ID。其他 Provider 沿用任一稳定身份字段
 	// 已存在即不重复访问上游的行为。
 	if accountIdentityComplete(value) {
+		if value.Provider == accountdomain.ProviderChatGPT {
+			// A rotated login can report a different plan for the same workspace.
+			// Do not migrate an existing identity to a different workspace.
+			meta := s.credentialMetadata(value)
+			if meta.WorkspaceID == value.TeamID && meta.Plan != "" && meta.Plan != value.Plan {
+				if err := links.UpdateIdentityMetadata(ctx, id, "", "", value.TeamID, meta.Plan); err != nil {
+					return mapRepositoryError(err)
+				}
+			}
+		}
 		return mapRepositoryError(links.ReconcileProviderLinks(ctx, id))
 	}
 	identity, err := adapter.SyncAccountIdentity(ctx, value)
@@ -80,7 +90,7 @@ func (s *Service) syncAccountIdentity(ctx context.Context, id uint64) error {
 }
 
 func accountIdentityComplete(value accountdomain.Credential) bool {
-	if value.Provider == accountdomain.ProviderChatGPT && strings.TrimSpace(value.TeamID) == "" {
+	if value.Provider == accountdomain.ProviderChatGPT && (strings.TrimSpace(value.TeamID) == "" || strings.TrimSpace(value.Plan) == "") {
 		return false
 	}
 	if value.Provider == accountdomain.ProviderWeb {

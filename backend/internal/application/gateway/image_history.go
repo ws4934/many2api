@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -34,7 +35,7 @@ func newImageHistory(ctx context.Context, in ImageInput, edit bool) *imageHistor
 		Kind: media.KindImage, Operation: op, RequestID: in.RequestID,
 		ClientKeyID: in.ClientKey.ID, ClientKeyName: in.ClientKey.Name, ClientIP: requestmeta.ClientIP(ctx),
 		Prompt: diagnostic.Truncate(strings.ReplaceAll(in.Prompt, "\x00", ""), 100000), CreatedAt: time.Now().UTC(),
-		Params: media.JobParams{SyncImage: &media.SyncImageResult{Requested: max(1, in.Count)}},
+		Params: media.JobParams{SyncImage: &media.ImageResults{Requested: max(1, in.Count)}},
 	}}
 }
 
@@ -98,12 +99,14 @@ func (h *imageHistory) observe(r audit.Record, options provider.ImageRequestOpti
 		if j.ErrorCode == "" {
 			j.ErrorCode = "image_generation_failed"
 		}
-		if message == "" {
+		if reason := ImageSchedulingMessage(j.ErrorCode); reason != "" {
+			j.Phase, message = "scheduling", reason
+		} else if message == "" {
 			switch {
 			case r.ErrorCode == "media_postprocessing_failed":
 				message = "图片已生成，但下载或保存失败"
-			case r.ErrorCode == "upstream_quota_exhausted":
-				message = "上游账号额度不足"
+			case r.ErrorCode == "request_canceled":
+				j.Phase, message = "scheduling", "图片请求在等待账号时已取消"
 			case r.StatusCode >= 400:
 				var body []byte
 				if n := len(r.Attempts); n > 0 {
@@ -168,7 +171,13 @@ func (h *imageHistory) save(s *Service, err error) {
 		}
 	} else {
 		j.Status = media.StatusFailed
-		if failure := ProviderUpstreamFailure(err, j.AccountID, j.AccountName); failure != nil && failure.PublicMessage != "" {
+		var post *provider.MediaPostProcessingError
+		if errors.As(err, &post) {
+			j.Phase = "downloading"
+			if post.Stage == provider.MediaPostProcessingStorage {
+				j.Phase = "archiving"
+			}
+		} else if failure := ProviderUpstreamFailure(err, j.AccountID, j.AccountName); failure != nil && failure.PublicMessage != "" {
 			j.ErrorMessage = diagnostic.Text(failure.PublicMessage, 512)
 		} else if message, ok := provider.ErrorPublicMessage(err); ok {
 			j.ErrorMessage = diagnostic.Text(message, 512)
@@ -183,4 +192,26 @@ func (h *imageHistory) save(s *Service, err error) {
 	if err := s.mediaJobs.CreateMediaJob(ctx, j); err != nil {
 		s.logger.Error("image_history_write_failed", "request_id", j.RequestID, "job_id", j.ID, "error", err)
 	}
+}
+
+// ImageSchedulingMessage handles historical rows as well: those stored a
+// generic HTTP 503 message even though no image generation had started.
+func ImageSchedulingMessage(code string) string {
+	switch code {
+	case "upstream_saturated":
+		return "可用账号均达到并发上限，等待空位超时，请稍后重试"
+	case "upstream_cooling":
+		return "可用账号正在冷却"
+	case "upstream_model_cooling":
+		return "可用账号的目标模型正在冷却"
+	case "upstream_quota_exhausted":
+		return "可用账号额度等待恢复"
+	case "upstream_model_unavailable":
+		return "当前账号池不支持该模型"
+	case "upstream_pinned_account_unavailable":
+		return "指定账号不可用"
+	case "client_key_account_scope_unavailable":
+		return "密钥限定范围内没有可用账号"
+	}
+	return ""
 }

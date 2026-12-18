@@ -119,14 +119,17 @@ func (s *Service) processMediaJob(ctx context.Context, id string) {
 	if !claimed {
 		return
 	}
-	// A submitted video is tied to the original upstream. Catalog changes
+	// A submitted job is tied to the original upstream. Catalog changes
 	// must not move its checkpoint to a different model or prevent polling.
 	var route model.Route
 	original := account.Provider(job.Provider)
 	upstream, valid := model.NormalizeUpstreamModel(original, job.UpstreamModel)
-	if job.Kind == media.KindVideo && (job.UpstreamURL != "" || job.Submitted && provider.HasVideoCheckpoint(job.Checkpoint)) && valid {
+	switch {
+	case job.Kind == media.KindImage && valid && (job.Submitted || job.ResultAssetID != ""):
+		route = imageJobRoute(job, upstream)
+	case job.Kind == media.KindVideo && (job.UpstreamURL != "" || job.Submitted && provider.HasVideoCheckpoint(job.Checkpoint)) && valid:
 		route = model.Route{ID: job.ModelRouteID, Provider: original, UpstreamModel: upstream, PublicID: job.Model, Capability: model.CapabilityVideo}
-	} else {
+	default:
 		route, err = s.models.Get(ctx, job.ModelRouteID)
 	}
 	if err != nil && !errors.Is(err, repository.ErrNotFound) {

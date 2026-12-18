@@ -163,3 +163,14 @@ func TestProviderChatGPTSettingsWireShape(t *testing.T) {
 		t.Fatalf("settings response providerChatGPT = %s", data)
 	}
 }
+
+func TestImageWaitRoundTrip(t *testing.T) {
+	var dto settingsConfigDTO
+	if err := json.Unmarshal([]byte(`{"routing":{"capacityWait":"500ms","imageCapacityWait":"40s"}}`), &dto); err != nil {
+		t.Fatal(err)
+	}
+	got := newSettingsResponse(settingsapp.Snapshot{Config: dto.toApplication()}).Config.Routing
+	if got.CapacityWait != "500ms" || got.ImageCapacityWait != "40s" {
+		t.Fatalf("wait settings: %+v", got)
+	}
+}

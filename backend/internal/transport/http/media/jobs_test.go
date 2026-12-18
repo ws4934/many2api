@@ -209,7 +209,7 @@ func TestVideoJobDTOUsesSharedDisplayProgress(t *testing.T) {
 func TestSyncImageHistoryDTO(t *testing.T) {
 	h := NewHandler(mediaapp.NewService(nil, nil, nil, nil, mediaapp.Config{}))
 	now := time.Now().UTC()
-	j := mediadomain.Job{Kind: mediadomain.KindImage, RequestID: "test-request", Status: mediadomain.StatusCompleted, CreatedAt: now.Add(-2 * time.Second), CompletedAt: &now, UsageRecordedAt: &now, Params: mediadomain.JobParams{SyncImage: &mediadomain.SyncImageResult{Requested: 3, Delivered: 2, AssetIDs: []string{"img_first", "img_second"}}}}
+	j := mediadomain.Job{Kind: mediadomain.KindImage, RequestID: "test-request", Status: mediadomain.StatusCompleted, CreatedAt: now.Add(-2 * time.Second), CompletedAt: &now, UsageRecordedAt: &now, Params: mediadomain.JobParams{SyncImage: &mediadomain.ImageResults{Requested: 3, Delivered: 2, AssetIDs: []string{"img_first", "img_second"}}}}
 	dto := h.jobDTO(j)
 	if dto.RequestID != j.RequestID || dto.RequestedImages != 3 || dto.DeliveredImages != 2 || dto.Phase != "completed" || dto.ElapsedMS != 2000 || dto.Retryable || dto.Cancellable || dto.UsagePending || len(dto.AssetURLs) != 2 || dto.AssetURLs[1] != "/v1/media/images/img_second" {
 		t.Fatalf("%+v", dto)
@@ -221,5 +221,17 @@ func TestSyncImageHistoryDTO(t *testing.T) {
 	j.ResultMissing = true
 	if dto := h.jobDTO(j); dto.Phase != "expired" {
 		t.Fatalf("missing: %+v", dto)
+	}
+}
+
+func TestImageSaturationIsSchedulingNotUpstreamFailure(t *testing.T) {
+	j := mediadomain.Job{Kind: mediadomain.KindImage, Status: mediadomain.StatusFailed, ErrorCode: "upstream_saturated", ErrorMessage: "上游服务暂时异常（HTTP 503）"}
+	h := &Handler{}
+	if dto := h.jobDTO(j); dto.Phase != "scheduling" || !strings.Contains(dto.ErrorMessage, "并发上限") || dto.ImageScheduling != nil {
+		t.Fatalf("legacy job: %+v", dto)
+	}
+	j.Params.ImageScheduling = &mediadomain.ImageScheduling{WaitMS: 420, Busy: 4, Cooling: 2, QuotaBlocked: 1}
+	if dto := h.jobDTO(j); dto.ImageScheduling == nil || dto.ImageScheduling.WaitMS != 420 || dto.ImageScheduling.Busy != 4 {
+		t.Fatalf("queue diagnostics: %+v", dto)
 	}
 }

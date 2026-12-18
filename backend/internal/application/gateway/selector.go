@@ -129,6 +129,8 @@ type Selector struct {
 	cooldownBase           time.Duration
 	cooldownMax            time.Duration
 	capacityWait           time.Duration
+	imageCapacityWait      time.Duration
+	imageQueue             imageWaitQueue
 	preferFreeBuild        bool
 	excludeBuildBotFlagged bool
 	segmentedConfig        segmentedSelectorConfig

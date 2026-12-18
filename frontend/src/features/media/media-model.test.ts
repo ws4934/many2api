@@ -110,6 +110,13 @@ describe("media decoders", () => {
     assert.deepEqual(mediaJobActions(sync), { cancel: false, retry: false, resume: false, delete: true, results: true });
   });
 
+  it("distinguishes an account wait from generation progress", () => {
+    const imageScheduling = { waitMs: 502, busy: 3, cooling: 1, quotaBlocked: 2 };
+    const queued = mediaJobSchema.parse({ ...jobPayload, phase: "waiting_account", status: "in_progress", imageScheduling });
+    assert.deepEqual(queued.imageScheduling, imageScheduling);
+    assert.equal(mediaProgress(queued), null);
+  });
+
   it("rejects unknown statuses and kinds", () => {
     assert.throws(() => mediaJobSchema.parse({ ...jobPayload, status: "paused" }));
     assert.throws(() => mediaJobSchema.parse({ ...jobPayload, kind: "audio" }));

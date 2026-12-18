@@ -353,8 +353,8 @@ func (s *Service) AdminListJobs(ctx context.Context, page, pageSize int, search 
 	}
 	var ids []string
 	for _, job := range jobs {
-		if sync := job.Params.SyncImage; sync != nil {
-			ids = append(ids, sync.AssetIDs...)
+		if results := job.Params.ImageResults(); results != nil {
+			ids = append(ids, results.AssetIDs...)
 		} else if job.Status == mediadomain.StatusCompleted && job.ResultAssetID != "" {
 			ids = append(ids, job.ResultAssetID)
 		}
@@ -382,7 +382,7 @@ func (s *Service) AdminListJobs(ctx context.Context, page, pageSize int, search 
 		return true, nil
 	}
 	for i, job := range jobs {
-		if result := job.Params.SyncImage; result != nil {
+		if result := job.Params.ImageResults(); result != nil {
 			// Gallery cleanup can expire one image without invalidating the rest.
 			visible := *result
 			visible.AssetIDs = nil
@@ -395,7 +395,13 @@ func (s *Service) AdminListJobs(ctx context.Context, page, pageSize int, search 
 					visible.AssetIDs = append(visible.AssetIDs, id)
 				}
 			}
-			jobs[i].Params.SyncImage = &visible
+			if batch := job.Params.ImageBatch; batch != nil {
+				copy := *batch
+				copy.ImageResults = visible
+				jobs[i].Params.ImageBatch = &copy
+			} else {
+				jobs[i].Params.SyncImage = &visible
+			}
 			jobs[i].ResultMissing = len(result.AssetIDs) > 0 && len(visible.AssetIDs) == 0
 			continue
 		}

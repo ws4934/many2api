@@ -85,13 +85,14 @@ const defaultAccountName = "ChatGPT account"
 // credentials is a decrypted ChatGPT login: the tokens plus the provider state
 // stored encrypted beside them.
 type credentials struct {
-	AccessToken    string
-	RefreshToken   string
-	IDToken        string
-	ClientProfile  string
-	DeviceID       string
-	SessionID      string
-	BrowserProfile string
+	AccessToken                string
+	RefreshToken               string
+	IDToken                    string
+	ClientProfile              string
+	DeviceID                   string
+	SessionID                  string
+	BrowserProfile             string
+	WorkspaceID, WorkspacePlan string // resolved for authenticated API calls, not persisted in credential state
 	// ExpiresAt is the access token expiry; it is not part of the state.
 	ExpiresAt time.Time
 }
@@ -138,6 +139,7 @@ func (a *Adapter) decrypt(credential account.Credential) (credentials, error) {
 		return credentials{}, errors.New("stored ChatGPT state is invalid")
 	}
 	c := credentialsOf(accessToken, refreshToken, state)
+	c.WorkspaceID, c.WorkspacePlan = effectiveWorkspace(credential, c)
 	if !credential.ExpiresAt.IsZero() {
 		c.ExpiresAt = credential.ExpiresAt
 	}
@@ -160,24 +162,30 @@ func (a *Adapter) encryptState(c credentials) (string, error) {
 // envelope ("credentials"), sub2api exports (Platform "openai", Type "oauth"),
 // CPA Codex files (Type "codex") and this adapter's own export.
 type importRecord struct {
-	Name        string          `json:"name,omitempty"`
-	Credentials *importRecord   `json:"credentials,omitempty"`
-	AT          string          `json:"access_token,omitempty"`
-	AT2         string          `json:"accessToken,omitempty"`
-	Token       string          `json:"token,omitempty"`
-	RT          string          `json:"refresh_token,omitempty"`
-	RT2         string          `json:"refreshToken,omitempty"`
-	IDToken     string          `json:"id_token,omitempty"`
-	Profile     string          `json:"client_profile,omitempty"`
-	Device      string          `json:"oai_device_id,omitempty"`
-	Device2     string          `json:"device_id,omitempty"`
-	Session     string          `json:"oai_session_id,omitempty"`
-	Session2    string          `json:"session_id,omitempty"`
-	Browser     json.RawMessage `json:"browser_profile,omitempty"`
-	Platform    string          `json:"platform,omitempty"`
-	Type        string          `json:"type,omitempty"`
-	UseSIWC     bool            `json:"use_siwc,omitempty"`
-	ClientID    string          `json:"client_id,omitempty"`
+	IDToken2         string          `json:"idToken,omitempty"`
+	AccountID2       json.RawMessage `json:"accountId,omitempty"`
+	Account          json.RawMessage `json:"account,omitempty"`
+	AccountID        json.RawMessage `json:"account_id,omitempty"`
+	ChatGPTAccountID string          `json:"chatgpt_account_id,omitempty"`
+	TeamID           json.RawMessage `json:"team_id,omitempty"`
+	Name             string          `json:"name,omitempty"`
+	Credentials      *importRecord   `json:"credentials,omitempty"`
+	AT               string          `json:"access_token,omitempty"`
+	AT2              string          `json:"accessToken,omitempty"`
+	Token            string          `json:"token,omitempty"`
+	RT               string          `json:"refresh_token,omitempty"`
+	RT2              string          `json:"refreshToken,omitempty"`
+	IDToken          string          `json:"id_token,omitempty"`
+	Profile          string          `json:"client_profile,omitempty"`
+	Device           string          `json:"oai_device_id,omitempty"`
+	Device2          string          `json:"device_id,omitempty"`
+	Session          string          `json:"oai_session_id,omitempty"`
+	Session2         string          `json:"session_id,omitempty"`
+	Browser          json.RawMessage `json:"browser_profile,omitempty"`
+	Platform         string          `json:"platform,omitempty"`
+	Type             string          `json:"type,omitempty"`
+	UseSIWC          bool            `json:"use_siwc,omitempty"`
+	ClientID         string          `json:"client_id,omitempty"`
 }
 
 // ParseImportedCredentials reads one JSON object, a JSON array, {"accounts": [...]},
@@ -255,6 +263,27 @@ var errSkippedRecord = errors.New("not a ChatGPT login")
 // chatgpt2api exports use "type" for the plan, so only these are skipped.
 var cpaOtherTypes = map[string]bool{"claude": true, "gemini": true, "gemini-cli": true, "antigravity": true, "qwen": true, "iflow": true, "kimi": true, "kimi-ai": true, "vertex": true, "aistudio": true, "xai": true, "devin": true, "meta": true}
 
+func (v importRecord) workspaceHint() string {
+	// Some exports use numeric account IDs local to the exporting tool.
+	// They are not ChatGPT workspace IDs and must not break token import.
+	if id := strings.TrimSpace(v.ChatGPTAccountID); id != "" {
+		return id
+	}
+	for _, raw := range []json.RawMessage{v.AccountID, v.AccountID2, v.TeamID} {
+		var id string
+		if len(raw) > 0 && json.Unmarshal(raw, &id) == nil && strings.TrimSpace(id) != "" {
+			return strings.TrimSpace(id)
+		}
+	}
+	var nested struct {
+		ID string `json:"id"`
+	}
+	if len(v.Account) > 0 {
+		_ = json.Unmarshal(v.Account, &nested)
+	}
+	return strings.TrimSpace(nested.ID)
+}
+
 func parseImportRecord(raw json.RawMessage) (provider.CredentialSeed, error) {
 	var head struct{ Platform, Type string }
 	if err := json.Unmarshal(raw, &head); err != nil {
@@ -267,13 +296,14 @@ func parseImportRecord(raw json.RawMessage) (provider.CredentialSeed, error) {
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return provider.CredentialSeed{}, errors.New("invalid credential record")
 	}
+	workspace := v.workspaceHint()
 	name, sub2api, cpa := v.Name, v.Platform != "", v.Type == "codex"
 	if v.Credentials != nil {
 		v = *v.Credentials
 	}
 	c := credentials{
 		AccessToken: provider.FirstNonEmptyFailure(v.AT, v.AT2, v.Token), RefreshToken: provider.FirstNonEmptyFailure(v.RT, v.RT2),
-		IDToken: v.IDToken, ClientProfile: v.Profile, DeviceID: provider.FirstNonEmptyFailure(v.Device, v.Device2), SessionID: provider.FirstNonEmptyFailure(v.Session, v.Session2),
+		IDToken: provider.FirstNonEmptyFailure(v.IDToken, v.IDToken2), ClientProfile: v.Profile, DeviceID: provider.FirstNonEmptyFailure(v.Device, v.Device2), SessionID: provider.FirstNonEmptyFailure(v.Session, v.Session2),
 	}
 	if len(v.Browser) > 0 && string(v.Browser) != "null" {
 		if v.Browser[0] == '"' {
@@ -314,16 +344,20 @@ func parseImportRecord(raw json.RawMessage) (provider.CredentialSeed, error) {
 		c.SessionID = firstUUID()
 	}
 	c.ExpiresAt = tokenExpiry(c.AccessToken)
-	return newSeed(name, c, provider.AccountIdentity{}), nil
+	seed := newSeed(name, c, provider.AccountIdentity{})
+	if seed.TeamID == "" {
+		// Only a lookup hint until PrepareImportedCredential matches the catalog.
+		seed.TeamID = provider.FirstNonEmptyFailure(v.workspaceHint(), workspace)
+	}
+	return seed, nil
 }
 
 // newSeed prefers the upstream identity and falls back to token claims.
 func newSeed(name string, c credentials, identity provider.AccountIdentity) provider.CredentialSeed {
 	claims := claimsIdentity(c.AccessToken, c.IDToken)
 	identity.UserID = provider.FirstNonEmptyFailure(identity.UserID, claims.UserID)
-	identity.TeamID = provider.FirstNonEmptyFailure(identity.TeamID, claims.TeamID)
 	identity.Email = provider.FirstNonEmptyFailure(identity.Email, claims.Email)
-	identity.Plan = provider.FirstNonEmptyFailure(identity.Plan, claims.Plan)
+	identity.TeamID, identity.Plan = resolveWorkspace(claims, identity.TeamID, identity.Plan)
 	key := "chatgpt|" + provider.FirstNonEmptyFailure(c.RefreshToken, c.AccessToken)
 	if identity.UserID != "" {
 		key = "chatgpt|" + identity.UserID + "|" + identity.TeamID
@@ -341,7 +375,7 @@ func (a *Adapter) MarshalCredentials(values []provider.CredentialSeed) ([]byte, 
 	}{Accounts: make([]importRecord, 0, len(values))}
 	for _, value := range values {
 		c := credentialsOf(value.AccessToken, value.RefreshToken, value.State)
-		record := importRecord{Name: value.Name, AT: c.AccessToken, RT: c.RefreshToken, IDToken: c.IDToken, Profile: c.ClientProfile, Device: c.DeviceID, Session: c.SessionID}
+		record := importRecord{ChatGPTAccountID: value.TeamID, Name: value.Name, AT: c.AccessToken, RT: c.RefreshToken, IDToken: c.IDToken, Profile: c.ClientProfile, Device: c.DeviceID, Session: c.SessionID}
 		if c.BrowserProfile != "" {
 			record.Browser, _ = json.Marshal(c.BrowserProfile)
 		}
@@ -367,6 +401,7 @@ func (a *Adapter) PrepareImportedCredential(ctx context.Context, seed provider.C
 		c.ExpiresAt = seed.ExpiresAt
 	}
 	pending := pendingCredential(ctx, seed.SourceKey)
+	pending.TeamID = seed.TeamID
 	refreshed := false
 	refresh := func() error {
 		// ChatGPT spends the submitted refresh token as it answers, so the
@@ -558,21 +593,6 @@ func tokenExpiry(token string) time.Time {
 	return time.Time{}
 }
 
-// claimsIdentity reads the OpenAI auth and profile claims of the tokens.
-func claimsIdentity(tokens ...string) provider.AccountIdentity {
-	var out provider.AccountIdentity
-	for _, token := range tokens {
-		claims := tokenClaims(token)
-		auth, _ := claims["https://api.openai.com/auth"].(map[string]any)
-		profile, _ := claims["https://api.openai.com/profile"].(map[string]any)
-		out.UserID = provider.FirstNonEmptyFailure(out.UserID, aiString(auth, "chatgpt_user_id", "user_id"))
-		out.TeamID = provider.FirstNonEmptyFailure(out.TeamID, aiString(auth, "chatgpt_account_id"))
-		out.Plan = provider.FirstNonEmptyFailure(out.Plan, aiString(auth, "chatgpt_plan_type"))
-		out.Email = provider.FirstNonEmptyFailure(out.Email, aiString(profile, "email"), aiString(claims, "email"))
-	}
-	return out
-}
-
 func (a *Adapter) getJSON(ctx context.Context, w wireAccount, method, path string, body any) (map[string]any, error) {
 	r, err := a.image.do(ctx, method, path, w, body, nil, false)
 	if err != nil {
@@ -595,6 +615,8 @@ func (a *Adapter) call(ctx context.Context, credential account.Credential, c cre
 }
 
 func (a *Adapter) identity(ctx context.Context, credential account.Credential, c credentials) (provider.AccountIdentity, error) {
+	claims := claimsIdentity(c.AccessToken, c.IDToken)
+	wanted := provider.FirstNonEmptyFailure(claims.TeamID, credential.TeamID)
 	var out provider.AccountIdentity
 	err := a.call(ctx, credential, c, func(ctx context.Context, w wireAccount) error {
 		me, err := a.getJSON(ctx, w, http.MethodGet, "/backend-api/me", nil)
@@ -610,10 +632,8 @@ func (a *Adapter) identity(ctx context.Context, credential account.Credential, c
 			return err
 		}
 		catalog, _ := accounts["accounts"].(map[string]any)
-		def, _ := catalog["default"].(map[string]any)
-		acct, _ := def["account"].(map[string]any)
-		out.Plan = aiString(acct, "plan_type")
-		out.TeamID = aiString(acct, "account_id", "id")
+		out.TeamID, out.Plan = workspaceIdentity(catalog, wanted)
+		out.TeamID, out.Plan = resolveWorkspace(claims, out.TeamID, out.Plan)
 		return nil
 	})
 	return out, err
@@ -625,16 +645,18 @@ func (a *Adapter) CredentialMetadata(credential account.Credential) provider.Cre
 	if err != nil {
 		return provider.CredentialMetadata{}
 	}
+	metadata := provider.CredentialMetadata{WorkspaceID: c.WorkspaceID, Plan: c.WorkspacePlan}
 	switch {
 	case c.RefreshToken == "":
-		return provider.CredentialMetadata{CredentialKind: "accessToken"}
+		metadata.CredentialKind = "accessToken"
 	case c.ClientProfile == codexProfile:
-		return provider.CredentialMetadata{CredentialKind: "codex"}
+		metadata.CredentialKind = "codex"
 	case c.ClientProfile == oauthProfile:
-		return provider.CredentialMetadata{CredentialKind: "platform"}
+		metadata.CredentialKind = "platform"
 	default:
-		return provider.CredentialMetadata{CredentialKind: "otherClient", RefreshUnsupported: true}
+		metadata.CredentialKind, metadata.RefreshUnsupported = "otherClient", true
 	}
+	return metadata
 }
 
 func (a *Adapter) SyncAccountIdentity(ctx context.Context, credential account.Credential) (provider.AccountIdentity, error) {
@@ -642,11 +664,7 @@ func (a *Adapter) SyncAccountIdentity(ctx context.Context, credential account.Cr
 	if err != nil {
 		return provider.AccountIdentity{}, err
 	}
-	identity, err := a.identity(ctx, credential, c)
-	if err == nil && identity.TeamID == "" {
-		identity.TeamID = claimsIdentity(c.AccessToken, c.IDToken).TeamID
-	}
-	return identity, err
+	return a.identity(ctx, credential, c)
 }
 
 func (a *Adapter) ListModels(ctx context.Context, credential account.Credential) ([]string, error) {

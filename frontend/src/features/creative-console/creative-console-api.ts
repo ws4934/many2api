@@ -138,10 +138,10 @@ function imageOutputOptions(params: ImageParams) {
   return params.outputFormat ? { output_format: params.outputFormat } : {};
 }
 
-// submitImageJob starts one image as a durable job through the Responses
+// submitImageJob starts a durable batch through the Responses
 // image_generation tool in background mode, so it survives leaving the page.
 export async function submitImageJob(input: { apiKey: string; accountId?: string; model: string; prompt: string; params: ImageParams; requestId?: string; imageURLs?: string[] }): Promise<string> {
-  const tool = { type: "image_generation", size: input.params.size || "auto", quality: input.params.quality || "auto", ...imageOutputOptions(input.params) };
+  const tool = { type: "image_generation", ...(input.params.count > 1 ? { n: input.params.count } : {}), size: input.params.size || "auto", quality: input.params.quality || "auto", ...imageOutputOptions(input.params) };
   const prompt = input.imageURLs?.length ? [{ role: "user", content: [{ type: "input_text", text: input.prompt }, ...input.imageURLs.map((url) => ({ type: "input_image", image_url: url }))] }] : input.prompt;
   const payload = await publicApiRequest(input.apiKey, "/responses", { method: "POST", body: { model: input.model, input: prompt, background: true, tools: [tool] }, requestId: input.requestId, idempotencyKey: input.requestId ? `image:${input.requestId}` : undefined, accountId: input.accountId });
   const id = isRecord(payload) && typeof payload.id === "string" ? payload.id : "";
@@ -149,7 +149,7 @@ export async function submitImageJob(input: { apiKey: string; accountId?: string
   return id;
 }
 
-export type ImageJobState = { done: boolean; succeeded: boolean; assetId?: string; error?: ApiErrorDetail };
+export type ImageJobState = { done: boolean; succeeded: boolean; assetId?: string; assetIds?: string[]; error?: ApiErrorDetail };
 
 // requestId is the X-Request-ID the job was submitted with: audits record that, not the job ID.
 export async function getImageJob(input: { apiKey: string; id: string; requestId: string; signal?: AbortSignal }): Promise<ImageJobState> {
@@ -169,6 +169,10 @@ export function imageJobState(payload: unknown, requestId: string): ImageJobStat
   const failed = isRecord(payload) && Array.isArray(payload.output)
     ? payload.output.find((part) => isRecord(part) && part.type === "image_generation_call" && part.status === "failed") : undefined;
   if (status === "completed" && !failed) {
+    if (isRecord(payload) && Array.isArray(payload.asset_ids)) {
+      const assetIds = [...new Set(payload.asset_ids.flatMap((id) => typeof id === "string" && id.trim() ? [id.trim()] : []))];
+      if (assetIds.length) return { done: true, succeeded: true, assetIds };
+    }
     const assetId = isRecord(payload) && typeof payload.asset_id === "string" ? payload.asset_id.trim() : "";
     return { done: true, succeeded: true, ...(assetId ? { assetId } : {}) };
   }

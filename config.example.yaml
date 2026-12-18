@@ -97,6 +97,8 @@ media:
     path: "./data/media"
 
 routing:
+  # 图片生成和编辑等待账号并发名额的上限，独立于普通请求，最长 120 秒。
+  imageCapacityWait: 30s
   # [按需修改] 服务端推理回放缓存：多轮时自动补回客户端未携带的 encrypted_content。
   reasoningReplayEnabled: true
   reasoningReplayTTL: 1h

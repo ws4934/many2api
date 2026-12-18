@@ -60,8 +60,11 @@ func (a *imageToolAdapter) SubmitImage(_ context.Context, request provider.Image
 	return cp, save(cp)
 }
 
-func (a *imageToolAdapter) PollImage(_ context.Context, _ provider.ImageJobRequest, cp provider.ImageCheckpoint) (provider.ImageCheckpoint, error) {
+func (a *imageToolAdapter) PollImage(_ context.Context, request provider.ImageJobRequest, cp provider.ImageCheckpoint) (provider.ImageCheckpoint, error) {
 	cp.Outputs = []string{"file"}
+	if request.Count > 1 {
+		cp.Outputs = append(cp.Outputs, "file2")
+	}
 	return cp, nil
 }
 
@@ -326,5 +329,36 @@ func TestResponsesImageToolDefaultModelAndStream(t *testing.T) {
 	want := "response.created,response.in_progress,response.output_item.added,response.image_generation_call.in_progress,response.image_generation_call.generating,response.image_generation_call.completed,response.output_item.done,response.completed"
 	if strings.Join(names, ",") != want || !isImage(completed) || completed["status"] != "completed" {
 		t.Fatalf("stream events = %v completed = %v", names, completed)
+	}
+}
+
+func TestImageResponseBatch(t *testing.T) {
+	f := newImageToolFixture(t)
+	f.startWorkers(t)
+	request := `{"model":"gpt-image-2","input":"a fox","tools":[{"type":"image_generation","n":2}]}`
+	code, body := f.call(t, "POST", "/v1/responses", request)
+	output, _ := body["output"].([]any)
+	if code != 200 || body["status"] != "completed" || len(output) != 2 {
+		t.Fatalf("%d: %+v", code, body)
+	}
+	first, second := output[0].(map[string]any), output[1].(map[string]any)
+	if first["id"] == second["id"] || first["result"] == nil || second["result"] == nil || body["usage"].(map[string]any)["output_tokens"] != float64(4) {
+		t.Fatalf("invalid calls: %+v", body)
+	}
+	code, view := f.call(t, "GET", "/v1/responses/"+body["id"].(string)+"?view=status", "")
+	ids, _ := view["asset_ids"].([]any)
+	if code != 200 || len(ids) != 2 || ids[0] == ids[1] || ids[0] != view["asset_id"] || view["output"] != nil {
+		t.Fatalf("status: %v", view)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(strings.Replace(request, `"input":`, `"stream":true,"input":`, 1)))
+	req.Header.Set("Content-Type", "application/json")
+	f.router.ServeHTTP(rec, req)
+	if stream := rec.Body.String(); strings.Count(stream, "event: response.output_item.done\n") != 2 || !strings.Contains(stream, `"output_index":1`) || strings.Count(stream, "event: response.completed\n") != 1 {
+		t.Fatalf("stream: %s", stream)
+	}
+	f.gateway.UpdateMaxImageCount(1)
+	if code, _ := f.call(t, "POST", "/v1/responses", request); code != 400 {
+		t.Fatalf("ignored configured count limit: %d", code)
 	}
 }

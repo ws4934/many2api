@@ -27,5 +27,5 @@ func videoParameters(input VideoInput) map[string]any {
 }
 
 func imageJobParameters(input ImageJobInput) map[string]any {
-	return map[string]any{"model": input.PublicModel, "prompt": input.Prompt, "n": 1, "size": input.Size, "quality": input.Quality, "complexity": input.Complexity, "frame_count": input.FrameCount, "frame_duration_ms": input.FrameDurationMS, "output_format": input.OutputFormat, "background": input.Background, "images": input.ImageURLs, "mask": input.MaskURL}
+	return map[string]any{"model": input.PublicModel, "prompt": input.Prompt, "n": max(1, input.Count), "size": input.Size, "quality": input.Quality, "complexity": input.Complexity, "frame_count": input.FrameCount, "frame_duration_ms": input.FrameDurationMS, "output_format": input.OutputFormat, "background": input.Background, "images": input.ImageURLs, "mask": input.MaskURL}
 }

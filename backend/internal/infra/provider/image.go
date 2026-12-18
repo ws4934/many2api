@@ -86,9 +86,10 @@ type ImageEditAdapter interface {
 	EditImage(ctx context.Context, request ImageEditRequest) (*Response, error)
 }
 
-// ImageJobRequest is one image of a durable image job. A request with
+// ImageJobRequest describes a durable generation batch. A request with
 // ImageURLs is an edit; images and the mask are data URIs or https URLs.
 type ImageJobRequest struct {
+	Count           int
 	Complexity      string
 	FrameCount      *int
 	FrameDurationMS *int
@@ -104,7 +105,7 @@ type ImageJobRequest struct {
 	Background   string
 }
 
-// ImageCheckpoint is the persisted progress of one image. Submitted is saved
+// ImageCheckpoint is the persisted progress of one submission. Submitted is saved
 // before the irreversible request is sent and UpstreamID once the upstream
 // accepted it; Submitted without UpstreamID means the outcome is unknown.
 type ImageCheckpoint struct {
@@ -113,7 +114,7 @@ type ImageCheckpoint struct {
 	Outputs    []string `json:"outputs,omitempty"`
 }
 
-// AsyncImageAdapter draws one image in resumable steps for durable image
+// AsyncImageAdapter draws images in resumable steps for durable image
 // jobs. SubmitImage calls save right before the irreversible send and once
 // the upstream ID is known; a failure while Submitted is unset never reached
 // the upstream, so another account may retry it.
@@ -207,6 +208,24 @@ func (r *Registry) ImageQuotaUnits(value account.Provider, mode string, options 
 		return estimator.ImageQuotaUnits(mode, options)
 	}
 	return 0, false
+}
+
+// ImageQuotaDebit distinguishes a response's count from the window's units.
+// A provider with an estimator can explicitly decline a conversion (e.g.
+// Codex percentages). Refresh that window without subtracting image counts.
+func (r *Registry) ImageQuotaDebit(value account.Provider, mode string, options ImageRequestOptions, reported int) int {
+	estimator, ok := adapterAs[ImageQuotaEstimator](r, value)
+	if !ok {
+		return reported
+	}
+	units, known := estimator.ImageQuotaUnits(mode, options)
+	if !known {
+		return 0
+	}
+	if reported > 0 {
+		return reported
+	}
+	return units
 }
 
 // QuotaPoolMode identifies windows which share one account budget.

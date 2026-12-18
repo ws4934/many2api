@@ -172,6 +172,7 @@ type routingConfigDTO struct {
 	CooldownBase                string                     `json:"cooldownBase"`
 	CooldownMax                 string                     `json:"cooldownMax"`
 	CapacityWait                string                     `json:"capacityWait"`
+	ImageCapacityWait           string                     `json:"imageCapacityWait"`
 	MaxAttempts                 int                        `json:"maxAttempts"`
 	VideoMaxAttempts            int                        `json:"videoMaxAttempts"`
 	PreferFreeBuild             bool                       `json:"preferFreeBuild"`
@@ -296,7 +297,7 @@ func (value settingsConfigDTO) toApplication() settingsapp.EditableConfig {
 		},
 		Routing: settingsapp.RoutingConfig{
 			StickyTTL: value.Routing.StickyTTL, CooldownBase: value.Routing.CooldownBase,
-			CooldownMax: value.Routing.CooldownMax, CapacityWait: value.Routing.CapacityWait, MaxAttempts: value.Routing.MaxAttempts, VideoMaxAttempts: value.Routing.VideoMaxAttempts,
+			CooldownMax: value.Routing.CooldownMax, CapacityWait: value.Routing.CapacityWait, ImageCapacityWait: value.Routing.ImageCapacityWait, MaxAttempts: value.Routing.MaxAttempts, VideoMaxAttempts: value.Routing.VideoMaxAttempts,
 			PreferFreeBuild:             value.Routing.PreferFreeBuild,
 			MarkBuildChatDeniedAsReauth: value.Routing.MarkBuildChatDeniedAsReauth,
 			AccountIsolatedConnections:  value.Routing.AccountIsolatedConnections,
@@ -375,7 +376,7 @@ func newSettingsResponse(value settingsapp.Snapshot) settingsResponse {
 			},
 			Routing: routingConfigDTO{
 				StickyTTL: config.Routing.StickyTTL, CooldownBase: config.Routing.CooldownBase,
-				CooldownMax: config.Routing.CooldownMax, CapacityWait: config.Routing.CapacityWait, MaxAttempts: config.Routing.MaxAttempts, VideoMaxAttempts: config.Routing.VideoMaxAttempts,
+				CooldownMax: config.Routing.CooldownMax, CapacityWait: config.Routing.CapacityWait, ImageCapacityWait: config.Routing.ImageCapacityWait, MaxAttempts: config.Routing.MaxAttempts, VideoMaxAttempts: config.Routing.VideoMaxAttempts,
 				MarkBuildChatDeniedAsReauth: config.Routing.MarkBuildChatDeniedAsReauth,
 				PreferFreeBuild:             config.Routing.PreferFreeBuild,
 				AccountIsolatedConnections:  config.Routing.AccountIsolatedConnections,

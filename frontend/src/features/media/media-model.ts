@@ -9,6 +9,13 @@ export const assetOperations = ["image", "image_edit", "video"] as const;
 
 export const mediaJobSchema = z.object({
   requestId: z.string().optional(),
+  imageScheduling: z.object({
+    waitMs: z.number().nonnegative(),
+    busy: z.number().int().nonnegative(),
+    cooling: z.number().int().nonnegative(),
+    quotaBlocked: z.number().int().nonnegative(),
+  }).optional(),
+  imageBatch: z.boolean().optional(),
   requestedImages: z.number().int().positive().optional(),
   deliveredImages: z.number().int().nonnegative().optional(),
   id: z.string(),
@@ -153,7 +160,7 @@ export function mediaProgress(job: Pick<MediaJobDTO, "phase" | "status" | "downl
   if ((job.status === "in_progress" || job.status === "failed") && job.phase === "downloading") {
     return job.downloadTotal ? Math.min(100, Math.floor(100 * (job.downloadBytes ?? 0) / job.downloadTotal)) : null;
   }
-  if (job.status === "in_progress" && ["archiving", "retrying", "waiting_upload"].includes(job.phase ?? "")) return null;
+  if (job.status === "in_progress" && ["archiving", "retrying", "waiting_upload", "waiting_account"].includes(job.phase ?? "")) return null;
   return Math.max(0, Math.min(100, job.progress));
 }
 

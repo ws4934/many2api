@@ -114,6 +114,7 @@ type RoutingConfig struct {
 	CooldownBase                string
 	CooldownMax                 string
 	CapacityWait                string
+	ImageCapacityWait           string
 	MaxAttempts                 int
 	VideoMaxAttempts            int
 	PreferFreeBuild             bool
@@ -400,6 +401,10 @@ func applyDomainConfig(base config.Config, value settingsdomain.Config) config.C
 	routing := &base.Routing
 	routing.StickyTTL, routing.CooldownBase = config.Duration(value.Routing.StickyTTL), config.Duration(value.Routing.CooldownBase)
 	routing.CooldownMax, routing.CapacityWait = config.Duration(value.Routing.CooldownMax), config.Duration(value.Routing.CapacityWait)
+	// Older snapshots have no image-specific waiting policy.
+	if value.Routing.ImageCapacityWait != 0 {
+		routing.ImageCapacityWait = config.Duration(value.Routing.ImageCapacityWait)
+	}
 	routing.MaxAttempts, routing.VideoMaxAttempts = value.Routing.MaxAttempts, value.Routing.VideoMaxAttempts
 	routing.MarkBuildChatDeniedAsReauth = value.Routing.MarkBuildChatDeniedAsReauth
 	routing.PreferFreeBuild = value.Routing.PreferFreeBuild
@@ -469,7 +474,7 @@ func toDomainConfig(value config.Config) settingsdomain.Config {
 		},
 		Routing: settingsdomain.RoutingConfig{
 			StickyTTL: value.Routing.StickyTTL.Value(), CooldownBase: value.Routing.CooldownBase.Value(),
-			CooldownMax: value.Routing.CooldownMax.Value(), CapacityWait: value.Routing.CapacityWait.Value(), MaxAttempts: value.Routing.MaxAttempts, VideoMaxAttempts: value.Routing.VideoMaxAttempts,
+			CooldownMax: value.Routing.CooldownMax.Value(), CapacityWait: value.Routing.CapacityWait.Value(), ImageCapacityWait: value.Routing.ImageCapacityWait.Value(), MaxAttempts: value.Routing.MaxAttempts, VideoMaxAttempts: value.Routing.VideoMaxAttempts,
 			MarkBuildChatDeniedAsReauth: value.Routing.MarkBuildChatDeniedAsReauth,
 			PreferFreeBuild:             value.Routing.PreferFreeBuild,
 			AccountIsolatedConnections:  value.Routing.AccountIsolatedConnections,
@@ -606,6 +611,9 @@ func mergeEditable(current config.Config, input EditableConfig) (config.Config, 
 		{"accounts.autoCleanReauthInterval", input.Accounts.AutoCleanReauthInterval, func(value config.Duration) { next.Accounts.AutoCleanReauthInterval = value }},
 		{"accounts.autoCleanReauthMinAge", input.Accounts.AutoCleanReauthMinAge, func(value config.Duration) { next.Accounts.AutoCleanReauthMinAge = value }},
 	}
+	if input.Routing.ImageCapacityWait != "" {
+		durations = append(durations, durationInput{"routing.imageCapacityWait", input.Routing.ImageCapacityWait, func(value config.Duration) { next.Routing.ImageCapacityWait = value }})
+	}
 	for _, item := range durations {
 		value, err := time.ParseDuration(strings.TrimSpace(item.value))
 		if err != nil {
@@ -670,7 +678,7 @@ func toEditable(cfg config.Config) EditableConfig {
 		},
 		Routing: RoutingConfig{
 			StickyTTL: cfg.Routing.StickyTTL.String(), CooldownBase: cfg.Routing.CooldownBase.String(),
-			CooldownMax: cfg.Routing.CooldownMax.String(), CapacityWait: cfg.Routing.CapacityWait.String(), MaxAttempts: cfg.Routing.MaxAttempts, VideoMaxAttempts: cfg.Routing.VideoMaxAttempts,
+			CooldownMax: cfg.Routing.CooldownMax.String(), CapacityWait: cfg.Routing.CapacityWait.String(), ImageCapacityWait: cfg.Routing.ImageCapacityWait.String(), MaxAttempts: cfg.Routing.MaxAttempts, VideoMaxAttempts: cfg.Routing.VideoMaxAttempts,
 			MarkBuildChatDeniedAsReauth: cfg.Routing.MarkBuildChatDeniedAsReauth,
 			PreferFreeBuild:             cfg.Routing.PreferFreeBuild,
 			AccountIsolatedConnections:  cfg.Routing.AccountIsolatedConnections,

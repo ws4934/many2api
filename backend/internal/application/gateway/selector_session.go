@@ -13,23 +13,24 @@ import (
 // selectionSession 保存一次下游请求的候选快照和计划。账号切换时复用它，
 // 避免每次失败都重新加载整个账号池、读取并发快照并建堆。
 type selectionSession struct {
-	selector         *Selector
-	provider         account.Provider
-	modelRouteID     uint64
-	upstreamModel    string
-	quotaMode        string
-	quotaUnits       int
-	stickyKey        string
-	values           []account.RoutingCandidate
-	normalCandidates []int
-	probeCandidates  []int
-	normalPlan       *candidatePlan
-	probePlan        *candidatePlan
-	retryAccountID   uint64
-	stickyTried      bool
-	staleCandidates  map[uint64]bool
-	materialFailures credentialMaterialFailureTracker
-	creativePinned   bool
+	selector              *Selector
+	provider              account.Provider
+	modelRouteID          uint64
+	upstreamModel         string
+	quotaMode             string
+	quotaUnits            int
+	stickyKey             string
+	values                []account.RoutingCandidate
+	normalCandidates      []int
+	probeCandidates       []int
+	normalPlan            *candidatePlan
+	probePlan             *candidatePlan
+	retryAccountID        uint64
+	stickyTried           bool
+	staleCandidates       map[uint64]bool
+	materialFailures      credentialMaterialFailureTracker
+	creativePinned        bool
+	cooling, quotaBlocked int
 }
 
 func (s *Selector) beginSelectionSession(ctx context.Context, provider account.Provider, modelRouteID uint64, upstreamModel, quotaMode, affinityKey string, excluded map[uint64]bool, allowQuotaProbe bool) (*selectionSession, error) {
@@ -142,6 +143,7 @@ func (s *Selector) beginSelectionSessionOnNode(ctx context.Context, provider acc
 		session.normalCandidates = append(session.normalCandidates, index)
 	}
 	s.quotaMu.RUnlock()
+	session.cooling, session.quotaBlocked = coolingCandidates+modelCoolingCandidates, quotaCandidates+len(session.probeCandidates)
 
 	if len(session.normalCandidates) > 0 || (allowQuotaProbe && len(session.probeCandidates) > 0) {
 		return session, nil
@@ -257,7 +259,7 @@ func (session *selectionSession) acquireNormal(ctx context.Context, excluded map
 	if len(session.normalCandidates) == 0 {
 		return nil, &SelectionUnavailableError{Reason: SelectionNoAccounts}
 	}
-	_, _, _, capacityWait := session.selector.routingConfig()
+	capacityWait := session.selector.requestCapacityWait(ctx)
 	if !session.stickyTried && session.stickyKey != "" && session.selector.sticky != nil {
 		session.stickyTried = true
 		stickyID, ok, err := session.selector.sticky.Get(ctx, session.stickyKey, time.Now().UTC())

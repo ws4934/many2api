@@ -20,6 +20,17 @@ var (
 )
 
 func (o *OpenAIImage) pollConversation(ctx context.Context, account wireAccount, conversationID string) ([]string, error) {
+	return o.pollImageBatch(ctx, account, conversationID, nil, 1)
+}
+
+// A conversation may publish separate tool records across several polls.
+// Do not wait for a missing sibling once generation has ended.
+func (o *OpenAIImage) pollImageBatch(ctx context.Context, account wireAccount, conversationID string, initial []string, count int) ([]string, error) {
+	found := uniqueStrings(initial)
+	if len(found) >= count {
+		return found[:count], nil
+	}
+	quiet := 0
 	deadline := o.imagePollDeadline(ctx)
 	var lastErr error
 	missing := 0
@@ -28,6 +39,9 @@ func (o *OpenAIImage) pollConversation(ctx context.Context, account wireAccount,
 		var upstream *upstreamError
 		if errors.As(err, &upstream) && upstream.Status == http.StatusNotFound {
 			if missing++; missing >= imagePollMissing {
+				if len(found) > 0 {
+					return found, nil
+				}
 				return nil, err
 			}
 		} else {
@@ -37,16 +51,33 @@ func (o *OpenAIImage) pollConversation(ctx context.Context, account wireAccount,
 			id := ""
 			ids := []string{}
 			collectOpenAIGeneratedImageRefs(value, &id, &ids)
-			if len(ids) > 0 {
-				return uniqueStrings(ids), nil
+			previous := len(found)
+			found = uniqueStrings(append(found, ids...))
+			if len(found) >= count {
+				return found[:count], nil
 			}
-			if terminal := openAIImageTerminalError(value, account.Token); terminal != nil {
-				return nil, terminal
+			terminal := openAIImageTerminalError(value, account.Token)
+			if terminal == nil {
+				terminal = openAIImageTextOnlyError(value, account.Token)
 			}
-			if terminal := openAIImageTextOnlyError(value, account.Token); terminal != nil {
+			if len(found) > 0 {
+				root, _ := value.(map[string]any)
+				generating, known := root["is_generating"].(bool)
+				if previous == len(found) {
+					quiet++
+				} else {
+					quiet = 0
+				}
+				if known && !generating || !known && quiet >= 2 || terminal != nil {
+					return found, nil
+				}
+			}
+			if terminal != nil {
 				return nil, terminal
 			}
 			lastErr = errors.New("upstream response contained no image reference")
+		} else if len(found) > 0 {
+			return found, nil
 		} else if !isRetryableOpenAIError(err) {
 			return nil, err
 		} else {
@@ -63,6 +94,9 @@ func (o *OpenAIImage) pollConversation(ctx context.Context, account wireAccount,
 			case <-time.After(wait):
 			}
 		}
+	}
+	if len(found) > 0 {
+		return found, nil
 	}
 	message := "OpenAI image result polling timed out"
 	if lastErr != nil {

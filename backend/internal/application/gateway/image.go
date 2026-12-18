@@ -126,15 +126,23 @@ func (s *Service) runImages(ctx context.Context, in ImageInput, operation audit.
 	if limit := int(s.maxImageCount.Load()); limit > 0 && in.Count > limit {
 		return nil, &ImageRequestRejectedError{Err: fmt.Errorf("单次最多生成 %d 张图片", limit)}
 	}
+	var admission imageAdmission
 	var history *imageHistory
 	if s.mediaJobs != nil {
 		history = newImageHistory(ctx, in, options.Edit)
-		defer func() { history.attach(s, result, err) }()
+		defer func() {
+			history.job.Params.ImageScheduling = admission.stats
+			history.attach(s, result, err)
+		}()
 	}
 	draw := func(ctx context.Context, count int, extra bool) (*Result, error) {
 		batch := options
 		batch.Count = count
-		return s.executeImage(ctx, in.RequestID, in.ClientKey, in.PublicModel, in.Prompt, operation, capability, supports, execute, batch, in.Method, in.Path, in.Headers, extra, history)
+		wait := &admission
+		if extra {
+			wait = nil
+		}
+		return s.executeImage(ctx, in.RequestID, in.ClientKey, in.PublicModel, in.Prompt, operation, capability, supports, execute, batch, in.Method, in.Path, in.Headers, wait, history)
 	}
 	if in.Count > 1 && !in.Streaming {
 		return s.drawImageBatches(ctx, in.Count, s.fansOutImages(ctx, in.PublicModel), draw)
@@ -156,10 +164,10 @@ func (s *Service) executeImage(
 	method string,
 	path string,
 	headers map[string][]string,
-	// extra marks an image drawn next to its siblings: it
+	// A nil admission marks an image drawn next to its siblings: it
 	// gives up without an audit when no account is free
 	// (errImageAccountsBusy), so the next round can draw it later.
-	extra bool,
+	admission *imageAdmission,
 	history *imageHistory,
 ) (*Result, error) {
 	ctx, parameters := requestparams.Start(ctx, imageParameters(publicModel, prompt, options))
@@ -202,7 +210,7 @@ func (s *Service) executeImage(
 		}
 		return s.providers.ImageQuotaMode(route.Provider, route.UpstreamModel, options.Edit)
 	})
-	if err != nil && extra {
+	if err != nil && admission == nil {
 		return nil, errImageAccountsBusy
 	}
 	if err != nil {
@@ -256,6 +264,7 @@ func (s *Service) executeImage(
 		// derived from resolution/quality compatibility fields.
 		pricingResolution, pricingQuality = "", ""
 	}
+	quote := s.pricing.ImageQuote(route.Provider, pricingModel, pricingResolution, pricingQuality, options.Edit, inputImageCount)
 	reserved := false
 	reservationCount := 0
 	reserveBatch := func(count int) error {
@@ -270,14 +279,7 @@ func (s *Service) executeImage(
 			}
 			reserved = false
 		}
-		var reservation audit.PricingResult
-		var priced bool
-		switch operation {
-		case audit.OperationImage:
-			reservation, priced = s.pricing.QuoteImage(route.Provider, pricingModel, pricingResolution, pricingQuality, count)
-		case audit.OperationImageEdit:
-			reservation, priced = s.pricing.QuoteImageEdit(route.Provider, pricingModel, pricingResolution, pricingQuality, count, inputImageCount)
-		}
+		reservation, priced := quote(count)
 		if priced {
 			var err error
 			reserved, err = s.clientKeys.ReserveBilling(ctx, key, eventID, reservation.CostInUSDTicks, mediaBillingReservationTTL)
@@ -328,10 +330,10 @@ func (s *Service) executeImage(
 			selection, err = s.selector.beginSelectionSessionForKey(ctx, route.Provider, route.ID, route.UpstreamModel, quotaMode, "", excluded, false, key.AccountScope())
 		}
 		if err == nil {
-			lease, err = selection.Acquire(ctx, excluded, false)
+			lease, err = selection.acquireImage(ctx, excluded, key.AccountScope(), admission)
 		}
 		if err != nil {
-			if extra && attempt == 0 {
+			if admission == nil && attempt == 0 {
 				return nil, errImageAccountsBusy
 			}
 			if lastUpstreamFailure != nil && lastCredentialError == nil {
@@ -345,7 +347,9 @@ func (s *Service) executeImage(
 			errorCode := "upstream_unavailable"
 			statusCode := http.StatusServiceUnavailable
 			var selectionFailure *SelectionUnavailableError
-			if errors.As(err, &selectionFailure) {
+			if ctx.Err() != nil {
+				errorCode, statusCode = "request_canceled", 499
+			} else if errors.As(err, &selectionFailure) {
 				errorCode = selectionFailure.Code()
 				statusCode = selectionFailure.HTTPStatus()
 			}
@@ -564,9 +568,7 @@ func (s *Service) executeImage(
 			}
 			quotaOptions := batchOptions
 			quotaOptions.Count = deliveredCount
-			if actualQuota, known := s.providers.ImageQuotaUnits(route.Provider, effectiveQuotaMode, quotaOptions); known && quotaUnits == 0 {
-				quotaUnits = actualQuota
-			}
+			quotaUnits = s.providers.ImageQuotaDebit(route.Provider, effectiveQuotaMode, quotaOptions, quotaUnits)
 			if decrementMode != "" && decrementMode != "weekly" && quotaUnits > 0 {
 				budget := newFinalizationBudget(string(operation), string(route.Provider))
 				var updated bool
@@ -610,14 +612,7 @@ func (s *Service) executeImage(
 			}
 			if billed {
 				record.MediaOutputImages = int64(max(0, deliveredCount))
-				var pricing audit.PricingResult
-				var priced bool
-				switch operation {
-				case audit.OperationImage:
-					pricing, priced = s.pricing.QuoteImage(route.Provider, pricingModel, pricingResolution, pricingQuality, deliveredCount)
-				case audit.OperationImageEdit:
-					pricing, priced = s.pricing.QuoteImageEdit(route.Provider, pricingModel, pricingResolution, pricingQuality, deliveredCount, inputImageCount)
-				}
+				pricing, priced := quote(deliveredCount)
 				if priced {
 					pricing.Apply(&record)
 				}
