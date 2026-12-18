@@ -23,6 +23,10 @@ func TestWebImagePrepareRetryBoundary(t *testing.T) {
 		prepares, submitted, status int
 	}{
 		{"retry once", "{}", 2, 1, 200},
+		{"explicit acknowledgement", `{"status":"ready"}`, 1, 1, 200},
+		{"nested", `{"data":{"conduitToken":"nested"}}`, 1, 1, 200},
+		{"negative", `{"success":false}`, 1, 0, 422},
+		{"error with acknowledgement", `{"success":true,"error":{"message":"blocked"}}`, 1, 0, 422},
 		{"reject quota", `{"error":{"type":"usage_limit_reached","resets_in_seconds":180}}`, 1, 0, 429},
 		{"refusal", `{"detail":"request rejected"}`, 1, 0, 422},
 		{"missing twice", "{}", 2, 0, 0},
@@ -34,6 +38,14 @@ func TestWebImagePrepareRetryBoundary(t *testing.T) {
 				if r.URL.Path == "/backend-api/f/conversation/prepare" && (prepares.Add(1) == 1 || tc.submitted == 0) {
 					_, _ = io.WriteString(w, tc.body)
 					return
+				}
+				if r.URL.Path == "/backend-api/f/conversation" {
+					if tc.name == "explicit acknowledgement" && r.Header.Get("X-Conduit-Token") != "" {
+						t.Error("invented conduit token")
+					}
+					if tc.name == "nested" && r.Header.Get("X-Conduit-Token") != "nested" {
+						t.Error("missing nested token")
+					}
 				}
 				base.Config.Handler.ServeHTTP(w, r)
 			}))
@@ -125,5 +137,44 @@ func TestCodexQuotaRejectionUsesBodyReset(t *testing.T) {
 			t.Fatalf("response=%+v err=%v", res, err)
 		}
 		res.Body.Close()
+	}
+}
+
+func TestWebImageAliasFallsBackBeforeCreateOnly(t *testing.T) {
+	var submits atomic.Int32
+	base := imageUpstream(t, "", 0, &submits)
+	var calls []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/backend-api/f/conversation/prepare" || r.URL.Path == "/backend-api/f/conversation" {
+			var payload struct {
+				Model string `json:"model"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Error(err)
+			}
+			calls = append(calls, payload.Model)
+			if payload.Model == "gpt-6" {
+				_, _ = io.WriteString(w, "{}")
+				return
+			}
+		}
+		base.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	a, _ := newTestAdapter(t, server)
+	a.UpdateConfig(Config{})
+	cred := testCredential(t, a, credentials{AccessToken: "AT"})
+	a.rememberImageCatalog(cred.ID, map[string]bool{"gpt-6": true, "auto": true})
+	res, err := a.GenerateImage(t.Context(), provider.ImageGenerationRequest{Model: "gpt-image-2.6-sunburst", Credential: cred, Prompt: "fox"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if submits.Load() != 1 || !slices.Equal(calls, []string{"gpt-6", "auto", "auto"}) {
+		t.Fatalf("calls=%v submitted=%d", calls, submits.Load())
+	}
+	a.rememberImageCatalog(cred.ID, map[string]bool{"gpt-6": true, "auto": false})
+	if a.retryImageModel(cred.ID, "gpt-image-2.6-sunburst", "gpt-6") != "gpt-6" {
+		t.Fatal("selected a disabled model")
 	}
 }

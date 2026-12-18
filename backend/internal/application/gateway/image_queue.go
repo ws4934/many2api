@@ -10,16 +10,16 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/domain/media"
 )
 
-// Image requests own their wait budget. Each pass through the regular,
+// Media requests own their wait budget. Each pass through the regular,
 // segmented or pinned selector is a non-blocking attempt, not another wait.
-type imageTryKey struct{}
+type mediaTryKey struct{}
 
-func imageTry(ctx context.Context) context.Context {
-	return context.WithValue(ctx, imageTryKey{}, true)
+func mediaTry(ctx context.Context) context.Context {
+	return context.WithValue(ctx, mediaTryKey{}, true)
 }
 
 func (s *Selector) requestCapacityWait(ctx context.Context) time.Duration {
-	if ctx.Value(imageTryKey{}) != nil {
+	if ctx.Value(mediaTryKey{}) != nil {
 		return 0
 	}
 	_, _, _, wait := s.routingConfig()
@@ -34,21 +34,21 @@ func (s *Selector) UpdateImageCapacityWait(d time.Duration) {
 
 // Waiters stay on the request/worker goroutine. The limiter remains the
 // authority across instances; a notification is only a hint to reselect.
-type imageWaitQueue struct {
+type mediaWaitQueue struct {
 	mu      sync.Mutex
 	waiters list.List
 }
-type imageWaiter struct {
+type mediaWaiter struct {
 	jobID    string
 	eligible map[uint64]bool
 	wake     chan uint64
 }
 
-func (q *imageWaitQueue) notify(accountID uint64) {
+func (q *mediaWaitQueue) notify(accountID uint64) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for e := q.waiters.Front(); e != nil; e = e.Next() {
-		w := e.Value.(*imageWaiter)
+		w := e.Value.(*mediaWaiter)
 		if w.eligible[accountID] {
 			select {
 			case w.wake <- accountID:
@@ -59,11 +59,11 @@ func (q *imageWaitQueue) notify(accountID uint64) {
 	}
 }
 
-func (q *imageWaitQueue) cancel(jobID string) {
+func (q *mediaWaitQueue) cancel(jobID string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for e := q.waiters.Front(); e != nil; e = e.Next() {
-		w := e.Value.(*imageWaiter)
+		w := e.Value.(*mediaWaiter)
 		if w.jobID == jobID {
 			q.waiters.Remove(e)
 			close(w.wake)
@@ -74,18 +74,19 @@ func (q *imageWaitQueue) cancel(jobID string) {
 
 // The primary draws of a single request share a budget. Parallel speculative
 // siblings never enter this queue: they return their slots for the next round.
-type imageAdmission struct {
+type mediaAdmission struct {
+	budget time.Duration // video jobs wait independently of synchronous HTTP requests
 	waited time.Duration
 	stats  *media.ImageScheduling
 	jobID  string
 	onWait func(*media.ImageScheduling) error
 }
 
-func (session *selectionSession) acquireImage(ctx context.Context, excluded map[uint64]bool, scope clientkey.AccountScope, admission *imageAdmission) (*accountLease, error) {
+func (session *selectionSession) acquireMedia(ctx context.Context, excluded map[uint64]bool, scope clientkey.AccountScope, admission *mediaAdmission) (*accountLease, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	attempt := imageTry(ctx)
+	attempt := mediaTry(ctx)
 	lease, err := session.Acquire(attempt, excluded, false)
 	if admission == nil || !isSelectionUnavailable(err, SelectionSaturated) {
 		return lease, err
@@ -98,6 +99,9 @@ func (session *selectionSession) acquireImage(ctx context.Context, excluded map[
 		wait = s.capacityWait
 	}
 	s.configMu.RUnlock()
+	if admission.budget > 0 {
+		wait = admission.budget
+	}
 	deadline := start.Add(wait - admission.waited)
 	saturated := err
 	waitCtx, cancel := context.WithDeadline(attempt, deadline)
@@ -108,8 +112,8 @@ func (session *selectionSession) acquireImage(ctx context.Context, excluded map[
 		admission.waited += time.Since(start)
 		stats.WaitMS = admission.waited.Milliseconds()
 	}()
-	q := &s.imageQueue
-	w := &imageWaiter{jobID: admission.jobID, wake: make(chan uint64, 1)}
+	q := &s.capacityQueue
+	w := &mediaWaiter{jobID: admission.jobID, wake: make(chan uint64, 1)}
 	var ticket *list.Element
 	defer func() {
 		if ticket != nil {
@@ -164,6 +168,9 @@ func (session *selectionSession) acquireImage(ctx context.Context, excluded map[
 			return nil, err
 		}
 		interval = 500 * time.Millisecond
+		if admission.budget > 0 {
+			interval = 2 * time.Second
+		}
 		// Reapply permissions, cooldowns, local quota consumption and pins
 		// after waiting. Never submit on the strength of a release alone.
 		next, e := s.beginSelectionSessionForKey(waitCtx, session.provider, session.modelRouteID, session.upstreamModel, session.quotaMode, "", excluded, false, scope)

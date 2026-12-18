@@ -96,6 +96,13 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 		}
 		accountScope = key.AccountScope()
 	}
+	admission := mediaAdmission{jobID: job.ID, budget: 5 * time.Minute, onWait: func(stats *media.ImageScheduling) error {
+		job.Phase = "waiting_account"
+		job.Progress, job.ProgressStartedAt = 0, nil
+		job.AccountID, job.AccountName = 0, ""
+		job.Params.ImageScheduling = stats
+		return s.saveMediaJob(ctx, &job)
+	}}
 	attemptPolicy := s.videoAttemptPolicy(ctx)
 	excluded := make(map[uint64]bool)
 	forbiddenEgressRetried := make(map[uint64]bool)
@@ -153,10 +160,12 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 			}
 			lease = &accountLease{Credential: credential, QuotaMode: quotaMode}
 		} else if pinnedAccountID > 0 && !excluded[pinnedAccountID] {
-			lease, err = s.selector.AcquirePinnedForKey(ctx, route.Provider, pinnedAccountID, route.ID, route.UpstreamModel, quotaMode, true, accountScope)
+			lease, err = s.selector.AcquirePinnedForKey(mediaTry(ctx), route.Provider, pinnedAccountID, route.ID, route.UpstreamModel, quotaMode, true, accountScope)
 			if err != nil {
-				excluded[pinnedAccountID] = true
-				lease = nil
+				if !isSelectionUnavailable(err, SelectionSaturated) {
+					excluded[pinnedAccountID] = true
+				}
+				lease, err = nil, nil
 			}
 		}
 		if lease == nil {
@@ -167,12 +176,21 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 				}
 			}
 			if err == nil {
-				lease, err = selection.Acquire(ctx, excluded, false)
+				lease, err = selection.acquireMedia(generationCtx, excluded, accountScope, &admission)
 			}
 		}
 		if err != nil {
+			if errors.Is(err, errJobLost) || errors.Is(context.Cause(ctx), errJobLost) {
+				return
+			}
 			if parent.Err() != nil {
 				s.deferVideoJob(parent, job)
+				return
+			}
+			var unavailable *SelectionUnavailableError
+			if lastErr == nil && errors.As(err, &unavailable) {
+				job.Phase = "scheduling"
+				s.failVideoJob(parent, job, unavailable.Code(), err, unavailable.HTTPStatus(), nil)
 				return
 			}
 			if lastErr == nil {
@@ -188,6 +206,15 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 			}
 			s.failVideoJob(parent, job, "account_unavailable", lastErr, 0, failureAttempts.snapshot())
 			return
+		}
+		if job.Phase == "waiting_account" {
+			// Fence a cancellation (including from another instance) before
+			// refreshing credentials or sending anything to the upstream.
+			job.Phase = "generating"
+			job.AccountID, job.AccountName = lease.Credential.ID, lease.Credential.DisplayName()
+			if err := s.saveMediaJob(ctx, &job); err != nil {
+				return
+			}
 		}
 		excluded[lease.Credential.ID] = true
 		credential := lease.Credential

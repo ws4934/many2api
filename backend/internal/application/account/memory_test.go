@@ -134,6 +134,11 @@ func (a *workspaceMetadataAdapter) CredentialMetadata(domain.Credential) provide
 	return provider.CredentialMetadata{WorkspaceID: a.workspace, Plan: "team"}
 }
 
+func (a *workspaceMetadataAdapter) SyncQuota(_ context.Context, c domain.Credential) (provider.QuotaSnapshot, error) {
+	now := time.Now().UTC()
+	return provider.QuotaSnapshot{SyncedAt: now, Windows: []domain.QuotaWindow{{AccountID: c.ID, Mode: "image_gen", Remaining: 3, SyncedAt: &now, Source: domain.QuotaSourceUpstream}}}, nil
+}
+
 func TestChatGPTCurrentPlanAndStableWorkspace(t *testing.T) {
 	a := &workspaceMetadataAdapter{memoryAdapter: &memoryAdapter{Adapter: chatgpt.NewAdapter(chatgpt.Config{}, nil, nil, nil)}, workspace: "group"}
 	f := newLifecycleFixture(t, a)
@@ -146,10 +151,19 @@ func TestChatGPTCurrentPlanAndStableWorkspace(t *testing.T) {
 	if err != nil || n != 1 || list[0].Credential.Plan != "team" {
 		t.Fatalf("current account plan: n=%v err=%v", n, err)
 	}
+	if _, err = f.service.RefreshQuotaMode(ctx, c.ID, "image_gen"); err != nil {
+		t.Fatal(err)
+	}
+	if saved, e := f.accounts.Get(ctx, c.ID); e != nil || saved.TeamID != "group" || saved.Plan != "team" {
+		t.Fatalf("per-mode sync left the old plan: %s %v", saved.Plan, e)
+	}
 	if err := f.service.SyncAccountIdentity(ctx, c.ID); err != nil {
 		t.Fatal(err)
 	}
 	a.workspace = "different"
+	if _, err = f.service.RefreshQuotaMode(ctx, c.ID, "image_gen"); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.service.SyncAccountIdentity(ctx, c.ID); err != nil {
 		t.Fatal(err)
 	}

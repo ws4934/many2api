@@ -214,6 +214,27 @@ func (s *Service) storeImage(ctx context.Context, data []byte, mimeType string, 
 	return asset, nil
 }
 
+// OpenRejectedImage never accepts a caller-supplied asset ID. The failed job
+// and the temporary diagnostic must reference each other.
+func (s *Service) OpenRejectedImage(ctx context.Context, jobID string) (mediadomain.Asset, io.ReadCloser, error) {
+	jobs, err := s.jobs.GetMediaJobsByIDs(ctx, []string{jobID})
+	if err != nil {
+		return mediadomain.Asset{}, nil, err
+	}
+	if len(jobs) != 1 || jobs[0].ID != jobID || jobs[0].Kind != mediadomain.KindImage || jobs[0].Status != mediadomain.StatusFailed || jobs[0].ErrorCode != "image_background_mismatch" {
+		return mediadomain.Asset{}, nil, ErrInputAssetNotFound
+	}
+	asset, body, err := s.OpenInputAsset(ctx, jobs[0].Params.RejectedImageID)
+	if err != nil {
+		return mediadomain.Asset{}, nil, err
+	}
+	if asset.Kind != "image" || asset.Origin.JobID != jobID || asset.Origin.Operation != "image_validation" {
+		body.Close()
+		return mediadomain.Asset{}, nil, ErrInputAssetNotFound
+	}
+	return asset, body, nil
+}
+
 // OpenInputAsset 读取未过期的临时输入；它从不通过公开媒体路由暴露。
 func (s *Service) OpenInputAsset(ctx context.Context, id string) (mediadomain.Asset, io.ReadCloser, error) {
 	id = strings.TrimSpace(id)

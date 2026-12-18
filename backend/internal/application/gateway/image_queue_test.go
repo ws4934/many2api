@@ -24,9 +24,9 @@ func holdImageSlot(t *testing.T, s *Selector, c account.Credential) *accountLeas
 func waitImageQueue(t *testing.T, s *Selector, n int) {
 	t.Helper()
 	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
-		s.imageQueue.mu.Lock()
-		count := s.imageQueue.waiters.Len()
-		s.imageQueue.mu.Unlock()
+		s.capacityQueue.mu.Lock()
+		count := s.capacityQueue.waiters.Len()
+		s.capacityQueue.mu.Unlock()
 		if count == n {
 			return
 		}

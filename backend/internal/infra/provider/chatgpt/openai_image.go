@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 )
 
 // OpenAIImage implements the authenticated ChatGPT Web image flow. It is kept
@@ -62,7 +63,7 @@ type openAIImageReference struct {
 	Height   int
 }
 
-var errMissingConduit = errors.New("OpenAI image prepare returned no conduit token")
+var errMissingConduit = provider.ErrImagePrepareUnavailable
 
 func (o *OpenAIImage) prepare(ctx context.Context, account wireAccount, requirements openAIRequirements, prompt, model string) (string, error) {
 	payload := map[string]any{
@@ -90,18 +91,35 @@ func (o *OpenAIImage) prepare(ctx context.Context, account wireAccount, requirem
 	if err := decodeOpenAIJSON(response, &value, "image conversation prepare"); err != nil {
 		return "", err
 	}
-	if refusal := quotaRejection(value); refusal != nil {
-		return "", refusal
+	// Some preparers return an envelope or the token as a response header.
+	// Never treat an explicit rejection as a successful preparation.
+	data, _ := value["data"].(map[string]any)
+	for _, part := range []map[string]any{value, data} {
+		if part == nil {
+			continue
+		}
+		if refusal := quotaRejection(part); refusal != nil {
+			return "", refusal
+		}
+		if terminal := openAIImageTerminalError(part, account.Token); terminal != nil {
+			return "", terminal
+		}
+		if part["success"] == false || openAIImageFailureMarker(part["status"]) || part["error"] != nil && part["error"] != false && part["error"] != "" {
+			return "", &upstreamError{Status: http.StatusUnprocessableEntity, Message: "ChatGPT refused image preparation"}
+		}
 	}
-	if terminal := openAIImageTerminalError(value, account.Token); terminal != nil {
-		return "", terminal
-	}
-	token := strings.TrimSpace(stringValue(value["conduit_token"]))
+	token := strings.TrimSpace(provider.FirstNonEmptyFailure(aiString(value, "conduit_token", "conduitToken"), aiString(data, "conduit_token", "conduitToken"), response.Header.Get("X-Conduit-Token")))
 	if token == "" {
 		if reason := detailText(value); reason != "" {
 			return "", openAIImageTerminalError(map[string]any{"error": reason}, account.Token)
 		}
-		return "", errMissingConduit
+		// The Web client can start a normal authenticated conversation after
+		// a positive prepare acknowledgement without a conduit. Ambiguous
+		// empty or malformed replies are never a reason to submit.
+		if value["success"] == true || value["status"] == "success" || value["status"] == "ready" {
+			return "", nil
+		}
+		return "", fmt.Errorf("%w (http=%d, fields=%d, envelope=%t)", errMissingConduit, response.StatusCode, len(value), data != nil)
 	}
 	return token, nil
 }
@@ -170,7 +188,9 @@ func (o *OpenAIImage) start(ctx context.Context, account wireAccount, requiremen
 		payload["image_generation_size"] = size
 	}
 	headers := o.requirementHeaders(requirements)
-	headers["X-Conduit-Token"] = conduit
+	if conduit != "" {
+		headers["X-Conduit-Token"] = conduit
+	}
 	headers["Accept"] = "text/event-stream"
 	applyOpenAITimezone(ctx, payload)
 	if err := markSubmitted(ctx); err != nil {

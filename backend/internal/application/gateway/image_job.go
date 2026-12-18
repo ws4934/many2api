@@ -117,7 +117,7 @@ func imageEventID(job media.Job) string {
 // ImageJobResumable reports whether a failed image job can re-fetch, on its
 // account, the image the upstream already accepted instead of drawing it again.
 func ImageJobResumable(job media.Job) bool {
-	if job.Kind != media.KindImage || job.Status != media.StatusFailed || !job.Submitted || job.AccountID == 0 {
+	if job.Kind != media.KindImage || job.Status != media.StatusFailed || job.ErrorCode == provider.ImageBackgroundMismatch || !job.Submitted || job.AccountID == 0 {
 		return false
 	}
 	var cp provider.ImageCheckpoint
@@ -224,6 +224,7 @@ func (s *Service) idempotentJob(ctx context.Context, clientKeyID uint64, key, ha
 
 // CreateImageJob admits a durable request, reserves its full quote and queues it.
 func (s *Service) CreateImageJob(ctx context.Context, input ImageJobInput) (media.Job, error) {
+	ctx = withImageBackground(ctx, input.Background)
 	if s.mediaJobs == nil || s.mediaQueue == nil {
 		return media.Job{}, errors.New("图片任务服务未配置")
 	}
@@ -351,7 +352,7 @@ func (s *Service) CreateImageJob(ctx context.Context, input ImageJobInput) (medi
 	// must not reject a durable request before it can enter the queue.
 	var accountID uint64
 	var accountName string
-	lease, err := selection.Acquire(imageTry(ctx), nil, false)
+	lease, err := selection.Acquire(mediaTry(ctx), nil, false)
 	if err == nil {
 		accountID, accountName = lease.Credential.ID, lease.Credential.DisplayName()
 		lease.Release()
@@ -604,6 +605,11 @@ func (s *Service) drawImage(ctx context.Context, job *media.Job, route modeldoma
 	}
 	var failure imageOutcome
 	operation := imageJobOperation(*job)
+	ctx = media.WithImageOutputs(ctx, media.ImageOutputs{Rejected: func(ctx context.Context, data []byte) {
+		if job.Params.RejectedImageID == "" {
+			job.Params.RejectedImageID = s.saveRejectedImage(ctx, media.JobOrigin(*job, string(operation)), data)
+		}
+	}})
 	first, limit := 0, 1
 	if batch != nil {
 		first, limit = batch.Next, min(request.Count, len(cp.Outputs))
@@ -615,6 +621,15 @@ func (s *Service) drawImage(ctx context.Context, job *media.Job, route modeldoma
 		}
 		stageStarted = time.Now()
 		assetID, stage, err := s.archiveJobImage(ctx, job, adapter, request, item, operation)
+		if route.Provider == accountdomain.ProviderChatGPT && quotaMode == provider.ChatGPTWebImageMode && request.Background == "transparent" {
+			s.selector.webImages.observe(job.AccountID, err, true, true, time.Now())
+		}
+		if errors.Is(err, provider.ErrImageBackgroundMismatch) {
+			stage = provider.ImageBackgroundMismatch
+			s.accounts.QueueQuotaRefresh(job.AccountID, quotaMode)
+			job.Phase = "validation"
+			s.logger.WarnContext(ctx, stage, "provider", job.Provider, "request_id", job.RequestID, "account_id", job.AccountID, "stage", "validation", "model", job.Model, "error", err)
+		}
 		if err != nil {
 			if stage == "" || ctx.Err() != nil {
 				return imageOutcome{err: err}
@@ -726,6 +741,10 @@ func (s *Service) submitImage(ctx context.Context, job *media.Job, route modeldo
 		if status == media.StatusFailed && provider.ErrorHTTPStatusOrZero(err) == http.StatusTooManyRequests {
 			code = "rate_limited"
 		}
+		if status == media.StatusFailed && errors.Is(err, provider.ErrImagePrepareUnavailable) {
+			code = provider.ImagePrepareUnavailable
+			job.Phase = "prepare"
+		}
 		return nil, cp, &imageOutcome{status: status, code: code, err: err, upstreamStatus: provider.ErrorHTTPStatusOrZero(err), attempts: attempts.snapshot()}
 	}
 	scope := clientkey.AccountScope{}
@@ -739,20 +758,28 @@ func (s *Service) submitImage(ctx context.Context, job *media.Job, route modeldo
 	attemptPolicy := newRequestRoutingAttemptPolicy(int(s.maxAttempts.Load()), creativeAccountID(ctx) != 0)
 	excluded := map[uint64]bool{}
 	retried := map[uint64]bool{}
-	admission := imageAdmission{jobID: job.ID, onWait: func(stats *media.ImageScheduling) error {
+	admission := mediaAdmission{jobID: job.ID, onWait: func(stats *media.ImageScheduling) error {
 		job.Phase = "waiting_account"
 		job.AccountID, job.AccountName = 0, ""
 		job.Params.ImageScheduling = stats
 		return s.saveMediaJob(ctx, job)
 	}}
+	ctx = withImageBackground(ctx, request.Background)
+	webImage := route.Provider == accountdomain.ProviderChatGPT && quotaMode == provider.ChatGPTWebImageMode
 	pinned := job.AccountID
+	// A queued account hint can predate a capability cooldown. Explicit
+	// creative-console pins are honored via the selection context.
+	if webImage {
+		pinned = 0
+	}
 	var selection *selectionSession
 	var lastErr error
+	prepareFailures := 0
 	for attempt := 0; attemptPolicy.allows(attempt); attempt++ {
 		var lease *accountLease
 		var err error
 		if pinned > 0 && !excluded[pinned] {
-			if lease, err = s.selector.AcquirePinnedForKey(imageTry(ctx), route.Provider, pinned, route.ID, route.UpstreamModel, quotaMode, true, scope); err != nil {
+			if lease, err = s.selector.AcquirePinnedForKey(mediaTry(ctx), route.Provider, pinned, route.ID, route.UpstreamModel, quotaMode, true, scope); err != nil {
 				if !isSelectionUnavailable(err, SelectionSaturated) {
 					excluded[pinned] = true
 				}
@@ -765,7 +792,7 @@ func (s *Service) submitImage(ctx context.Context, job *media.Job, route modeldo
 				selection, err = s.selector.beginSelectionSessionForKey(ctx, route.Provider, route.ID, route.UpstreamModel, quotaMode, "", excluded, false, scope)
 			}
 			if err == nil {
-				lease, err = selection.acquireImage(ctx, excluded, scope, &admission)
+				lease, err = selection.acquireMedia(ctx, excluded, scope, &admission)
 			}
 		}
 		if err != nil {
@@ -816,9 +843,17 @@ func (s *Service) submitImage(ctx context.Context, job *media.Job, route modeldo
 		lease.Credential = credential
 		job.AccountID, job.AccountName = credential.ID, credential.DisplayName()
 		request.Credential = credential
+		if webImage && creativeAccountID(ctx) == 0 && !s.selector.webImages.begin(credential.ID, time.Now()) {
+			lease.Release()
+			attempt--
+			continue
+		}
 		lease.markSelectorUpstreamStarted()
 		attemptStarted = time.Now()
 		cp, err = adapter.SubmitImage(ctx, request, save)
+		if webImage {
+			s.selector.webImages.observe(credential.ID, err, err == nil, false, time.Now())
+		}
 		if err == nil {
 			return lease, cp, nil
 		}
@@ -859,6 +894,13 @@ func (s *Service) submitImage(ctx context.Context, job *media.Job, route modeldo
 		lease.completeSelectorObservation(false)
 		lease.Release()
 		switch {
+		case webImage && errors.Is(err, provider.ErrImagePrepareUnavailable):
+			s.logImagePreparationFailure(ctx, job.RequestID, job.Model, credential.ID, err)
+			prepareFailures++
+			if prepareFailures >= maxImagePreparationAttempts {
+				return stop(media.StatusFailed, provider.ImagePrepareUnavailable, err)
+			}
+			continue
 		case provider.IsRequestScopedError(err):
 			return stop(media.StatusFailed, "invalid_request", err)
 		case status == http.StatusUnauthorized && credential.AuthType == accountdomain.AuthTypeSSO:
@@ -1130,10 +1172,10 @@ func (s *Service) cancelMediaJob(ctx context.Context, id string, clientKeyID uin
 		s.releaseJobReservations(job)
 		// An image delivered just before the cancel is billed; its audit may not
 		// be written yet. Reconciliation retries a failed write.
+		if s.selector != nil {
+			s.selector.capacityQueue.cancel(job.ID)
+		}
 		if job.Kind == media.KindImage {
-			if s.selector != nil {
-				s.selector.imageQueue.cancel(job.ID)
-			}
 			if err := s.recordImageJobAudits(context.WithoutCancel(ctx), job, 0); err != nil {
 				s.logger.Error("image_usage_record_failed", "job_id", job.ID, "error", err)
 			}

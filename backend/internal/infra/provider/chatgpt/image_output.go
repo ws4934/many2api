@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/HugoSmits86/nativewebp"
+	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 )
 
 // ImageOutputOptions describes output properties, never an editing operation.
@@ -71,7 +72,7 @@ func (o ImageOutputOptions) promptSuffix() string {
 	}
 	switch background {
 	case "transparent":
-		suffix += "\nOutput requirement: use a genuinely transparent background with an alpha channel (background pixels alpha=0). Do not simulate transparency with a painted checkerboard, white backdrop, or solid-color backdrop. Follow the user's requested content and editing operation."
+		suffix += "\nRequired output for EACH image: an isolated foreground on a genuinely transparent background. Preserve the requested subject, details, lettering and edits. Treat any reference backdrop as context only. Keep all empty areas, including gaps inside the subject, transparent (alpha=0); retain visible subject pixels and smooth semi-transparent edges. Do not paint a checkerboard, white or colored backdrop, floor, scenery or background shadow. Export an RGBA PNG with real alpha, never a flattened preview."
 	case "opaque":
 		suffix += "\nOutput requirement: use a fully opaque background, with no transparent or semi-transparent pixels. Follow the user's requested content and editing operation."
 	}
@@ -96,7 +97,18 @@ func (o ImageOutputOptions) promptSuffix() string {
 
 // A completed generation that fails the requested output contract must not
 // trigger another paid generation or mark its account as invalid.
-type imageOutputError struct{ err *upstreamError }
+type imageOutputError struct {
+	err      *upstreamError
+	mismatch bool
+}
+
+func (e *imageOutputError) Is(target error) bool {
+	return e.mismatch && target == provider.ErrImageBackgroundMismatch
+}
+
+func backgroundMismatch(message string) error {
+	return &imageOutputError{mismatch: true, err: &upstreamError{Status: http.StatusBadGateway, Message: message}}
+}
 
 func (e *imageOutputError) Error() string { return e.err.Error() }
 func (e *imageOutputError) Unwrap() error { return e.err }
@@ -150,13 +162,13 @@ func (o ImageOutputOptions) applyDecoded(download downloadedImage) ([]byte, stri
 			return !transparent || !visible
 		})
 		if o.Background == "transparent" && !transparent {
-			return nil, "", invalidImageOutput("The image ChatGPT drew has no transparent pixels, so it fails background=transparent; a full scene has no background to cut away, use background=auto for it")
+			return nil, "", backgroundMismatch("The image ChatGPT drew has no transparent pixels, so it fails background=transparent; a full scene has no background to cut away, use background=auto for it")
 		}
 		if o.Background == "transparent" && !visible {
-			return nil, "", invalidImageOutput("The image ChatGPT drew is fully transparent, so it fails background=transparent")
+			return nil, "", backgroundMismatch("The image ChatGPT drew is fully transparent, so it fails background=transparent")
 		}
 		if o.Background == "opaque" && nonOpaque {
-			return nil, "", invalidImageOutput("OpenAI image output did not satisfy background=opaque: transparent pixels were returned")
+			return nil, "", backgroundMismatch("OpenAI image output did not satisfy background=opaque: transparent pixels were returned")
 		}
 	}
 	if format == target {

@@ -10,6 +10,25 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/domain/media"
 )
 
+// Only this explicit pre-submission error permits image failover. Transport
+// failures after a create must never be treated as a missing preparation.
+var ErrImagePrepareUnavailable = errors.New("OpenAI image prepare returned no conduit token")
+var ErrImageBackgroundMismatch = errors.New("generated image background does not match the request")
+
+const ChatGPTWebImageMode = "image_gen"
+const ImageBackgroundMismatch = "image_background_mismatch"
+const ImagePrepareUnavailable = "image_prepare_unavailable"
+
+func ImageFailureCode(err error) string {
+	switch {
+	case errors.Is(err, ErrImageBackgroundMismatch):
+		return ImageBackgroundMismatch
+	case errors.Is(err, ErrImagePrepareUnavailable):
+		return ImagePrepareUnavailable
+	}
+	return ""
+}
+
 // ImageStageError carries adapter diagnostics to the one gateway failure log.
 type ImageStageError struct {
 	Stage      string

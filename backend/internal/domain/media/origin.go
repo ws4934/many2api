@@ -58,8 +58,9 @@ func ClaimFrom(ctx context.Context) Claim { c, _ := ctx.Value(claimKey{}).(Claim
 // ImageOutputs links locally stored images to a synchronous request without
 // parsing public URLs or retaining image data in the task record.
 type ImageOutputs struct {
-	Saved   func(id string)
-	Archive func(context.Context, []byte)
+	Saved    func(id string)
+	Rejected func(context.Context, []byte) // private diagnostic only; never a delivered output
+	Archive  func(context.Context, []byte)
 }
 
 type imageOutputsKey struct{}

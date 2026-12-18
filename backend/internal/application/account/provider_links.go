@@ -50,13 +50,8 @@ func (s *Service) syncAccountIdentity(ctx context.Context, id uint64) error {
 	// 已存在即不重复访问上游的行为。
 	if accountIdentityComplete(value) {
 		if value.Provider == accountdomain.ProviderChatGPT {
-			// A rotated login can report a different plan for the same workspace.
-			// Do not migrate an existing identity to a different workspace.
-			meta := s.credentialMetadata(value)
-			if meta.WorkspaceID == value.TeamID && meta.Plan != "" && meta.Plan != value.Plan {
-				if err := links.UpdateIdentityMetadata(ctx, id, "", "", value.TeamID, meta.Plan); err != nil {
-					return mapRepositoryError(err)
-				}
+			if err := s.syncWorkspacePlan(ctx, links, value); err != nil {
+				return err
 			}
 		}
 		return mapRepositoryError(links.ReconcileProviderLinks(ctx, id))
@@ -87,6 +82,19 @@ func (s *Service) syncAccountIdentity(ctx context.Context, id uint64) error {
 		return mapRepositoryError(err)
 	}
 	return mapRepositoryError(links.ReconcileProviderLinks(ctx, id))
+}
+
+// Only a plan reported for the bound workspace may repair stored metadata.
+// A different active workspace must not change an account's stored identity.
+func (s *Service) syncWorkspacePlan(ctx context.Context, links providerLinkRepository, value accountdomain.Credential) error {
+	if value.Provider != accountdomain.ProviderChatGPT || value.TeamID == "" {
+		return nil
+	}
+	meta := s.credentialMetadata(value)
+	if meta.WorkspaceID != value.TeamID || meta.Plan == "" || meta.Plan == value.Plan {
+		return nil
+	}
+	return mapRepositoryError(links.UpdateIdentityMetadata(ctx, value.ID, "", "", value.TeamID, meta.Plan))
 }
 
 func accountIdentityComplete(value accountdomain.Credential) bool {

@@ -109,8 +109,9 @@ func ErrorPublicMessage(err error) (string, bool) {
 type MediaPostProcessingStage string
 
 const (
-	MediaPostProcessingDownload MediaPostProcessingStage = "download"
-	MediaPostProcessingStorage  MediaPostProcessingStage = "storage"
+	MediaPostProcessingDownload   MediaPostProcessingStage = "download"
+	MediaPostProcessingValidation MediaPostProcessingStage = "validation"
+	MediaPostProcessingStorage    MediaPostProcessingStage = "storage"
 )
 
 // MediaPostProcessingError indicates that upstream media was created but download or storage failed.

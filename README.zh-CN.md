@@ -387,12 +387,15 @@ Authorization: Bearer g2a_xxx_xxx
 
 - **纯文本生成**：用 JSON 请求 `POST /v1/images/generations`。带参考图或蒙版会返回 400，不会忽略输入继续出图。
 - **图片编辑**：`POST /v1/images/edits` 接受 JSON 或 multipart。JSON 多图推荐用 `images` 数组；multipart 可混传文件和 HTTPS URL，按提交顺序编号。仅使用第一张 `mask`，支持情况和图片数上限见[模型能力表](./MODEL_CAPABILITIES.md#3-图片模型参考图数与出图数分开看)。
+- **透明背景**：使用 `background: "transparent"` 和 PNG。Web 会强调真实 Alpha 通道，服务端检查实际像素。若结果全透明或没有透明像素，返回 `image_background_mismatch`，不自动重画或按成功计费。若临时存储允许，管理员可在失败任务详情下载一张诊断图，最长保留 24 小时，不进入图库。
 - **等待账号**：图片生成和编辑遇到账号满载时，等待并发名额释放。可在「运行设置 → 运行策略 → 图片排队超时」调整（默认 30 秒，最长 120 秒，配置项 `routing.imageCapacityWait`）。`upstream_saturated` 表示未等到账号，任务详情会显示排队耗时以及满载、冷却、额度不足的账号数。
 - **同步请求记录**：图片生成和编辑结束后，可在「媒体任务 → 图片」按请求 ID 查找。一次请求只记一条，列出实际交付与请求张数，已归档的图片（含 Base64 返回的图片）可逐张预览、下载。同步记录不支持重新执行；删除记录不会删除图库文件。
 - **异步任务**：支持恢复的 ChatGPT 和 Adobe 模型可通过 `POST /v1/responses` 使用 `image_generation` 工具和 `background: true`。ChatGPT Web 可在工具内设置 `n`（例如 `"tools":[{"type":"image_generation","n":3}]`），在同一会话请求多张独立图片。Adobe 每个任务一张。Codex 用上述同步接口的 `n`。
 - **取回多图**：`GET /v1/responses/{id}?view=status` 返回状态，多图任务完成后提供 `asset_ids`，并以 `asset_id` 保留第一张可用图片。省略 `view` 时每张图片对应一个 `output` 项。实际张数可能少于请求数，按交付张数计费，不自动补发。
 
 ### 视频任务：选择响应格式
+
+账号满载时先创建任务，再等待可用账号。等待账号阶段可从「媒体任务」取消；单次执行累计等待账号最长 5 分钟，和浏览器页面等待分开计算。重复提交建议带相同的 `Idempotency-Key`。
 
 | 创建入口 | 任务 ID | 轮询状态 |
 |---|---|---|

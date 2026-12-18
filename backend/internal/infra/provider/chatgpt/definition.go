@@ -12,7 +12,7 @@ import (
 // Quota windows reported by conversation/init limits_progress.
 const (
 	quotaModeReason = "reason"
-	quotaModeImage  = "image_gen"
+	quotaModeImage  = provider.ChatGPTWebImageMode
 	quotaModeUpload = "file_upload"
 )
 

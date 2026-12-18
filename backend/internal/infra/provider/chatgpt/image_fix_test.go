@@ -145,7 +145,7 @@ func TestImageOutputReasonIsPublic(t *testing.T) {
 		if !ok || !strings.Contains(message, test.want) || strings.Contains(message, "HTTP 502") {
 			t.Fatalf("%s: public message = %q, %v", test.name, message, ok)
 		}
-		if code, streamed := publicFailure(err); code != "media_postprocessing_failed" || streamed != message {
+		if code, streamed := publicFailure(err); code != provider.ImageBackgroundMismatch || streamed != message {
 			t.Fatalf("%s: stream error = %s %q", test.name, code, streamed)
 		}
 	}

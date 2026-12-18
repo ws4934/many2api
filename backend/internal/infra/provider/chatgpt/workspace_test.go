@@ -134,3 +134,14 @@ func TestTeamQuotaAndWebUseBoundWorkspace(t *testing.T) {
 		t.Fatalf("route=%+v", route)
 	}
 }
+
+func TestProMaxUsesScopedCodexPlan(t *testing.T) {
+	for _, plan := range []string{"promax", "Pro Max", "pro_max", "chatgptpromaxplan"} {
+		if !codexPlan(plan) || normalizePlan(plan) != "promax" {
+			t.Fatalf("unrecognized plan: %s", plan)
+		}
+	}
+	if codexPlan("free") || codexPlan("unknown") {
+		t.Fatal("unverified plan entitled")
+	}
+}

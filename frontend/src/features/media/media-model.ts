@@ -9,6 +9,7 @@ export const assetOperations = ["image", "image_edit", "video"] as const;
 
 export const mediaJobSchema = z.object({
   requestId: z.string().optional(),
+  hasRejectedImage: z.boolean().optional(),
   imageScheduling: z.object({
     waitMs: z.number().nonnegative(),
     busy: z.number().int().nonnegative(),

@@ -30,27 +30,28 @@ type imageStatsDTO struct {
 }
 
 type mediaJobDTO struct {
-	ImageBatch      bool                         `json:"imageBatch,omitempty"`
-	ImageScheduling *mediadomain.ImageScheduling `json:"imageScheduling,omitempty"`
-	RequestID       string                       `json:"requestId,omitempty"`
-	RequestedImages int                          `json:"requestedImages,omitempty"`
-	DeliveredImages int                          `json:"deliveredImages"`
-	Phase           string                       `json:"phase"`
-	DownloadAttempt int                          `json:"downloadAttempt"`
-	DownloadBytes   int64                        `json:"downloadBytes"`
-	DownloadTotal   int64                        `json:"downloadTotal"`
-	ElapsedMS       int64                        `json:"elapsedMs"`
-	ID              string                       `json:"id"`
-	Kind            string                       `json:"kind"`
-	Provider        string                       `json:"provider"`
-	Model           string                       `json:"model"`
-	Operation       string                       `json:"operation"`
-	Prompt          string                       `json:"prompt"`
-	Status          string                       `json:"status"`
-	Progress        int                          `json:"progress"`
-	Seconds         int                          `json:"seconds"`
-	Size            string                       `json:"size"`
-	Quality         string                       `json:"quality"`
+	HasRejectedImage bool                         `json:"hasRejectedImage,omitempty"`
+	ImageBatch       bool                         `json:"imageBatch,omitempty"`
+	ImageScheduling  *mediadomain.ImageScheduling `json:"imageScheduling,omitempty"`
+	RequestID        string                       `json:"requestId,omitempty"`
+	RequestedImages  int                          `json:"requestedImages,omitempty"`
+	DeliveredImages  int                          `json:"deliveredImages"`
+	Phase            string                       `json:"phase"`
+	DownloadAttempt  int                          `json:"downloadAttempt"`
+	DownloadBytes    int64                        `json:"downloadBytes"`
+	DownloadTotal    int64                        `json:"downloadTotal"`
+	ElapsedMS        int64                        `json:"elapsedMs"`
+	ID               string                       `json:"id"`
+	Kind             string                       `json:"kind"`
+	Provider         string                       `json:"provider"`
+	Model            string                       `json:"model"`
+	Operation        string                       `json:"operation"`
+	Prompt           string                       `json:"prompt"`
+	Status           string                       `json:"status"`
+	Progress         int                          `json:"progress"`
+	Seconds          int                          `json:"seconds"`
+	Size             string                       `json:"size"`
+	Quality          string                       `json:"quality"`
 	// AssetID is the video result; AssetIDs/AssetURLs list every result.
 	AssetID       string   `json:"assetId"`
 	AssetIDs      []string `json:"assetIds"`

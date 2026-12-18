@@ -48,7 +48,7 @@ func codexImageEngine(model string) (string, bool) {
 // codexPlan reports whether a plan may use Codex images; free plans get 403.
 func codexPlan(plan string) bool {
 	switch normalizePlan(plan) {
-	case "plus", "pro", "team", "business", "enterprise", "edu":
+	case "plus", "pro", "promax", "team", "business", "enterprise", "edu":
 		return true
 	}
 	return false

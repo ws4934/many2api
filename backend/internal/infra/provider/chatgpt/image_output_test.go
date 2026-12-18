@@ -203,3 +203,15 @@ func TestImageOutputWebPEdgeLimit(t *testing.T) {
 		t.Fatalf("WebP dimension overflow was not rejected: %v", err)
 	}
 }
+
+func TestTransparentWebPromptContract(t *testing.T) {
+	suffix := (ImageOutputOptions{Background: "transparent", Size: "1024x1536"}).promptSuffix()
+	for _, term := range []string{"EACH image", "RGBA PNG", "alpha=0", "checkerboard", "gaps", "1024x1536"} {
+		if !strings.Contains(suffix, term) {
+			t.Fatalf("missing %s: %s", term, suffix)
+		}
+	}
+	if strings.Contains((ImageOutputOptions{Background: "auto"}).promptSuffix(), "alpha=0") {
+		t.Fatal("forced background for auto")
+	}
+}

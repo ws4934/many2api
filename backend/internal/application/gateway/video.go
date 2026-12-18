@@ -152,6 +152,10 @@ func (s *Service) CreateVideo(ctx context.Context, input VideoInput) (media.Job,
 		return s.providers.VideoQuotaMode(route.Provider, s.providers.QuotaMode(route.Provider, route.UpstreamModel), effective.Resolution)
 	})
 	if err != nil {
+		var refusal *SelectionUnavailableError
+		if errors.As(err, &refusal) {
+			s.recordVideoRefusal(ctx, input, route, operation, parameters, refusal)
+		}
 		return media.Job{}, err
 	}
 	// 选中路由的 Provider 决定实际生成的时长、比例与分辨率；计费和任务记录都用它。
@@ -171,14 +175,25 @@ func (s *Service) CreateVideo(ctx context.Context, input VideoInput) (media.Job,
 		return media.Job{}, err
 	}
 	pricing, priced := s.resolveVideoPricing(operation, route.Provider, route.UpstreamModel, input.Resolution, input.Duration, len(inputs.imageRefs()))
-	selection.quotaUnits, _ = s.providers.VideoQuotaUnits(route.Provider, selection.quotaMode, effective)
-	externalModel := model.ExternalPublicID(route.Provider, route.PublicID)
-	lease, err := selection.Acquire(ctx, nil, false)
-	if err != nil {
-		return media.Job{}, fmt.Errorf("%w: %w", ErrNoAvailableAccount, err)
+	// A queued job owns no slot. Preserve the initial budget/account hint
+	// for priced providers and explicit pins, never reject a busy pool.
+	var accountID uint64
+	var accountName string
+	if route.Provider != account.ProviderMuse || creativeAccountID(ctx) != 0 {
+		selection.quotaUnits, _ = s.providers.VideoQuotaUnits(route.Provider, selection.quotaMode, effective)
+		lease, acquireErr := selection.Acquire(mediaTry(ctx), nil, false)
+		if acquireErr == nil {
+			accountID, accountName = lease.Credential.ID, lease.Credential.DisplayName()
+			lease.Release()
+		} else if !isSelectionUnavailable(acquireErr, SelectionSaturated) {
+			var refusal *SelectionUnavailableError
+			if errors.As(acquireErr, &refusal) {
+				s.recordVideoRefusal(ctx, input, route, operation, parameters, refusal)
+			}
+			return media.Job{}, fmt.Errorf("%w: %w", ErrNoAvailableAccount, acquireErr)
+		}
 	}
-	accountID := lease.Credential.ID
-	lease.Release()
+	externalModel := model.ExternalPublicID(route.Provider, route.PublicID)
 	token, err := security.NewOpaqueToken(18)
 	if err != nil {
 		return media.Job{}, err
@@ -199,10 +214,9 @@ func (s *Service) CreateVideo(ctx context.Context, input VideoInput) (media.Job,
 	}
 	now := time.Now().UTC()
 	job := media.Job{
-		ID: "video_" + token, Kind: media.KindVideo, RequestID: input.RequestID,
+		ID: "video_" + token, AccountID: accountID, AccountName: accountName, Kind: media.KindVideo, RequestID: input.RequestID,
 		ClientKeyID: input.ClientKey.ID, ClientKeyName: input.ClientKey.Name,
-		ClientIP:  requestmeta.ClientIP(ctx),
-		AccountID: accountID, AccountName: lease.Credential.DisplayName(),
+		ClientIP: requestmeta.ClientIP(ctx),
 		Provider: string(route.Provider), Model: externalModel, ModelRouteID: route.ID, UpstreamModel: model.DisplayUpstreamModel(route.Provider, route.UpstreamModel), Operation: operation, Prompt: input.Prompt,
 		Seconds: input.Duration, Size: input.AspectRatio, Quality: input.Resolution,
 		Status: media.StatusQueued, Progress: 0, InputJSON: inputJSON, InputImageCount: len(inputs.imageRefs()), CreatedAt: now, UpdatedAt: now,
@@ -233,6 +247,32 @@ func (s *Service) CreateVideo(ctx context.Context, input VideoInput) (media.Job,
 		s.logger.Warn("video_job_queue_full", "job_id", job.ID)
 	}
 	return job, nil
+}
+
+// Scheduling refusals are terminal history, not queued work. No inputs are
+// staged and no key, reservation or idempotency slot is consumed.
+func (s *Service) recordVideoRefusal(ctx context.Context, input VideoInput, route model.Route, operation provider.VideoOperation, params *requestparams.Parameters, refusal *SelectionUnavailableError) {
+	if s.audits == nil || route.ID == 0 {
+		return
+	}
+	now := time.Now().UTC()
+	job := media.Job{
+		ID: "video_" + newAuditEventID(), Kind: media.KindVideo, Status: media.StatusFailed, Transfer: media.Transfer{Phase: "scheduling"},
+		Provider: string(route.Provider), Model: model.ExternalPublicID(route.Provider, route.PublicID), ModelRouteID: route.ID, UpstreamModel: model.DisplayUpstreamModel(route.Provider, route.UpstreamModel),
+		ClientKeyID: input.ClientKey.ID, ClientKeyName: input.ClientKey.Name, ClientIP: requestmeta.ClientIP(ctx), RequestID: input.RequestID,
+		Operation: operation, Size: input.AspectRatio, Quality: input.Resolution, Seconds: input.Duration, InputJSON: "{}", Prompt: input.Prompt,
+		ErrorCode: refusal.Code(), ErrorMessage: jobErrorMessage(refusal), CreatedAt: now, UpdatedAt: now, CompletedAt: &now,
+		Params: media.JobParams{VideoProtocol: input.VideoProtocol, VideoPath: input.VideoPath}, RequestParameters: params.Freeze(),
+	}
+	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizationAuditBudget)
+	defer cancel()
+	if err := s.mediaJobs.CreateMediaJob(write, job); err != nil {
+		s.logger.Error("video_admission_record_failed", "request_id", input.RequestID, "provider", route.Provider, "error", err)
+		return
+	}
+	if err := s.recordVideoAudit(write, job, 0, refusal.HTTPStatus(), nil); err != nil {
+		s.logger.Error("video_usage_record_failed", "request_id", input.RequestID, "job_id", job.ID, "error", err)
+	}
 }
 
 // routesForVideoParameters removes only routes that cannot accept this request,

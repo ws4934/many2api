@@ -338,7 +338,7 @@ func (a *Adapter) generateImages(ctx context.Context, credential account.Credent
 		}
 		ctx = withConversationObserver(a.image.withTimezone(ctx, w), func(string) error { accept(); return nil })
 		started := time.Now()
-		id, files, err := a.submitDrawing(ctx, w, job, model, inputs, mask, uploads)
+		id, files, err := a.submitDrawing(ctx, credential.ID, w, job, model, inputs, mask, uploads)
 		if err != nil {
 			return imageStageFailure("submit", started, err)
 		}
@@ -353,6 +353,9 @@ func (a *Adapter) generateImages(ctx context.Context, credential account.Credent
 			outputs, err = a.archiveBatch(finishCtx, job, len(files), func(i int) (downloadedImage, error) {
 				return a.image.downloadImageRef(finishCtx, w, id, files[i])
 			})
+		}
+		if errors.Is(err, provider.ErrImageBackgroundMismatch) {
+			return imageStageFailure("validation", started, err)
 		}
 		return imageStageFailure("result", started, err)
 	})
@@ -370,7 +373,8 @@ func (a *Adapter) generateImages(ctx context.Context, credential account.Credent
 func (a *Adapter) archiveImage(ctx context.Context, job imageJob, download downloadedImage) (imageOutput, error) {
 	raw, _, err := (ImageOutputOptions{OutputFormat: job.outputFormat, Background: job.background}).applyDecoded(download)
 	if err != nil {
-		return imageOutput{}, provider.NewMediaPostProcessingError(provider.MediaPostProcessingDownload, err)
+		reportRejectedBackground(ctx, download, err)
+		return imageOutput{}, provider.NewMediaPostProcessingError(provider.MediaPostProcessingValidation, err)
 	}
 	asset, err := a.assets.SaveImage(context.WithoutCancel(ctx), raw)
 	if err != nil {
@@ -447,7 +451,7 @@ func (a *Adapter) prepareImage(ctx context.Context, job imageJob) ([]OpenAIImage
 
 // submitDrawing uploads the inputs and submits the image conversation; it
 // returns the conversation ID and any image references the stream carried.
-func (a *Adapter) submitDrawing(ctx context.Context, w wireAccount, job imageJob, model string, inputs []OpenAIImageInput, mask *OpenAIImageInput, uploads map[int]openAIImageReference) (string, []string, error) {
+func (a *Adapter) submitDrawing(ctx context.Context, accountID uint64, w wireAccount, job imageJob, model string, inputs []OpenAIImageInput, mask *OpenAIImageInput, uploads map[int]openAIImageReference) (string, []string, error) {
 	upload := func(key int, input OpenAIImageInput) (openAIImageReference, error) {
 		if ref, ok := uploads[key]; ok {
 			return ref, nil
@@ -501,6 +505,9 @@ func (a *Adapter) submitDrawing(ctx context.Context, w wireAccount, job imageJob
 		if attempt != 0 || !errors.Is(err, errMissingConduit) {
 			return "", nil, err
 		}
+		// Use the second preparation to try an alternative already enabled
+		// for this Web alias. Never change a forced model or retry start.
+		model = a.retryImageModel(accountID, job.model, model)
 		select {
 		case <-ctx.Done():
 			return "", nil, ctx.Err()
@@ -630,7 +637,7 @@ func (a *Adapter) SubmitImage(ctx context.Context, request provider.ImageJobRequ
 			cp.UpstreamID = id
 			return save(cp)
 		})
-		id, files, err := a.submitDrawing(ctx, w, job, model, inputs, mask, uploads)
+		id, files, err := a.submitDrawing(ctx, request.Credential.ID, w, job, model, inputs, mask, uploads)
 		if err == nil {
 			cp.UpstreamID, cp.Outputs = id, files
 		}
@@ -689,7 +696,17 @@ func (a *Adapter) FetchImage(ctx context.Context, request provider.ImageJobReque
 		return nil, err
 	}
 	raw, _, err := (ImageOutputOptions{OutputFormat: request.OutputFormat, Background: request.Background}).applyDecoded(download)
+	reportRejectedBackground(ctx, download, err)
 	return raw, err
+}
+
+func reportRejectedBackground(ctx context.Context, d downloadedImage, err error) {
+	if !errors.Is(err, provider.ErrImageBackgroundMismatch) {
+		return
+	}
+	if rejected := media.ImageOutputsFrom(ctx).Rejected; rejected != nil {
+		rejected(ctx, d.raw)
+	}
 }
 
 // ImageUsage estimates official usage for images delivered by a job.

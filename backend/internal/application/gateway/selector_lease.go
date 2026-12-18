@@ -129,7 +129,7 @@ func (s *Selector) claimAccountSlotTracked(ctx context.Context, value account.Cr
 	}
 	releaseSlot := func() {
 		release()
-		s.imageQueue.notify(value.ID)
+		s.capacityQueue.notify(value.ID)
 		s.announceLeaseReturn()
 	}
 	if s.accounts != nil {

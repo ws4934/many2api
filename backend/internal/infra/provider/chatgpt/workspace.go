@@ -40,6 +40,12 @@ func claimsIdentity(tokens ...string) provider.AccountIdentity {
 func normalizePlan(plan string) string {
 	plan = strings.ToLower(strings.TrimSpace(plan))
 	switch plan {
+	case "chatgptpromaxplan", "pro_max", "pro-max", "pro max", "chatgpt_pro_max":
+		return "promax"
+	case "chatgptproplan", "chatgpt_pro":
+		return "pro"
+	case "chatgptplusplan", "chatgpt_plus":
+		return "plus"
 	case "chatgptteamplan", "chatgpt_team", "chatgpt-team":
 		return "team"
 	case "chatgptbusinessplan", "chatgpt_business", "chatgpt-business":

@@ -71,8 +71,23 @@ func (h *Handler) RegisterAdmin(router *gin.RouterGroup) {
 	router.GET("/media/jobs", h.listJobs)
 	router.DELETE("/media/jobs", h.deleteJobs)
 	router.GET("/media/jobs/stats", h.jobStats)
+	router.GET("/media/jobs/:jobId/rejected-image", h.rejectedImage)
 	router.POST("/media/jobs/:jobId/cancel", h.cancelJob)
 	router.POST("/media/jobs/:jobId/retry", h.retryJob)
+}
+
+func (h *Handler) rejectedImage(c *gin.Context) {
+	asset, reader, err := h.service.OpenRejectedImage(c.Request.Context(), c.Param("jobId"))
+	if err != nil {
+		if errors.Is(err, mediaapp.ErrInputAssetNotFound) {
+			response.Error(c, http.StatusNotFound, "diagnosticUnavailable", "诊断图片不存在或已过期")
+			return
+		}
+		response.Error(c, http.StatusInternalServerError, "diagnosticReadFailed", "读取诊断图片失败")
+		return
+	}
+	defer reader.Close()
+	c.DataFromReader(http.StatusOK, asset.SizeBytes, asset.MIMEType, reader, map[string]string{"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Disposition": "attachment"})
 }
 
 type deleteImagesRequest struct {
@@ -348,7 +363,7 @@ func (h *Handler) jobDTO(job mediadomain.Job) mediaJobDTO {
 		message = provider.LocalizePublicErrorMessage(http.StatusBadGateway, job.ErrorCode, message)
 	}
 	phase := job.Phase
-	if job.Kind == mediadomain.KindImage && job.Status == mediadomain.StatusFailed {
+	if job.Status == mediadomain.StatusFailed {
 		if reason := gateway.ImageSchedulingMessage(job.ErrorCode); reason != "" {
 			phase, message = "scheduling", reason
 		}
@@ -366,14 +381,15 @@ func (h *Handler) jobDTO(job mediadomain.Job) mediaJobDTO {
 		end = *job.CompletedAt
 	}
 	return mediaJobDTO{
-		ImageBatch: job.Params.ImageBatch != nil, ImageScheduling: job.Params.ImageScheduling, RequestID: job.RequestID, RequestedImages: requested, DeliveredImages: delivered,
+		HasRejectedImage: job.Status == mediadomain.StatusFailed && job.ErrorCode == provider.ImageBackgroundMismatch && job.Params.RejectedImageID != "" && (job.CompletedAt == nil || time.Since(*job.CompletedAt) < mediaapp.InputAssetTTL),
+		ImageBatch:       job.Params.ImageBatch != nil, ImageScheduling: job.Params.ImageScheduling, RequestID: job.RequestID, RequestedImages: requested, DeliveredImages: delivered,
 		Phase: phase, DownloadAttempt: job.DownloadAttempt, DownloadBytes: job.DownloadBytes, DownloadTotal: job.DownloadTotal, ElapsedMS: max(0, end.Sub(job.CreatedAt).Milliseconds()),
 		ID: job.ID, Kind: string(job.Kind), Provider: job.Provider, Model: job.Model, Operation: string(job.Operation),
 		Prompt: job.Prompt, Status: string(job.Status), Progress: job.DisplayProgress(time.Now()), Seconds: job.Seconds, Size: job.Size, Quality: job.Quality,
 		AccountName: job.AccountName, ClientKeyName: job.ClientKeyName,
 		CreatedAt: job.CreatedAt.Format("2006-01-02T15:04:05Z"), CompletedAt: completedAt,
 		ErrorCode: job.ErrorCode, ErrorMessage: message, AssetID: assetID, AssetIDs: assetIDs, AssetURLs: assetURLs,
-		Cancellable:  job.Status == mediadomain.StatusQueued || (job.Kind == mediadomain.KindImage && job.Status == mediadomain.StatusInProgress && !job.Submitted),
+		Cancellable:  job.Status == mediadomain.StatusQueued || ((job.Kind == mediadomain.KindImage || job.Phase == "waiting_account") && job.Status == mediadomain.StatusInProgress && !job.Submitted),
 		Retryable:    job.Status == mediadomain.StatusUncertain || gateway.ImageJobResumable(job) || job.CanRetryDownload(),
 		UsagePending: job.UsagePending(),
 	}

@@ -121,6 +121,7 @@ func (j Job) ImageAssetIDs() []string {
 
 // JobParams groups execution options and image output metadata.
 type JobParams struct {
+	RejectedImageID string           `json:"rejected_image_id,omitempty"`
 	ImageBatch      *ImageBatch      `json:"image_batch,omitempty"`
 	ImageScheduling *ImageScheduling `json:"image_scheduling,omitempty"`
 	SyncImage       *ImageResults    `json:"sync_image,omitempty"`

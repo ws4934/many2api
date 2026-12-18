@@ -478,7 +478,8 @@ func (r *MediaJobRepository) UpdateMediaJob(ctx context.Context, value media.Job
 	// InputJSON and InputImageCount are immutable creation metadata. Progress and
 	// terminal updates must not resend a multi-megabyte Base64 payload.
 	columns := []string{"phase", "download_attempt", "download_bytes", "download_total", "request_id", "client_key_name", "account_id", "account_name", "egress_node_id", "egress_node_name", "egress_scope", "egress_mode", "provider", "model", "model_route_id", "upstream_model", "prompt", "seconds", "size", "quality", "status", "progress", "progress_started_at", "upstream_url", "result_asset_id", "checkpoint_json", "submitted", "content_type", "error_code", "error_message", "lease_until", "claim_token", "updated_at", "completed_at", "usage_recorded_at", "price_id", "pricing_model", "price_ticks"}
-	if value.Kind == media.KindImage && (value.Params.ImageScheduling != nil || value.Params.ImageBatch != nil) {
+	// Terminal image writes must also clear a diagnostic that was unlinked.
+	if value.Params.ImageScheduling != nil || value.Params.ImageBatch != nil || value.Params.RejectedImageID != "" || (value.Kind == media.KindImage && value.Status.Terminal()) {
 		columns = append(columns, "params_json")
 	}
 	result := query.Select(columns).Updates(updates)
@@ -512,9 +513,9 @@ func (r *MediaJobRepository) CancelMediaJob(ctx context.Context, id string, clie
 		}
 		return query
 	}
-	// Clearing the claim fences out the worker; an image job is cancellable
-	// until its image is submitted.
-	result := scoped().Where("(status = ? OR (status = ? AND kind = ? AND submitted = ?))", media.StatusQueued, media.StatusInProgress, media.KindImage, false).
+	// A waiting video owns no upstream submission. Clearing the claim
+	// prevents a worker that woke concurrently from proceeding.
+	result := scoped().Where("(status = ? OR (status = ? AND submitted = ? AND (kind = ? OR phase = ?)))", media.StatusQueued, media.StatusInProgress, false, media.KindImage, "waiting_account").
 		Updates(map[string]any{"status": media.StatusCanceled, "claim_token": "", "lease_until": nil, "completed_at": now, "updated_at": now, "error_code": "canceled", "error_message": ""})
 	if result.Error != nil {
 		return media.Job{}, result.Error

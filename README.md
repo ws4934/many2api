@@ -426,12 +426,15 @@ Set the batch limit under **Settings → Media jobs** (1–10, default 10). Stud
 
 - **Text to image:** Send JSON to `POST /v1/images/generations`. Reference images and masks return 400 rather than being silently ignored.
 - **Edits:** `POST /v1/images/edits` accepts JSON or multipart. Use an `images` array for ordered JSON references. Multipart files and HTTPS URLs keep their submission order. Only the first `mask` is used. See [model capabilities](./MODEL_CAPABILITIES.md) for input limits and mask support.
+- **Transparent images:** Use `background: "transparent"` and PNG. Web requests explicitly require an alpha channel. Fully transparent or nontransparent results fail with `image_background_mismatch` and are not redrawn or charged as successes. When temporary storage permits, an administrator can download one rejected output from the failed job for up to 24 hours. It is not published in the gallery.
 - **Waiting for an account:** Under **Runtime settings → Runtime policies**, set the image queue timeout (`routing.imageCapacityWait`, default 30 seconds, maximum 120). If no eligible slot opens, the request fails with `upstream_saturated`. Job details show the wait time and counts of busy, cooling and quota-blocked accounts.
 - **Synchronous history:** After generation or editing, search **Media jobs → Images** by request ID. Each request has one entry showing delivered and requested counts. Archived images, including Base64 outputs, can be previewed and downloaded individually. History entries cannot be replayed. Deleting an entry leaves its gallery images intact.
 - **Background jobs:** Use `POST /v1/responses` with `background: true`. For ChatGPT Web, request separate images in one conversation with `"tools":[{"type":"image_generation","n":3}]`. Adobe jobs produce one image. Use the synchronous Images endpoints with `n` for Codex.
 - **Batch results:** `GET /v1/responses/{id}?view=status` returns available `asset_ids` for completed batches, plus the first available `asset_id` for compatibility. Omit `view` to get one output item per image. A batch may return fewer images than requested. Only delivered outputs are billed; missing images are not automatically regenerated.
 
 ### Video task formats
+
+When all eligible accounts are busy, video jobs are accepted into the durable queue. Each worker run can wait up to five minutes for account capacity, separately from the browser page limit. Waiting jobs can be canceled from Media jobs. Reuse the same `Idempotency-Key` on client retries.
 
 | Create | Task ID | Polling states |
 |---|---|---|

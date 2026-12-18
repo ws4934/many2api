@@ -35,7 +35,7 @@ export function SettingsPage() {
   // The egress pool loads only once its tab is opened (panes are force-mounted).
   const [egressOpened, setEgressOpened] = useState(false);
   const limitedRoutingAttemptsRef = useRef(3);
-  const limitedVideoRoutingAttemptsRef = useRef(999);
+  const limitedVideoRoutingAttemptsRef = useRef(3);
   const autoCleanEnabled = form.watch("accounts.autoCleanReauthEnabled") === true;
   const buildForbiddenReauthEnabled = form.watch("accounts.markBuildForbiddenReauth") === true;
   const segmentedSelectorEnabled = form.watch("routing.segmentedSelector.enabled") === true;

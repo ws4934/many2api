@@ -420,6 +420,10 @@ func imageResponseObject(job mediadomain.Job, results []*gateway.ImageJobImage, 
 		code := "server_error"
 		message := provider.LocalizePublicErrorMessage(http.StatusBadGateway, job.ErrorCode, job.ErrorMessage)
 		switch job.ErrorCode {
+		case provider.ImageBackgroundMismatch:
+			code, message = job.ErrorCode, "生成图片不符合请求的背景要求，未交付或计费"
+		case provider.ImagePrepareUnavailable:
+			code, message = job.ErrorCode, "图片会话准备失败，尚未提交生成，请稍后重试"
 		case "invalid_request":
 			code, message = "invalid_prompt", provider.LocalizePublicErrorMessage(http.StatusBadRequest, job.ErrorCode, job.ErrorMessage)
 		case provider.ContentPolicyViolation:

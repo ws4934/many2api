@@ -23,6 +23,7 @@ type imageHistory struct {
 	mu       sync.Mutex
 	job      media.Job
 	accounts []string
+	rejected sync.Once
 }
 
 func newImageHistory(ctx context.Context, in ImageInput, edit bool) *imageHistory {
@@ -51,6 +52,14 @@ func (h *imageHistory) withOutputs(ctx context.Context, s *Service, origin media
 			}
 		}}
 		if s.mediaAssets != nil {
+			outputs.Rejected = func(ctx context.Context, data []byte) {
+				h.rejected.Do(func() {
+					id := s.saveRejectedImage(ctx, origin, data)
+					h.mu.Lock()
+					h.job.Params.RejectedImageID = id
+					h.mu.Unlock()
+				})
+			}
 			outputs.Archive = func(ctx context.Context, data []byte) {
 				// A missing preview must not turn an already generated inline
 				// response into a failed request or trigger a second drawing.
@@ -62,6 +71,24 @@ func (h *imageHistory) withOutputs(ctx context.Context, s *Service, origin media
 		ctx = media.WithImageOutputs(ctx, outputs)
 	}
 	return media.WithOrigin(ctx, origin)
+}
+
+// A single rejected frame is retained privately under the existing input
+// size/capacity/expiry limits. It must never count as an output.
+func (s *Service) saveRejectedImage(ctx context.Context, origin media.Origin, data []byte) string {
+	if s.mediaAssets == nil || len(data) == 0 {
+		return ""
+	}
+	origin.Operation = "image_validation"
+	origin.Prompt = ""
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizationAuditBudget)
+	defer cancel()
+	asset, err := s.mediaAssets.SaveInputImage(media.WithOrigin(save, origin), data)
+	if err != nil {
+		s.logger.Debug("image_diagnostic_unavailable", "request_id", origin.RequestID, "error", err)
+		return ""
+	}
+	return asset.ID
 }
 
 // observe runs at the same boundary as each existing audit, not per attempt.
@@ -103,6 +130,10 @@ func (h *imageHistory) observe(r audit.Record, options provider.ImageRequestOpti
 			j.Phase, message = "scheduling", reason
 		} else if message == "" {
 			switch {
+			case r.ErrorCode == provider.ImageBackgroundMismatch:
+				j.Phase, message = "validation", "上游已出图，但图片背景不符合请求，未交付或计费"
+			case r.ErrorCode == provider.ImagePrepareUnavailable:
+				j.Phase, message = "prepare", "图片会话准备失败，尚未提交生成"
 			case r.ErrorCode == "media_postprocessing_failed":
 				message = "图片已生成，但下载或保存失败"
 			case r.ErrorCode == "request_canceled":
@@ -174,6 +205,9 @@ func (h *imageHistory) save(s *Service, err error) {
 		var post *provider.MediaPostProcessingError
 		if errors.As(err, &post) {
 			j.Phase = "downloading"
+			if post.Stage == provider.MediaPostProcessingValidation {
+				j.Phase = "validation"
+			}
 			if post.Stage == provider.MediaPostProcessingStorage {
 				j.Phase = "archiving"
 			}

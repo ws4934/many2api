@@ -81,6 +81,10 @@ func LocalizePublicErrorMessage(status int, code, message string) string {
 		return "请求参数无效，请检查模型、提示词及输入参数。"
 	case code == "request_canceled", code == "response_cancelled":
 		return "请求已取消。"
+	case code == ImagePrepareUnavailable:
+		return "图片会话准备失败，尚未提交生成，请稍后重试。"
+	case code == ImageBackgroundMismatch:
+		return "生成图片不符合请求的背景要求，未作为成品交付。"
 	case code == "media_postprocessing_failed":
 		return "媒体已生成，但结果处理失败。"
 	case code == "input_unavailable":

@@ -81,6 +81,10 @@ func writeGatewayError(c *gin.Context, err error) {
 	case errors.Is(err, gateway.ErrMediaStorageFull):
 		status, code = http.StatusServiceUnavailable, "media_storage_full"
 		message = err.Error()
+	case errors.Is(err, provider.ErrImageBackgroundMismatch):
+		code, message = provider.ImageBackgroundMismatch, publicMessage
+	case errors.Is(err, provider.ErrImagePrepareUnavailable):
+		code, message = provider.ImagePrepareUnavailable, "图片会话准备失败，尚未提交生成，请稍后重试"
 	case public && provider.IsMediaPostProcessingError(err):
 		// The media was generated but fails the requested output (e.g. not transparent).
 		code, message = "media_postprocessing_failed", publicMessage

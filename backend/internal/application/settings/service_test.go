@@ -818,3 +818,24 @@ func TestImageCapacityWaitUpgradeAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyAttemptDefaultsOnly(t *testing.T) {
+	cfg := testConfig(t)
+	for _, tc := range []struct {
+		general, video, wantGeneral, wantVideo int
+		current                                bool
+	}{
+		{999, 999, 5, 3, false}, {999, 4, 999, 4, false}, {-1, 999, -1, 999, false}, {999, 999, 999, 999, true},
+	} {
+		v := toDomainConfig(cfg)
+		v.Routing.MaxAttempts, v.Routing.VideoMaxAttempts = tc.general, tc.video
+		v.Routing.ImageCapacityWait = 0
+		if tc.current {
+			v.Routing.ImageCapacityWait = time.Second
+		}
+		loaded := applyDomainConfig(cfg, v)
+		if loaded.Routing.MaxAttempts != tc.wantGeneral || loaded.Routing.VideoMaxAttempts != tc.wantVideo {
+			t.Fatalf("case=%+v got=%+v", tc, loaded.Routing)
+		}
+	}
+}

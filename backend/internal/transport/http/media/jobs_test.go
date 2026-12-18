@@ -15,6 +15,7 @@ import (
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 	clientkeydomain "github.com/chenyme/grok2api/backend/internal/domain/clientkey"
 	mediadomain "github.com/chenyme/grok2api/backend/internal/domain/media"
+	localmedia "github.com/chenyme/grok2api/backend/internal/infra/media"
 	"github.com/chenyme/grok2api/backend/internal/infra/persistence/relational"
 	"github.com/gin-gonic/gin"
 )
@@ -195,6 +196,66 @@ func TestAdminMediaJobsListStatsActionsAndDelete(t *testing.T) {
 	if code, envelope := call("POST", "/media/jobs/"+resumable.ID+"/retry", ""); code != 200 || envelope["data"].(map[string]any)["id"] != resumable.ID || envelope["data"].(map[string]any)["resumed"] != true {
 		t.Fatalf("resume: %d %v", code, envelope)
 	}
+	t.Run("diagnostic images stay private and bound to their job", func(t *testing.T) {
+		store, err := localmedia.NewLocalStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		storeService := mediaapp.NewService(relational.NewMediaAssetRepository(database), jobs, store, nil, mediaapp.Config{MaxImageBytes: 1 << 20, MaxTotalBytes: 10 << 20, CleanupThresholdPercent: 90})
+		h := NewHandler(storeService)
+		r := gin.New()
+		h.RegisterAdmin(r.Group("/admin"))
+		h.RegisterPublic(r)
+		failed := newJob("imgreq_failed_validation", mediadomain.KindImage, "chatgpt", mediadomain.StatusFailed, now)
+		failed.CompletedAt = &now
+		failed.ErrorCode = "image_background_mismatch"
+		raw := "\x89PNG\r\n\x1a\nfixture"
+		asset, err := storeService.SaveInputImage(mediadomain.WithOrigin(ctx, mediadomain.JobOrigin(failed, "image_validation")), []byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		failed.Params.RejectedImageID = asset.ID
+		if err = jobs.UpdateMediaJob(ctx, failed); err != nil {
+			t.Fatal(err)
+		}
+		get := func(path string) *httptest.ResponseRecorder {
+			resp := httptest.NewRecorder()
+			r.ServeHTTP(resp, httptest.NewRequest("GET", path, nil))
+			return resp
+		}
+		path := "/admin/media/jobs/" + failed.ID + "/rejected-image"
+		got := get(path)
+		if got.Code != 200 || got.Body.String() != raw || got.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("diagnostic: %d %s", got.Code, got.Body.String())
+		}
+		if public := get("/v1/media/images/" + asset.ID); public.Code == 200 {
+			t.Fatal("diagnostic became public")
+		}
+		if list := get("/admin/media/jobs?kind=image"); list.Code != 200 || strings.Contains(list.Body.String(), asset.ID) || !strings.Contains(list.Body.String(), `"hasRejectedImage":true`) {
+			t.Fatal("diagnostic must be represented by availability only")
+		}
+		other, err := storeService.SaveInputImage(mediadomain.WithOrigin(ctx, mediadomain.JobOrigin(queued, "image_validation")), []byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		failed.Params.RejectedImageID = other.ID
+		if err = jobs.UpdateMediaJob(ctx, failed); err != nil {
+			t.Fatal(err)
+		}
+		if got = get(path); got.Code != 404 {
+			t.Fatalf("cross-job diagnostic returned %d", got.Code)
+		}
+		failed.Params.RejectedImageID = ""
+		if err = jobs.UpdateMediaJob(ctx, failed); err != nil {
+			t.Fatal(err)
+		}
+		if saved, err := jobs.GetMediaJob(ctx, failed.ID, key.ID); err != nil || saved.Params.RejectedImageID != "" {
+			t.Fatal("diagnostic link not cleared")
+		}
+		if got = get(path); got.Code != 404 {
+			t.Fatalf("unlinked diagnostic returned %d", got.Code)
+		}
+	})
 }
 
 func TestVideoJobDTOUsesSharedDisplayProgress(t *testing.T) {

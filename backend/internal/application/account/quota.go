@@ -534,6 +534,12 @@ func (s *Service) refreshQuotaMode(ctx context.Context, id uint64, mode string) 
 	} else if err := s.accounts.SaveQuotaWindows(ctx, id, tier, syncedAt, windows); err != nil {
 		return quotaRefreshResult{}, err
 	}
+	// Queued per-mode snapshots do not run the full identity-sync path.
+	if links, ok := s.accounts.(providerLinkRepository); ok && value.Provider == accountdomain.ProviderChatGPT {
+		if err := s.syncWorkspacePlan(ctx, links, value); err != nil {
+			s.logger.Warn("account_workspace_plan_sync_failed", "provider", value.Provider, "account_id", id, "error", err)
+		}
+	}
 	result := quotaRefreshResult{Credential: value, Windows: windows, Complete: snapshotSync}
 	if snapshotSync {
 		// The snapshot covers every declared mode: RefreshQuotaMode reconciles

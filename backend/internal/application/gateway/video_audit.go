@@ -111,7 +111,9 @@ func resolveVideoAuditStatusCode(job media.Job, upstreamStatus int, attempts []a
 		return status
 	}
 	switch job.ErrorCode {
-	case "account_unavailable", "provider_unavailable":
+	case "upstream_cooling", "upstream_model_cooling", "upstream_quota_exhausted":
+		return http.StatusTooManyRequests
+	case "account_unavailable", "provider_unavailable", "upstream_saturated", "upstream_unavailable", "upstream_model_unavailable", "upstream_pinned_account_unavailable", "client_key_account_scope_unavailable":
 		return http.StatusServiceUnavailable
 	case "model_not_found":
 		return http.StatusNotFound

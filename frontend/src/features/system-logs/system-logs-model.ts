@@ -59,6 +59,7 @@ export function logSummary(entry: SystemLog): string {
 // installations wrote the same upstream cause under different event names.
 export function logReasonKey(entry: SystemLog) {
   const reason = logReason(entry);
+  if (entry.message === "image_background_mismatch" || reason.includes("fails background=transparent")) return "backgroundMismatch";
   if (reason.includes("muse browser pages busy")) return "museBusy";
   if (reason.includes("image prepare returned no conduit token")) return "missingToken";
   if (reason.includes("image result polling") && reason.includes("no image reference")) return "missingImage";

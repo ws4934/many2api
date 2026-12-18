@@ -1,5 +1,5 @@
 import { galleryQuery, mediaAssetSchema, mediaJobSchema, mediaJobsQuery, mediaJobStatsSchema, pageSchema, retriedMediaJobSchema, type GalleryFilter, type MediaAssetDTO, type MediaJobDTO, type MediaJobsFilter, type MediaJobStatsDTO, type RetriedMediaJobDTO } from "@/features/media/media-model";
-import { apiRequest, type PaginatedDTO } from "@/shared/api/client";
+import { apiDownload, apiRequest, type PaginatedDTO } from "@/shared/api/client";
 import {
   createObjectDecoder,
   createValidatedDecoder,
@@ -17,6 +17,10 @@ const decodeImageStats = createObjectDecoder<ImageStatsDTO>("image stats", {
 });
 const assetPage = pageSchema(mediaAssetSchema);
 const jobPage = pageSchema(mediaJobSchema);
+
+export function downloadRejectedImage(id: string): Promise<Blob> {
+  return apiDownload(`/api/admin/v1/media/jobs/${encodeURIComponent(id)}/rejected-image`);
+}
 
 export function listMediaAssets(filter: GalleryFilter): Promise<PaginatedDTO<MediaAssetDTO>> {
   return apiRequest(`/api/admin/v1/media/images?${galleryQuery(filter)}`, {}, (value) => assetPage.parse(value));

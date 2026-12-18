@@ -122,11 +122,11 @@ func (s *Service) runImages(ctx context.Context, in ImageInput, operation audit.
 	if options.Edit {
 		params["images"], params["mask"] = in.ImageURLs, in.MaskURL
 	}
-	ctx = requestparams.WithClient(ctx, params)
+	ctx = withImageBackground(requestparams.WithClient(ctx, params), in.Background)
 	if limit := int(s.maxImageCount.Load()); limit > 0 && in.Count > limit {
 		return nil, &ImageRequestRejectedError{Err: fmt.Errorf("单次最多生成 %d 张图片", limit)}
 	}
-	var admission imageAdmission
+	var admission mediaAdmission
 	var history *imageHistory
 	if s.mediaJobs != nil {
 		history = newImageHistory(ctx, in, options.Edit)
@@ -167,7 +167,7 @@ func (s *Service) executeImage(
 	// A nil admission marks an image drawn next to its siblings: it
 	// gives up without an audit when no account is free
 	// (errImageAccountsBusy), so the next round can draw it later.
-	admission *imageAdmission,
+	admission *mediaAdmission,
 	history *imageHistory,
 ) (*Result, error) {
 	ctx, parameters := requestparams.Start(ctx, imageParameters(publicModel, prompt, options))
@@ -304,6 +304,7 @@ func (s *Service) executeImage(
 	if quotaMode == "" {
 		quotaMode = s.providers.ImageQuotaMode(route.Provider, route.UpstreamModel, options.Edit)
 	}
+	webImage := route.Provider == accountdomain.ProviderChatGPT && quotaMode == provider.ChatGPTWebImageMode
 	quotaRefreshGroup := s.providers.QuotaRefreshGroup(route.Provider, route.UpstreamModel)
 	attemptPolicy := newRequestRoutingAttemptPolicy(int(s.maxAttempts.Load()), creativeAccountID(ctx) != 0)
 	excluded := make(map[uint64]bool)
@@ -316,6 +317,7 @@ func (s *Service) executeImage(
 	var lastCredentialError error
 	var lastUpstreamFailure *UpstreamFailure
 	var lastQuotaFailure error
+	prepareFailures := 0
 	var imageBody *imageResultBody
 	batchOptions := options
 	releaseAttempt := func() {
@@ -330,11 +332,15 @@ func (s *Service) executeImage(
 			selection, err = s.selector.beginSelectionSessionForKey(ctx, route.Provider, route.ID, route.UpstreamModel, quotaMode, "", excluded, false, key.AccountScope())
 		}
 		if err == nil {
-			lease, err = selection.acquireImage(ctx, excluded, key.AccountScope(), admission)
+			lease, err = selection.acquireMedia(ctx, excluded, key.AccountScope(), admission)
 		}
 		if err != nil {
 			if admission == nil && attempt == 0 {
 				return nil, errImageAccountsBusy
+			}
+			if errors.Is(lastCredentialError, provider.ErrImagePrepareUnavailable) && ctx.Err() == nil {
+				writeFailureAudit(http.StatusBadGateway, provider.ImagePrepareUnavailable, lastCredentialFailure)
+				return nil, lastCredentialError
 			}
 			if lastUpstreamFailure != nil && lastCredentialError == nil {
 				writeFailureAudit(lastUpstreamFailure.HTTPStatus, lastUpstreamFailure.Code, lastCredentialFailure)
@@ -383,6 +389,11 @@ func (s *Service) executeImage(
 			releaseAttempt()
 			continue
 		}
+		if webImage && creativeAccountID(ctx) == 0 && !s.selector.webImages.begin(credential.ID, time.Now()) {
+			releaseAttempt()
+			attempt--
+			continue
+		}
 		lease.markSelectorUpstreamStarted()
 		// Assets the provider saves for this attempt carry its provenance.
 		originCtx := history.withOutputs(ctx, s, mediadomain.Origin{
@@ -392,6 +403,10 @@ func (s *Service) executeImage(
 		})
 		attemptStarted = time.Now()
 		response, err = execute(requestmeta.WithRequestID(originCtx, requestID), route.Provider, credential, route.UpstreamModel, batchOptions)
+		if webImage {
+			success := err == nil && response.StatusCode >= 200 && response.StatusCode < 300
+			s.selector.webImages.observe(credential.ID, err, success, !streaming && batchOptions.Background == "transparent", time.Now())
+		}
 		if err == nil && !streaming && response.StatusCode >= 200 && response.StatusCode < 300 {
 			var prepared io.ReadCloser
 			prepared, imageBody, err = prefetchImageResult(response.Body, response.InlineImage, requestedCount)
@@ -405,12 +420,33 @@ func (s *Service) executeImage(
 		// Failed attempts (errors and non-2xx responses) appear in the request diagnostics.
 		_ = failureAttempts.captureResponse(credential, attemptStarted, response, err)
 		if err != nil {
+			// Only a typed failure from prepare, before the create marker,
+			// permits changing accounts. Never infer this from a 502 string.
+			if webImage && errors.Is(err, provider.ErrImagePrepareUnavailable) {
+				prepareFailures++
+				s.logImagePreparationFailure(ctx, requestID, externalModel, credential.ID, err)
+				failed := credential
+				lastCredentialFailure, lastCredentialError = &failed, err
+				lease.completeSelectorObservation(false)
+				releaseAttempt()
+				if prepareFailures < maxImagePreparationAttempts && attemptPolicy.hasNext(attempt) && ctx.Err() == nil {
+					continue
+				}
+				writeFailureAudit(http.StatusBadGateway, provider.ImagePrepareUnavailable, &credential)
+				return nil, err
+			}
 			attrs := []any{"event_id", eventID, "request_id", requestID, "model", externalModel, "provider", route.Provider, "account_id", credential.ID, "error", err}
 			var stage *provider.ImageStageError
 			if errors.As(err, &stage) {
 				attrs = append(attrs, "stage", stage.Stage, "duration_ms", stage.DurationMS)
 			}
-			s.logger.ErrorContext(ctx, "image_upstream_failed", attrs...)
+			if errors.Is(err, provider.ErrImageBackgroundMismatch) {
+				s.logger.WarnContext(ctx, provider.ImageBackgroundMismatch, attrs...)
+				// A rejected output can still spend the upstream allowance.
+				s.accounts.QueueQuotaRefresh(credential.ID, lease.QuotaMode)
+			} else {
+				s.logger.ErrorContext(ctx, "image_upstream_failed", attrs...)
+			}
 			if isSSOCredentialRejected(err, credential) {
 				s.markSSOCredentialRejected(ctx, credential, fmt.Sprintf("%s SSO credential rejected", credential.Provider))
 				failedCredential := credential
@@ -432,7 +468,9 @@ func (s *Service) executeImage(
 			}
 			releaseAttempt()
 			errorCode := "upstream_unavailable"
-			if provider.IsMediaPostProcessingError(err) {
+			if code := provider.ImageFailureCode(err); code != "" {
+				errorCode = code
+			} else if provider.IsMediaPostProcessingError(err) {
 				errorCode = "media_postprocessing_failed"
 			}
 			status := http.StatusBadGateway
@@ -603,6 +641,13 @@ func (s *Service) executeImage(
 	var once sync.Once
 	finalize := func(usage Usage, _ string, errorCode string) {
 		once.Do(func() {
+			if webImage && streaming && batchOptions.Background == "transparent" {
+				if errorCode == provider.ImageBackgroundMismatch {
+					s.selector.webImages.observe(accountID, provider.ErrImageBackgroundMismatch, true, true, time.Now())
+				} else if errorCode == "" && usage.OutputImages > 0 {
+					s.selector.webImages.observe(accountID, nil, true, true, time.Now())
+				}
+			}
 			finishUpstream(usage, errorCode)
 			successful := auditRequestSucceeded(response.StatusCode, errorCode)
 			budget := newFinalizationBudget(string(operation), string(route.Provider))

@@ -106,6 +106,24 @@ func (a *Adapter) resolveImageModel(ctx context.Context, credential account.Cred
 	return "", &upstreamError{Status: http.StatusNotFound, Message: "No conversation model of this account can draw " + upstreamModel, Body: "image model unavailable for account"}
 }
 
+func (a *Adapter) retryImageModel(accountID uint64, upstreamModel, current string) string {
+	candidates := a.imageCandidates(upstreamModel)
+	if len(candidates) < 2 {
+		return current
+	}
+	a.catalogMu.Lock()
+	cached := a.catalogs[accountID]
+	a.catalogMu.Unlock()
+	if time.Since(cached.fetchedAt) <= imageCatalogTTL {
+		for _, candidate := range candidates {
+			if candidate != current && cached.models[candidate] {
+				return candidate
+			}
+		}
+	}
+	return current
+}
+
 // accountCatalog returns the account's conversation models, each mapped to
 // whether its image tool is enabled, refreshing a stale cached catalog.
 func (a *Adapter) accountCatalog(ctx context.Context, credential account.Credential) (map[string]bool, error) {

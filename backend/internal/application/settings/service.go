@@ -406,6 +406,11 @@ func applyDomainConfig(base config.Config, value settingsdomain.Config) config.C
 		routing.ImageCapacityWait = config.Duration(value.Routing.ImageCapacityWait)
 	}
 	routing.MaxAttempts, routing.VideoMaxAttempts = value.Routing.MaxAttempts, value.Routing.VideoMaxAttempts
+	// Old snapshots predate the image wait budget. Migrate only the legacy
+	// default pair; explicit overrides and unlimited mode remain authoritative.
+	if value.Routing.ImageCapacityWait == 0 && routing.MaxAttempts == 999 && routing.VideoMaxAttempts == 999 {
+		routing.MaxAttempts, routing.VideoMaxAttempts = 5, 3
+	}
 	routing.MarkBuildChatDeniedAsReauth = value.Routing.MarkBuildChatDeniedAsReauth
 	routing.PreferFreeBuild = value.Routing.PreferFreeBuild
 	routing.AccountIsolatedConnections = value.Routing.AccountIsolatedConnections

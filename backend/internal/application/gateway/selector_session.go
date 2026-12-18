@@ -8,6 +8,7 @@ import (
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	clientkeydomain "github.com/chenyme/grok2api/backend/internal/domain/clientkey"
+	providers "github.com/chenyme/grok2api/backend/internal/infra/provider"
 )
 
 // selectionSession 保存一次下游请求的候选快照和计划。账号切换时复用它，
@@ -143,6 +144,13 @@ func (s *Selector) beginSelectionSessionOnNode(ctx context.Context, provider acc
 		session.normalCandidates = append(session.normalCandidates, index)
 	}
 	s.quotaMu.RUnlock()
+	if provider == account.ProviderChatGPT && quotaMode == providers.ChatGPTWebImageMode {
+		blocked, next := s.webImages.filter(ctx, session, now)
+		modelCoolingCandidates += blocked
+		if !next.IsZero() {
+			earliestRetry = earlierFuture(earliestRetry, next, now)
+		}
+	}
 	session.cooling, session.quotaBlocked = coolingCandidates+modelCoolingCandidates, quotaCandidates+len(session.probeCandidates)
 
 	if len(session.normalCandidates) > 0 || (allowQuotaProbe && len(session.probeCandidates) > 0) {

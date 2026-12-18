@@ -16,7 +16,7 @@ import { Table, TableActionCell, TableActionHead, TableBody, TableCell, TableHea
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useProviders, type ProviderDTO } from "@/entities/provider/provider-api";
-import { cancelMediaJob, deleteMediaJobs, getMediaJobStats, listMediaJobs, retryMediaJob } from "@/features/media/media-api";
+import { cancelMediaJob, deleteMediaJobs, downloadRejectedImage, getMediaJobStats, listMediaJobs, retryMediaJob } from "@/features/media/media-api";
 import { mediaAssetPath, mediaProgress, mediaJobActions, mediaJobsRefetchInterval, mediaJobStatuses, mediaProviders, type MediaJobDTO, type MediaJobStatsDTO, type MediaJobStatus, type MediaKind } from "@/features/media/media-model";
 import { ProviderTag, VideoPreview } from "@/features/media/media-ui";
 import { EmptyState, ErrorState, TableLoadingRow } from "@/shared/components/data-state";
@@ -375,6 +375,19 @@ export function MediaJobsPage() {
 function JobDetails({ job, providers, locale }: { job: MediaJobDTO; providers?: ProviderDTO[]; locale: string }) {
   const { t } = useTranslation();
   const pool = job.imageScheduling;
+  const diagnostic = useMutation({
+    mutationFn: downloadRejectedImage,
+    onSuccess: (blob, id) => {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      const ext = blob.type === "image/jpeg" ? "jpg" : blob.type === "image/webp" ? "webp" : "png";
+      link.download = `${id}-rejected.${ext}`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    },
+    onError: () => toast.error(t("media.jobs.diagnosticUnavailable")),
+  });
   const missing = (job.deliveredImages ?? 0) - job.assetIds.length;
   const transfer: Array<[string, ReactNode]> = job.requestedImages ? [
     [t("media.jobs.outputCount"), t(job.imageBatch ? "media.jobs.batchCount" : "media.jobs.imageCount", { delivered: job.deliveredImages, requested: job.requestedImages })],
@@ -403,6 +416,14 @@ function JobDetails({ job, providers, locale }: { job: MediaJobDTO; providers?: 
           {job.status === "failed" && job.phase && <p className="font-medium">{t("media.jobs.failedAt", { stage: t(`media.jobs.stages.${job.phase}`, { defaultValue: job.phase }) })}</p>}
           {job.errorCode ? <p className="font-mono text-[11px]">{job.errorCode}</p> : null}
           {job.errorMessage ? <p className="mt-0.5 whitespace-pre-wrap break-words">{job.errorMessage}</p> : null}
+          {job.hasRejectedImage && (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <Button type="button" variant="secondary" size="sm" disabled={diagnostic.isPending} onClick={() => diagnostic.mutate(job.id)}>
+                <Download />{t("media.jobs.downloadDiagnostic")}
+              </Button>
+              <span className="text-muted-foreground">{t("media.jobs.diagnosticHint")}</span>
+            </div>
+          )}
         </div>
       ) : null}
       <dl className="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-2 sm:grid-cols-[6rem_minmax(0,1fr)_6rem_minmax(0,1fr)]">

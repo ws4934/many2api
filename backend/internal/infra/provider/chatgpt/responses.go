@@ -1144,6 +1144,9 @@ func publicFailure(err error) (string, string) {
 	var transport *transportError
 	var output *imageOutputError
 	switch {
+	case errors.Is(err, provider.ErrImageBackgroundMismatch):
+		reason, _ := provider.ErrorPublicMessage(err)
+		return provider.ImageBackgroundMismatch, reason
 	case errors.As(err, &output):
 		return "media_postprocessing_failed", output.PublicErrorMessage()
 	case errors.Is(err, context.DeadlineExceeded):
