@@ -135,6 +135,15 @@ export type AccountDTO = {
   createdAt: string;
   billing?: BillingDTO;
   quota: QuotaDTO;
+  museMedia?: {
+    images24h: number;
+    videos24h: number;
+    videos7d: number;
+    imageCooldownUntil?: string;
+    videoCooldownUntil?: string;
+    imageCooldownReason?: string;
+    videoCooldownReason?: string;
+  };
   quotaWindows?: Array<{ mode: string; remaining: number; total: number; usagePercent: number; breakdown?: Array<{ productCode: number; usagePercent: number }>; windowSeconds: number; resetAt?: string; syncedAt?: string; source: "default" | "estimated" | "upstream" }>;
   // Last successful quota sync (RFC3339); null or absent when never synced, and absent from older backends.
   quotaSyncedAt?: string | null;
@@ -242,6 +251,11 @@ const accountValidator = hasShape({
   failureCount: isNumber, cooldownUntil: isOptional(isString), lastError: isOptional(isString), lastUsedAt: isOptional(isString),
   enabledDoesNotClearCooldown: isOptional(isBoolean),
   linkedAccountId: isOptional(isString), linkedAccountName: isOptional(isString), linkedProvider: isOptional(isString), linkedAccounts: isOptional(isArrayOf(linkedAccountValidator)),
+  museMedia: isOptional(hasShape({
+    images24h: isNumber, videos24h: isNumber, videos7d: isNumber,
+    imageCooldownUntil: isOptional(isString), videoCooldownUntil: isOptional(isString),
+    imageCooldownReason: isOptional(isString), videoCooldownReason: isOptional(isString),
+  })),
   createdAt: isString, billing: isOptional(billingValidator), quota: quotaValidator, quotaWindows: isOptional(isArrayOf(quotaWindowValidator)),
   quotaSyncedAt: (value) => value === null || isOptional(isString)(value),
 });

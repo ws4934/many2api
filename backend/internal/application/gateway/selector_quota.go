@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
 const defaultFreeQuotaRecoveryPause = 24 * time.Hour
@@ -58,6 +59,25 @@ func (s *Selector) MarkModelQuotaExhausted(ctx context.Context, credential accou
 	s.invalidateCandidates(credential.Provider)
 }
 
+func (s *Selector) blockMuseMedia(ctx context.Context, lease *accountLease, reason string, models []string) {
+	c := lease.Credential
+	if store, ok := s.accounts.(repository.MuseMediaRepository); ok && c.Provider == account.ProviderMuse {
+		if _, err := store.BlockMuseMedia(ctx, c.ID, reason, time.Now().UTC()); err == nil {
+			s.invalidateCandidates(c.Provider)
+			return
+		} else if s.logger != nil {
+			s.logger.Warn("muse_media_cooldown_failed", "account_id", c.ID, "error", err)
+		}
+	}
+	pause := time.Hour
+	if reason == account.MuseVideoWeekLimit {
+		pause = 6 * time.Hour
+	}
+	for _, model := range models {
+		s.MarkModelQuotaExhausted(ctx, c, lease.Billing, model, pause)
+	}
+}
+
 // MarkPaymentQuotaExhausted removes a spending-limited account from routing.
 // Paid accounts follow their upstream billing period; Free or unknown accounts
 // use the fixed local recovery window.
@@ -89,7 +109,7 @@ func (s *Selector) MarkQuotaStateChanged(provider account.Provider) {
 // every cached candidate/base slice. Selection snapshots remain immutable for
 // concurrent requests, while the next request observes the consumed amount.
 func (s *Selector) ConsumeQuota(provider account.Provider, accountID uint64, mode string, amount int) {
-	if accountID == 0 || mode == "" || mode == "weekly" || amount <= 0 {
+	if accountID == 0 || !account.DebitsRequestUnits(mode) || amount <= 0 {
 		return
 	}
 	s.quotaMu.Lock()

@@ -28,18 +28,22 @@ func (r *AccountRepository) UpsertModelQuotaBlock(ctx context.Context, value acc
 		AccountID: value.AccountID, UpstreamModel: truncate(value.UpstreamModel, 255), Reason: truncate(value.Reason, 100),
 		CooldownUntil: value.CooldownUntil.UTC(), UpdatedAt: now,
 	}
-	err := r.db.db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "account_id"}, {Name: "upstream_model"}},
-		DoUpdates: clause.Assignments(map[string]any{
-			// PostgreSQL rejects bare column names here: they could mean the row or EXCLUDED.
-			"reason":         gorm.Expr("CASE WHEN account_model_quota_blocks.cooldown_until > ? THEN account_model_quota_blocks.reason ELSE ? END", row.CooldownUntil, row.Reason),
-			"cooldown_until": gorm.Expr("CASE WHEN account_model_quota_blocks.cooldown_until > ? THEN account_model_quota_blocks.cooldown_until ELSE ? END", row.CooldownUntil, row.CooldownUntil), "updated_at": now,
-		}),
-	}).Create(&row).Error
+	err := upsertModelBlock(r.db.db.WithContext(ctx), row)
 	if err == nil {
 		r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: repository.InvalidationAccountModelQuotaChanged, AccountID: value.AccountID, UpstreamModel: value.UpstreamModel})
 	}
 	return err
+}
+
+func upsertModelBlock(tx *gorm.DB, row accountModelQuotaBlockModel) error {
+	return tx.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "account_id"}, {Name: "upstream_model"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			// PostgreSQL rejects bare column names here: they could mean the row or EXCLUDED.
+			"reason":         gorm.Expr("CASE WHEN account_model_quota_blocks.cooldown_until > ? THEN account_model_quota_blocks.reason ELSE ? END", row.CooldownUntil, row.Reason),
+			"cooldown_until": gorm.Expr("CASE WHEN account_model_quota_blocks.cooldown_until > ? THEN account_model_quota_blocks.cooldown_until ELSE ? END", row.CooldownUntil, row.CooldownUntil), "updated_at": row.UpdatedAt,
+		}),
+	}).Create(&row).Error
 }
 
 func (r *AccountRepository) PruneExpiredModelQuotaBlocks(ctx context.Context, now time.Time, limit int) (int64, error) {

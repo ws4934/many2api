@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider/conversation"
 )
@@ -45,9 +46,31 @@ func badRequest(message string) *museError {
 }
 
 // Both IDs draw on the same rolling allowance. Do not cool down chat/images.
-type videoQuotaError struct{}
+type videoQuotaError struct{ safe, weekly bool }
 
-func (*videoQuotaError) Error() string                  { return "Muse 视频滚动额度已用完，请稍后重试" }
+func (e *videoQuotaError) VideoQuotaReason() string {
+	if e.weekly {
+		return account.MuseVideoWeekLimit
+	}
+	return account.MuseVideoLimit
+}
+
+func (e *videoQuotaError) SafeToResubmit() bool { return e.safe }
+
+type imageQuotaError struct{ safe bool }
+
+func (e *imageQuotaError) SafeToResubmit() bool         { return e.safe }
+func (*imageQuotaError) Error() string                  { return "Muse 图片生成额度已用完，请稍后重试" }
+func (e *imageQuotaError) PublicErrorMessage() string   { return e.Error() }
+func (*imageQuotaError) HTTPStatusCode() int            { return http.StatusTooManyRequests }
+func (*imageQuotaError) ExhaustedImageModels() []string { return []string{modelImage, modelImage2} }
+
+func (e *videoQuotaError) Error() string {
+	if e.weekly {
+		return "Muse 近 7 天视频生成额度已用完，请稍后重试"
+	}
+	return "Muse 视频滚动额度已用完，请稍后重试"
+}
 func (e *videoQuotaError) PublicErrorMessage() string   { return e.Error() }
 func (*videoQuotaError) HTTPStatusCode() int            { return http.StatusTooManyRequests }
 func (*videoQuotaError) ExhaustedVideoModels() []string { return []string{modelVideo, modelVideo2} }

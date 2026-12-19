@@ -63,6 +63,12 @@ func (p *page) readUsage(ctx context.Context, location *time.Location) (usage, e
 			if sub.ResetsAt > 0 {
 				u.ResetAt = time.Unix(sub.ResetsAt, 0).UTC()
 			}
+			// The subscription action does not always include the add-on
+			// balance. Read it from the already open dialog, not another page.
+			var panel string
+			if p.js(ctx, "dialogText", &panel) == nil {
+				u.ExtraTokens, u.ExtraKnown = extraBalance(panel)
+			}
 			return u, nil
 		} else if err == nil && sub.Error != "" {
 			p.log.Debug("muse subscription action unavailable", "error", sub.Error)
@@ -94,6 +100,45 @@ var (
 	dateZH       = regexp.MustCompile(`(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})`)
 	monthIndex   = map[string]time.Month{"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
 )
+
+// Require a remaining balance, never a pack size, price or usage percentage.
+var extraLeft = regexp.MustCompile(`(?i)(?:^|[\s(（+:：])([0-9][0-9,]*(?:\.[0-9]+)?)\s*([kmb万萬亿億]?)\s*(?:tokens?\s+(?:left|remaining)\b|(?:令牌|代币|代幣|符元|tokens?)\s*(?:剩余|剩餘))`)
+var extraRemaining = regexp.MustCompile(`(?i)(?:剩余|剩餘|还剩|還剩|remaining)\s*[:：]?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*([kmb万萬亿億]?)\s*(?:令牌|代币|代幣|符元|tokens?)`)
+
+func extraBalance(text string) (int, bool) {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if !usageExtra.MatchString(strings.TrimSpace(line)) {
+			continue
+		}
+		section := strings.Join(lines[i:min(i+5, len(lines))], " ")
+		m := extraLeft.FindStringSubmatch(section)
+		if m == nil {
+			m = extraRemaining.FindStringSubmatch(section)
+		}
+		if m == nil {
+			return 0, false
+		}
+		value, err := strconv.ParseFloat(strings.ReplaceAll(m[1], ",", ""), 64)
+		switch strings.ToUpper(m[2]) {
+		case "K":
+			value *= 1e3
+		case "M":
+			value *= 1e6
+		case "B":
+			value *= 1e9
+		case "万", "萬":
+			value *= 1e4
+		case "亿", "億":
+			value *= 1e8
+		}
+		if err != nil || value < 0 || value > 9e15 {
+			return 0, false
+		}
+		return int(value), true
+	}
+	return 0, false
+}
 
 // parseUsage reads the Settings dialog text, in English or Chinese:
 //
@@ -130,6 +175,7 @@ func parseUsage(text string, now time.Time) (usage, error) {
 		}
 	}
 	var u usage
+	u.ExtraTokens, u.ExtraKnown = extraBalance(text)
 	for _, l := range lines {
 		if usagePlan.MatchString(l) {
 			u.Plan = l

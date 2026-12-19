@@ -89,6 +89,9 @@ func candidateScoreBetter(values []account.RoutingCandidate, leftScore, rightSco
 	if leftScore.quotaFits != rightScore.quotaFits {
 		return leftScore.quotaFits
 	}
+	if leftCandidate.UsingMuseExtra() != rightCandidate.UsingMuseExtra() {
+		return !leftCandidate.UsingMuseExtra()
+	}
 	if leftScore.preferFreeBuild != rightScore.preferFreeBuild {
 		return leftScore.preferFreeBuild
 	}
@@ -103,6 +106,9 @@ func candidateScoreBetter(values []account.RoutingCandidate, leftScore, rightSco
 	}
 	if leftScore.inFlight != rightScore.inFlight {
 		return leftScore.inFlight < rightScore.inFlight
+	}
+	if leftCandidate.RecentOutputs != rightCandidate.RecentOutputs {
+		return leftCandidate.RecentOutputs < rightCandidate.RecentOutputs
 	}
 	if leftScore.remaining != rightScore.remaining {
 		return leftScore.remaining > rightScore.remaining

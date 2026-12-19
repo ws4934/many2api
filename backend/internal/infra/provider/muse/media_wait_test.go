@@ -175,3 +175,117 @@ func TestBusyTurnStopsAtOneRetryAndHonorsCheckpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestMuseMediaLimitAndLateAttachment(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		text                       string
+		image, limited, safe, wait bool
+	}{
+		{"已按纯文本全新生成启动：16:9 横屏、严格 5 秒、720p。生成完成后我会核验尺寸和时长，再把成品文件发给你。", false, false, false, true},
+		{"已开始使用内置视频通道生成，预计需要 2 分钟。", false, false, false, true},
+		{"这条现在还是生成不了：内置视频通道的滚动 24 小时额度仍在耗尽周期内，我没有重复探额度。", false, true, false, false},
+		{"按 brief 纯文本全新生成：16:9 横屏。", false, false, false, true},
+		{"按 brief 纯文本全新生成：请确认是否开始？", false, false, false, false},
+		{"按 brief 纯文本全新生成：但生成失败。", false, false, false, false},
+		{"视频额度已用完，未生成视频，未扣费。", false, true, true, false},
+		{"视频额度已用完，恢复后自动生成。", false, true, false, false},
+		{"图片额度已用完，未生成图片，未扣费。", true, true, true, false},
+		{"You've reached your daily image generation limit.", true, true, false, false},
+		{"Daily image limit reached. No image was generated and no credits were charged.", true, true, true, false},
+		{"圖片額度已用完。", true, true, false, false},
+		{"图片额度已用完。", false, false, false, false},
+		{"每周额度已用完。", true, false, false, false},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			var w mediaTextWait
+			st := mediaState{chatState: chatState{MD: tc.text}}
+			job := mediaJob{Kind: mediaVideo}
+			if tc.image {
+				job.Kind = mediaImage
+			}
+			if err := w.failure(t.Context(), st, now, job, true); err != nil {
+				t.Fatal(err)
+			}
+			err := w.failure(t.Context(), st, now.Add(2*time.Minute), job, true)
+			var q interface{ SafeToResubmit() bool }
+			if (err == nil) != tc.wait || errors.As(err, &q) != tc.limited || tc.limited && (q.SafeToResubmit() != tc.safe || provider.ErrorHTTPStatusOrZero(err) != 429) {
+				t.Fatalf("error=%v, quota=%#v", err, q)
+			}
+			if !tc.safe {
+				return
+			}
+			job.Thread = "/thread/resumed"
+			if err = w.failure(t.Context(), st, now.Add(3*time.Minute), job, true); !errors.As(err, &q) || q.SafeToResubmit() {
+				t.Fatalf("resumed %v", err)
+			}
+			st.Poster = "video-preview"
+			if err = w.failure(t.Context(), st, now.Add(4*time.Minute), job, true); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestMuseQuotaRetryRequiresClearedCheckpoint(t *testing.T) {
+	for _, tc := range []struct {
+		safe, failSave, resume bool
+		want                   provider.VideoStage
+	}{
+		{true, false, false, provider.VideoStageCreate}, {false, false, false, provider.VideoStagePoll}, {true, true, false, provider.VideoStageSubmitted}, {true, false, true, provider.VideoStagePoll},
+	} {
+		fake := &fakeEngine{generate: func(job mediaJob) (mediaFile, error) {
+			if job.Thread == "" {
+				job.OnSent()
+				if err := job.OnThread("/thread/v1"); err != nil {
+					return mediaFile{}, err
+				}
+			}
+			return mediaFile{}, &videoQuotaError{safe: tc.safe}
+		}}
+		adapter, c, _ := newTestAdapter(t, fake)
+		saved := ""
+		if tc.resume {
+			saved = `{"thread":"/thread/v1"}`
+		}
+		_, err := adapter.GenerateVideo(t.Context(), provider.VideoRequest{Credential: c, Prompt: "test", JobID: "job", Checkpoint: saved, SaveCheckpoint: func(cp string) error {
+			if tc.failSave && cp == "" {
+				return errors.New("write failed")
+			}
+			saved = cp
+			return nil
+		}})
+		if stage, _ := provider.VideoErrorStage(err); stage != tc.want || (saved == "") != (tc.want == provider.VideoStageCreate) {
+			t.Fatalf("%+v: %s saved=%q err=%v", tc, stage, saved, err)
+		}
+	}
+}
+
+func TestMuseVideoWeekDenials(t *testing.T) {
+	for _, text := range []string{
+		"403 提示近7天额度用完", "内置视频通道的近 7 天额度已耗尽", "视频生成近7天额度已用完",
+		"You've reached your video generation limit for the past 7 days.", "403: weekly video limit reached.",
+	} {
+		err := mediaLimitError(mediaVideo, text, false)
+		var q *videoQuotaError
+		if !errors.As(err, &q) || !q.weekly || q.SafeToResubmit() || q.VideoQuotaReason() != "muse_video_7d_limit" || provider.ErrorHTTPStatusOrZero(err) != 429 {
+			t.Fatalf("%q: %#v", text, err)
+		}
+		if mediaLimitError(mediaImage, text, false) != nil {
+			t.Fatal("video blocked images")
+		}
+	}
+	for _, text := range []string{"403 Forbidden", "403 地区限制", "近7天额度已恢复，视频已生成", "最近7天视频已生成 3 次", "图片近7天额度已用完", "本周额度已用完", "Your weekly account limit has been reached."} {
+		if err := mediaLimitError(mediaVideo, text, false); err != nil {
+			t.Fatalf("%q: %v", text, err)
+		}
+	}
+}
+
+func TestMuseWeeklyBannerAfterImageSendDisallowsReplay(t *testing.T) {
+	r, err := mediaFailure(errQuotaExhausted, true)
+	if err != nil || r == nil || r.StatusCode != 429 || r.Header.Get("X-Should-Retry") != "false" {
+		t.Fatalf("response=%v err=%v", r, err)
+	}
+	r.Body.Close()
+}

@@ -94,7 +94,8 @@ type mediaJob struct {
 	// BeforeRetry durably detaches a confirmed empty video turn before a new send.
 	BeforeRetry func() error
 	// retrying is true only for the second (last) turn in the same browser budget.
-	retrying bool
+	retrying     bool
+	echoObserved bool // An input was returned; never replay this turn.
 	// OnProgress reports observed milestones, not an upstream render percentage:
 	// 20 sent/resumed, 40 reply observed, 60 attachment appeared, 90 downloaded.
 	OnProgress func(int)
@@ -119,6 +120,8 @@ type mediaFile struct {
 }
 
 type usage struct {
+	ExtraTokens int
+	ExtraKnown  bool
 	Plan        string    // "Free plan"
 	UsedPercent float64   // weekly limit used, 0–100
 	ResetAt     time.Time // zero when the panel shows no reset date

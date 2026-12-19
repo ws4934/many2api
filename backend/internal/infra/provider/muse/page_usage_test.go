@@ -29,7 +29,7 @@ func TestParseUsage(t *testing.T) {
 		{"english panel", "Settings\nGeneral\nConnectors\nLog out\nGeneral\nMeta Account\nPassword, security, personal details\nUsage\nFree plan\nWeekly limit resets on Oct 31\n2% used\nUpgrade\nRedeem invite code\nLanguage\nAppearance",
 			usage{Plan: "Free plan", UsedPercent: 2, ResetAt: date(2026, 10, 31)}},
 		{"extra tokens are not the weekly limit", "Usage\nPro plan\nWeekly limit resets on Sep 30\n37.5% used\nAdditional tokens\nNever expires\n0% used (2B tokens left)",
-			usage{Plan: "Pro plan", UsedPercent: 37.5, ResetAt: date(2027, 9, 30)}},
+			usage{Plan: "Pro plan", UsedPercent: 37.5, ExtraTokens: 2000000000, ExtraKnown: true, ResetAt: date(2027, 9, 30)}},
 		{"simplified chinese", "设置\n用量\n免费方案\n每周额度将于 10月31日 重置\n已使用 12%\n语言",
 			usage{Plan: "免费方案", UsedPercent: 12, ResetAt: date(2026, 10, 31)}},
 		{"traditional chinese, full-width digits", "使用量\n免費計劃\n每週上限將於11月2日重設\n５％ 已使用",
@@ -60,5 +60,28 @@ func TestParseUsage(t *testing.T) {
 		if got, err := parseUsage(text, now); err == nil {
 			t.Errorf("parseUsage(%q) = %+v, want an error", text, got)
 		}
+	}
+}
+
+func TestMuseUsagePrecisionAndExtraBalances(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		text   string
+		known  bool
+		amount int
+	}{
+		{"Additional tokens\nNever expires\n0% used (2B tokens left)", true, 2_000_000_000},
+		{"额外令牌\n永不过期\n剩余 1.5 万令牌", true, 15000},
+		{"Additional tokens\n0 tokens remaining", true, 0},
+		{"Extra tokens\nNever expires", false, 0},
+		{"123 tokens left", false, 0},
+	} {
+		u, err := parseUsage("Usage\n99.1% used\n"+tc.text, now)
+		if err != nil || u.ExtraKnown != tc.known || u.ExtraTokens != tc.amount || usageWindow(u, now).Remaining != 1 || usageWindow(u, now).UsagePercent != 99.1 {
+			t.Fatalf("%s = %+v, %v", tc.text, u, err)
+		}
+	}
+	if usageWindow(usage{UsedPercent: 100}, now).Remaining != 0 {
+		t.Fatal("exhausted weekly allowance")
 	}
 }

@@ -951,7 +951,7 @@ func (s *Service) consumeMediaQuota(route modeldomain.Route, accountID uint64, q
 	if quotaKind != provider.QuotaRemoteWindow || refreshMode == "" || accountID == 0 {
 		return
 	}
-	if decrementMode != "" && decrementMode != "weekly" {
+	if accountdomain.DebitsRequestUnits(decrementMode) {
 		ctx, cancel := context.WithTimeout(context.Background(), accountStateWriteTimeout)
 		updated, err := s.decrementMediaQuota(ctx, route.Provider, accountID, decrementMode, units)
 		cancel()

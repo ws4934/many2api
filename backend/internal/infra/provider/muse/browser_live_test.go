@@ -371,6 +371,38 @@ func TestLiveMediaFixture(t *testing.T) {
 	}
 }
 
+func TestLiveMuseMediaLimitFixture(t *testing.T) {
+	p := blankPage(t, liveEngine(t))
+	for _, tc := range []struct {
+		text  string
+		video bool
+	}{
+		{"You've reached your daily image generation limit.", false},
+		{"视频生成次数已达上限", true},
+		{"403：近7天额度用完", true},
+		{"You have reached your video generation limit for the past 7 days.", true},
+		{"Daily video limit reached.", true},
+		{"图片额度已用完", false},
+	} {
+		if err := p.cmd(t.Context(), "Runtime.evaluate", map[string]any{"expression": "document.body.textContent = " + mustJSON(tc.text)}, nil); err != nil {
+			t.Fatal(err)
+		}
+		var st chatState
+		if err := p.js(t.Context(), "chat", &st); err != nil {
+			t.Fatal(err)
+		}
+		if st.limitError("") != nil || (st.limitError(mediaVideo) != nil) != tc.video || (st.limitError(mediaImage) != nil) == tc.video {
+			t.Fatalf("%q: %+v", tc.text, st)
+		}
+		if strings.Contains(tc.text, "7") {
+			var q *videoQuotaError
+			if !errors.As(st.limitError(mediaVideo), &q) || !q.weekly {
+				t.Fatalf("week not preserved: %+v", st)
+			}
+		}
+	}
+}
+
 // The override must reach the logged-in muse.ai page as one consistent
 // desktop Chrome: user agent, navigator.platform, client hints and timezone
 // agree, and navigator.webdriver is false.

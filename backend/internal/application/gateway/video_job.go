@@ -196,6 +196,11 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 			if lastErr == nil {
 				lastErr = err
 			}
+			var limited interface{ VideoQuotaReason() string }
+			if errors.As(lastErr, &limited) {
+				s.failVideoJob(parent, job, limited.VideoQuotaReason(), lastErr, http.StatusTooManyRequests, failureAttempts.snapshot())
+				return
+			}
 			if failure := ProviderUpstreamFailure(lastErr, job.AccountID, job.AccountName); failure != nil && failure.APIKeyRejected {
 				s.failVideoJob(parent, job, provider.APIKeyRejectedCode, errors.New(provider.APIKeyRejectedMessage), failure.HTTPStatus, failureAttempts.snapshot())
 				return
@@ -397,14 +402,19 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 		safeCreateFailure := hasStage && stage == provider.VideoStageCreate && !job.Submitted && !resuming
 		status, hasStatus := provider.ErrorHTTPStatus(err)
 		classifiedFailure := ProviderUpstreamFailure(err, lease.Credential.ID, lease.Credential.DisplayName())
-		var videoQuota interface{ ExhaustedVideoModels() []string }
-		if status == http.StatusTooManyRequests && errors.As(err, &videoQuota) {
-			// No reset timestamp is available. Recheck after an hour without
-			// reconciling the weekly window or replaying the submitted job.
-			for _, name := range videoQuota.ExhaustedVideoModels() {
-				s.selector.MarkModelQuotaExhausted(failureCtx, lease.Credential, lease.Billing, name, time.Hour)
-			}
+		var videoQuota interface {
+			ExhaustedVideoModels() []string
+			VideoQuotaReason() string
+			SafeToResubmit() bool
+		}
+		limited := status == http.StatusTooManyRequests && errors.As(err, &videoQuota)
+		if limited {
+			s.selector.blockMuseMedia(failureCtx, lease, videoQuota.VideoQuotaReason(), videoQuota.ExhaustedVideoModels())
+			retriableCreate = safeCreateFailure && videoQuota.SafeToResubmit()
 			failureHandled = true
+			if retriableCreate {
+				job.Progress = 1
+			}
 		} else if hasStage && stage == provider.VideoStageResultRejected && !job.Submitted && !resuming {
 			s.selector.MarkFailure(failureCtx, lease.Credential, http.StatusBadGateway, 0)
 			if lease.QuotaMode != "" {
@@ -523,6 +533,9 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 				}
 			} else if hasStatus && status == http.StatusTooManyRequests {
 				failureCode = "rate_limited"
+				if limited {
+					failureCode = videoQuota.VideoQuotaReason()
+				}
 			}
 			finish(media.StatusFailed, failureCode, publicErr, upstreamStatus)
 			return

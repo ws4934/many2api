@@ -15,6 +15,7 @@ import (
 )
 
 type View struct {
+	MuseMedia          *accountdomain.MuseMediaUsage
 	Credential         accountdomain.Credential
 	Billing            *accountdomain.Billing
 	Quota              QuotaView
@@ -222,6 +223,10 @@ func (s *Service) List(ctx context.Context, page, pageSize int, search string, f
 	if err != nil {
 		return nil, 0, err
 	}
+	mediaUsage, err := s.loadMuseMedia(ctx, values)
+	if err != nil {
+		return nil, 0, err
+	}
 	dashboardQuotas, err := s.loadDashboardQuotas(ctx, values)
 	if err != nil {
 		return nil, 0, err
@@ -239,6 +244,7 @@ func (s *Service) List(ctx context.Context, page, pageSize int, search string, f
 		}
 		view.Quota = newQuotaView(view.Billing, observedTokens[value.ID], recovery, value.ObservedModel, value.BuildSuperEntitled && value.Provider == accountdomain.ProviderBuild)
 		view.QuotaWindows = quotaWindows[value.ID]
+		view.MuseMedia = mediaUsage[value.ID]
 		view.DashboardQuota = currentDashboardQuota(value, dashboardQuotas, now)
 		views = append(views, view)
 	}
@@ -352,6 +358,11 @@ func (s *Service) Get(ctx context.Context, id uint64) (View, error) {
 	} else {
 		return View{}, err
 	}
+	usage, err := s.loadMuseMedia(ctx, []accountdomain.Credential{value})
+	if err != nil {
+		return View{}, err
+	}
+	view.MuseMedia = usage[id]
 	dashboardQuotas, err := s.loadDashboardQuotas(ctx, []accountdomain.Credential{value})
 	if err != nil {
 		return View{}, err
@@ -523,4 +534,30 @@ func (s *Service) markSSOCredentialRejected(ctx context.Context, value accountdo
 		return err
 	}
 	return nil
+}
+
+func (s *Service) loadMuseMedia(ctx context.Context, values []accountdomain.Credential) (map[uint64]*accountdomain.MuseMediaUsage, error) {
+	store, ok := s.accounts.(repository.MuseMediaRepository)
+	if !ok {
+		return nil, nil
+	}
+	var ids []uint64
+	for _, value := range values {
+		if value.Provider == accountdomain.ProviderMuse {
+			ids = append(ids, value.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	stats, err := store.MuseMediaUsage(ctx, ids, s.now())
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[uint64]*accountdomain.MuseMediaUsage, len(ids))
+	for _, id := range ids {
+		v := stats[id]
+		result[id] = &v
+	}
+	return result, nil
 }

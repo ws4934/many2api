@@ -91,7 +91,11 @@ func mediaFailure(err error, sent bool) (*provider.Response, error) {
 	if sent && !known.requestScoped && known.status != http.StatusUnauthorized && known.status != http.StatusTooManyRequests {
 		return nil, known
 	}
-	return errorResponse("", known.status, known.code, known.message), nil
+	response := errorResponse("", known.status, known.code, known.message)
+	if sent && known.status == http.StatusTooManyRequests {
+		response.Header.Set("X-Should-Retry", "false")
+	}
+	return response, nil
 }
 
 // withShape states the requested aspect ratio and resolution; the agent takes

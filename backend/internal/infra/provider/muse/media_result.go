@@ -76,7 +76,7 @@ func (p *page) waitGeneratedMedia(ctx context.Context, job mediaJob, baseline []
 		}
 		if file.echo || (file.assetID == "" && len(digests) > 0 && slices.Contains(digests, mediaDigest(file.Data))) {
 			baseline = append(baseline, found.Src)
-			job.BeforeRetry = nil // A video turn with an attachment is not confirmed empty.
+			job.echoObserved = true
 			// Keep the original context/deadline and submission. Finding an
 			// echoed original never starts another generation or timeout.
 			continue

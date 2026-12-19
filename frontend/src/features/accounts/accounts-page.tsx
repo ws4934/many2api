@@ -1703,7 +1703,8 @@ function AccountStatus({ account, blockingQuotaMode }: { account: AccountDTO; bl
       </StatusTooltip>
     );
   }
-  const blockingWindow = blockingQuotaMode
+  const extraAvailable = account.provider === "muse" && account.quotaWindows?.some((w) => w.mode === "muse_extra_tokens" && w.remaining > 0);
+  const blockingWindow = blockingQuotaMode && !extraAvailable
     ? account.quotaWindows?.find((window) => window.mode === blockingQuotaMode && window.remaining <= 0)
     : undefined;
   if (blockingWindow) {

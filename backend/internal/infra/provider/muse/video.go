@@ -169,9 +169,11 @@ func (a *Adapter) runVideo(ctx context.Context, request provider.VideoRequest) (
 	})
 	if err != nil {
 		err = classify(err)
+		var limit *videoQuotaError
+		rejected := checkpoint.Thread == "" && request.SaveCheckpoint != nil && errors.As(err, &limit) && limit.SafeToResubmit()
 		switch {
-		case job.Thread == "" && !sent:
-			// The prompt never left the composer, so nothing was spent: the
+		case (job.Thread == "" && !sent) || rejected:
+			// Nothing was sent or the agent confirmed no output or charge: the
 			// job can start over, on another account if the gateway picks one.
 			if request.SaveCheckpoint != nil {
 				if clearErr := request.SaveCheckpoint(""); clearErr != nil {

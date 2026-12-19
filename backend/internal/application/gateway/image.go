@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -420,6 +421,28 @@ func (s *Service) executeImage(
 		// Failed attempts (errors and non-2xx responses) appear in the request diagnostics.
 		_ = failureAttempts.captureResponse(credential, attemptStarted, response, err)
 		if err != nil {
+			var limit interface {
+				ExhaustedImageModels() []string
+				SafeToResubmit() bool
+			}
+			if credential.Provider == accountdomain.ProviderMuse && errors.As(err, &limit) && provider.ErrorHTTPStatusOrZero(err) == http.StatusTooManyRequests {
+				failureCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizationTimeout)
+				s.selector.blockMuseMedia(failureCtx, lease, accountdomain.MuseImageLimit, limit.ExhaustedImageModels())
+				cancel()
+				failure := ProviderUpstreamFailure(err, credential.ID, credential.DisplayName())
+				failure.Code = accountdomain.MuseImageLimit
+				failure.PublicMessage = ImageSchedulingMessage(failure.Code)
+				lease.completeSelectorObservation(false)
+				releaseAttempt()
+				if limit.SafeToResubmit() && attemptPolicy.hasNext(attempt) && ctx.Err() == nil {
+					lastUpstreamFailure, lastCredentialError = failure, nil
+					failed := credential
+					lastCredentialFailure = &failed
+					continue
+				}
+				writeFailureAudit(failure.HTTPStatus, failure.Code, &credential)
+				return nil, failure
+			}
 			// Only a typed failure from prepare, before the create marker,
 			// permits changing accounts. Never infer this from a 502 string.
 			if webImage && errors.Is(err, provider.ErrImagePrepareUnavailable) {
@@ -556,7 +579,7 @@ func (s *Service) executeImage(
 			}
 			state, reconcileErr := reconcile(ctx, credential.ID, lease.QuotaMode, retryAfter)
 			s.applyRateLimitReconciliation(ctx, credential, response.StatusCode, retryAfter, state, reconcileErr)
-			if attemptPolicy.hasNext(attempt) {
+			if attemptPolicy.hasNext(attempt) && !strings.EqualFold(response.Header.Get("X-Should-Retry"), "false") {
 				body, _ := readRetryableBody(response.Body)
 				lastUpstreamFailure = newHTTPUpstreamFailure(response.StatusCode, body, credential.ID, credential.DisplayName())
 				lastUpstreamFailure.RetryAfter = retryAfter
@@ -617,7 +640,7 @@ func (s *Service) executeImage(
 			quotaOptions := batchOptions
 			quotaOptions.Count = deliveredCount
 			quotaUnits = s.providers.ImageQuotaDebit(route.Provider, effectiveQuotaMode, quotaOptions, quotaUnits)
-			if decrementMode != "" && decrementMode != "weekly" && quotaUnits > 0 {
+			if accountdomain.DebitsRequestUnits(decrementMode) && quotaUnits > 0 {
 				budget := newFinalizationBudget(string(operation), string(route.Provider))
 				var updated bool
 				err := budget.run("quota_decrement", finalizationQuotaBudget, func(stageCtx context.Context) error {

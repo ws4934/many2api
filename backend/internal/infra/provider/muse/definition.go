@@ -11,7 +11,7 @@ import (
 
 // Definition declares Muse: chat, one image per request and video, all driven
 // through the muse.ai web page in a headless browser. The credential is the
-// login cookie jar, renewed through /api/session; usage is estimated locally.
+// login cookie jar, renewed through /api/session; usage comes from the account panel.
 func (a *Adapter) Definition() provider.Definition {
 	return provider.Definition{
 		Provider: account.ProviderMuse,
@@ -19,7 +19,8 @@ func (a *Adapter) Definition() provider.Definition {
 			Name: "Muse", ShortName: "Muse", TierExempt: true,
 			EgressScopes:         []egressdomain.Scope{scope},
 			DefaultMaxConcurrent: 1,
-			QuotaModes:           []string{quotaModeWeekly},
+			QuotaModes:           []string{quotaModeWeekly, account.MuseExtra},
+			DisplayQuotaModes:    []string{account.MuseExtra},
 			// Reading the usage panel opens a browser page, so idle accounts sync rarely.
 			QuotaStaleAfter: 6 * time.Hour,
 		},
@@ -46,7 +47,7 @@ func (a *Adapter) Definition() provider.Definition {
 	}
 }
 
-// QuotaMode: every Muse route spends the weekly usage limit.
+// All routes prefer the weekly window before using additional tokens.
 func (a *Adapter) QuotaMode(string) string { return quotaModeWeekly }
 
 func (a *Adapter) TierOrder(string) []account.WebTier { return nil }

@@ -7,6 +7,12 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 )
 
+// MuseMediaRepository uses the existing audit and model blocks, not credentials.
+type MuseMediaRepository interface {
+	MuseMediaUsage(context.Context, []uint64, time.Time) (map[uint64]account.MuseMediaUsage, error)
+	BlockMuseMedia(context.Context, uint64, string, time.Time) (time.Time, error)
+}
+
 // AccountNameRepository resolves current admin labels without loading credentials.
 type AccountNameRepository interface {
 	DisplayNames(context.Context, []uint64) (map[uint64]string, error)

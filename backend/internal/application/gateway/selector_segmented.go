@@ -21,6 +21,8 @@ type segmentedSelectorState struct {
 }
 
 type segmentedSelectorCohort struct {
+	museExtra       bool
+	recentOutputs   int64
 	supportsModel   bool
 	capabilityKnown bool
 	quotaKnown      bool
@@ -107,6 +109,9 @@ func segmentedSelectorCohortBetter(left, right segmentedSelectorCohort) bool {
 	if left.quotaFits != right.quotaFits {
 		return left.quotaFits
 	}
+	if left.museExtra != right.museExtra {
+		return !left.museExtra
+	}
 	if left.preferFreeBuild != right.preferFreeBuild {
 		return left.preferFreeBuild
 	}
@@ -115,6 +120,9 @@ func segmentedSelectorCohortBetter(left, right segmentedSelectorCohort) bool {
 	}
 	if left.priority != right.priority {
 		return left.priority > right.priority
+	}
+	if left.recentOutputs != right.recentOutputs {
+		return left.recentOutputs < right.recentOutputs
 	}
 	if left.billingFresh != right.billingFresh {
 		return left.billingFresh

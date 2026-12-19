@@ -23,6 +23,10 @@ var mediaFailureText = regexp.MustCompile(`(?i)(?:未|没(?:有)?|无法|不能|
 	`\b(?:failed|cannot|can['’]t|could not|couldn['’]t|unable to)\b[^.\n]{0,60}\b(?:generate|generated|generating|create|created|creating|render|provide|video|image|help)\b|` +
 	`\b(?:video|image|render|upload)\b[^.\n]{0,32}\bfailed\b`)
 
+// Muse can acknowledge a brief long before the first attachment is mounted.
+var mediaStarted = regexp.MustCompile(`(?i)已开始使用内置视频通道生成|(?:^|[。！!\n])\s*(?:我)?(?:已(?:经)?)?按(?:照)?[^。！？!?\n]{0,64}(?:纯文本|純文字|brief)[^。！？!?\n]{0,30}(?:全新|重新)?生成(?:启动|啟動|中|[：:])`)
+var mediaQuestion = regexp.MustCompile(`[?？]|请(?:你)?(?:确认|提供)|是否|需要你|拒绝|不支持`)
+
 type mediaTextWait struct {
 	text          string
 	changed       time.Time
@@ -30,15 +34,16 @@ type mediaTextWait struct {
 }
 
 func (w *mediaTextWait) textOnly(st mediaState, now time.Time) bool {
-	if st.Pending > 0 || st.Ready != nil {
+	attachment := st.Pending > 0 || st.Ready != nil || st.Poster != ""
+	if attachment {
 		w.sawAttachment = true
 	}
-	if st.MD != w.text || st.Stop || st.Stuck || st.Pending > 0 {
+	if st.MD != w.text || st.Stop || st.Stuck || attachment {
 		w.text, w.changed = st.MD, now
 		return false
 	}
 	return w.text != "" && now.Sub(w.changed) >= mediaQuietPeriod &&
-		(mediaFailureText.MatchString(w.text) || !mediaReport.MatchString(w.text))
+		(mediaFailureText.MatchString(w.text) || (!mediaReport.MatchString(w.text) && (!mediaStarted.MatchString(w.text) || mediaQuestion.MatchString(w.text))))
 }
 
 const (
@@ -70,17 +75,61 @@ func explicitNoOutput(text string) bool {
 	return noOutput.MatchString(text) && !possibleOutput.MatchString(text) && !mediaReport.MatchString(noOutput.ReplaceAllString(text, ""))
 }
 
-// A daily video rejection is distinct from the account-wide weekly limit.
-// Require an explicit exhaustion statement, not a reminder or reset notice.
-var videoQuotaText = regexp.MustCompile(`(?i)(?:滚动\s*24\s*小时|视频|今日|今天|每日|每天|24\s*小时)[^。！？!?\n]{0,24}(?:额度|配额|限额|次数)[^。！？!?\n]{0,12}(?:已耗尽|仍在耗尽周期|已用完|已经用完|已用尽|达到上限|已满|不足)|` +
-	`\b(?:rolling\s*24[ -]*h(?:our)?|daily|24[ -]*h(?:our)?|video)\s*(?:video\s*)?(?:quota|limit|allowance|credits?)\s+(?:is\s+)?(?:exhausted|reached|used\s*up|exceeded|depleted)\b`)
+// Match the product as well as the rejection. A weekly notice or a
+// description of a future reset is not a product-specific denial.
+const (
+	quotaSpentZH = `(?:额度|額度|配额|配額|限额|限額|次数|次數|上限)\s*(?:已经|已經|仍在|已|均已)?\s*(?:耗尽|耗盡|用完|用尽|用盡|达(?:到)?上限|達(?:到)?上限|满|滿|不足)`
+	videoWeek    = `(?:近|过去|過去|最近|滚动|滾動)?\s*[7七]\s*(?:天|日)|(?:每周|每週|本周|本週)|\b(?:7[ -]?days?|weekly)\b`
+)
+
+func mediaQuotaPattern(zh, en string) *regexp.Regexp {
+	return regexp.MustCompile(`(?i)(?:` + zh + `)(?:生成|制作|製作|通道)?的?\s*(?:(?:` + videoWeek + `|每日|今天|今日|使用|可用|(?:滚动|滾動)?\s*24\s*(?:小时|小時))\s*)?` + quotaSpentZH + `|` +
+		`(?:已达(?:到)?|已達(?:到)?)(?:今日|每天|每日|近\s*7\s*天)?(?:` + zh + `)(?:生成)?(?:次数|次數)?(?:上限|限额|限額)|` +
+		`\b(?:` + en + `)s?\s+(?:generation\s+)?(?:quota|limit|allowance|credits?)\s+(?:is\s+)?(?:exhausted|reached|used\s*up|exceeded|depleted)\b|` +
+		`\b(?:reached|hit|exceeded|used up) (?:your |the )?(?:daily |weekly |rolling 24h |7-day )?(?:` + en + `)s? (?:generation )?(?:quota|limit|allowance|credits?)\b`)
+}
+
+var videoQuotaText = mediaQuotaPattern("视频|視頻|影片", "video")
+var imageQuotaText = mediaQuotaPattern("图片|圖片|图像|圖像|绘图|繪圖|生图", "image|picture")
+var dayWindow = regexp.MustCompile(`(?i)24\s*(?:小时|小時|h)|每日|\bdaily\b`)
+var weekWindow = regexp.MustCompile(`(?i)` + videoWeek)
+var rollingDenial = regexp.MustCompile(`(?i)(?:(?:近|过去|過去|最近|滚动|滾動)\s*[7七]\s*(?:天|日)|(?:滚动|滾動)\s*24\s*(?:小时|小時))\s*` + quotaSpentZH + `|\b(?:rolling |past |last )?7[ -]?day(?:s)? (?:quota|limit) (?:is )?(?:exhausted|reached|exceeded)\b`)
+var otherQuota = regexp.MustCompile(`(?i)图片|圖片|图像|圖像|账户|账号|令牌|\b(?:image|account|token)s?\b`)
+var quotaRecovered = regexp.MustCompile(`(?i)如果|假如|若已|未达到|未達到|\bif you\b|已恢复|已恢復|已重置|\b(?:has been reset|is available again)\b`)
+
+// Some video denials are surfaced as 403 rather than 429. Require a
+// scoped denial in the reply; HTTP status alone says nothing about quota.
+func mediaLimitError(kind mediaKind, text string, safe bool) error {
+	if text == "" || quotaRecovered.MatchString(text) {
+		return nil
+	}
+	switch kind {
+	case mediaVideo:
+		if videoQuotaText.MatchString(text) || (!otherQuota.MatchString(text) && rollingDenial.MatchString(text)) {
+			return &videoQuotaError{safe: safe, weekly: weekWindow.MatchString(text) && !dayWindow.MatchString(text)}
+		}
+	case mediaImage:
+		if imageQuotaText.MatchString(text) {
+			return &imageQuotaError{safe: safe}
+		}
+	}
+	return nil
+}
+
+// Only replay a self-contained denial of both output and charge. Qualifiers,
+// retry promises, earlier progress and uncertain delivery must not pass.
+var replayAmbiguous = regexp.MustCompile(`(?i)自动|自動|已启动|排队|等待|稍后|恢复|如果|假如|已经生成|之前|此前|\b(?:if|previously|queued|automatically|later|will|when)\b`)
+var noCharge = regexp.MustCompile(`(?i)^(?:[^。！？!?\n]{1,64}(?:已用完|已耗尽|已達上限|已达上限)[，。； ]+(?:未|没有)生成(?:视频|图片|图像)?[，。； ]+(?:未|没有)扣(?:费|除(?:额度|积分))。?|[^.!?\n]{1,80}(?:reached|exhausted|exceeded)[.,; ]+no (?:video|image) was generated[.,; ]+(?:and )?no credits were charged\.?)\s*$`)
 
 // Keep observing during backoff so a late attachment takes precedence over
 // prose. Never replay a resumed, ambiguous or already retried turn.
 func (w *mediaTextWait) failure(ctx context.Context, st mediaState, now time.Time, job mediaJob, reported bool) error {
 	textOnly := w.textOnly(st, now)
-	if job.Kind == mediaVideo && !w.sawAttachment && now.Sub(w.changed) >= mediaQuietPeriod && videoQuotaText.MatchString(st.MD) {
-		return &videoQuotaError{}
+	if !w.sawAttachment && now.Sub(w.changed) >= mediaQuietPeriod {
+		safe := job.Thread == "" && !job.retrying && !job.echoObserved && noCharge.MatchString(st.MD) && !possibleOutput.MatchString(st.MD) && !replayAmbiguous.MatchString(st.MD)
+		if err := mediaLimitError(job.Kind, st.MD, safe); err != nil {
+			return err
+		}
 	}
 	if !textOnly {
 		return nil
@@ -88,7 +137,7 @@ func (w *mediaTextWait) failure(ctx context.Context, st mediaState, now time.Tim
 	if !mediaOutage(st.MD) {
 		return &textOnlyError{Text: truncateRunes(st.MD, 300)}
 	}
-	retry := job.Thread == "" && !job.retrying && !w.sawAttachment && (job.Kind == mediaImage || (reported && job.BeforeRetry != nil)) &&
+	retry := job.Thread == "" && !job.retrying && !job.echoObserved && !w.sawAttachment && (job.Kind == mediaImage || (reported && job.BeforeRetry != nil)) &&
 		explicitNoOutput(st.MD) && hasRetryBudget(ctx)
 	if retry && now.Sub(w.changed) < mediaQuietPeriod+mediaRetryDelay {
 		return nil

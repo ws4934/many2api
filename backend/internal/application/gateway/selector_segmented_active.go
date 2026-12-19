@@ -216,6 +216,7 @@ func segmentedCandidateCohorts(values []account.RoutingCandidate, indexes []int,
 			supportsModel, capabilityKnown = true, true
 		}
 		cohort := segmentedSelectorCohort{
+			museExtra: candidate.UsingMuseExtra(), recentOutputs: candidate.RecentOutputs,
 			supportsModel: supportsModel, capabilityKnown: capabilityKnown,
 			preferFreeBuild: preferFreeBuild && candidate.IsKnownFreeBuild(),
 			tier:            tierOrderRank(tierOrder, candidate.Credential.WebTier), priority: candidate.Credential.Priority,

@@ -304,7 +304,7 @@ func TestRenewalWakesASleepingVM(t *testing.T) {
 func TestUsageWindow(t *testing.T) {
 	reset := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
 	window := usageWindow(usage{UsedPercent: 2.4, ResetAt: reset}, time.Now())
-	if window.Mode != quotaModeWeekly || window.Total != 100 || window.Remaining != 97 || window.UsagePercent != 2.4 || window.ResetAt == nil || !window.ResetAt.Equal(reset) {
+	if window.Mode != quotaModeWeekly || window.Total != 100 || window.Remaining != 98 || window.UsagePercent != 2.4 || window.ResetAt == nil || !window.ResetAt.Equal(reset) {
 		t.Fatalf("window = %#v", window)
 	}
 	if exhausted := usageWindow(usage{UsedPercent: 100}, time.Now()); exhausted.Remaining != 0 || exhausted.ResetAt != nil {

@@ -365,7 +365,7 @@ func assembleRoutingCandidates(staticProviderModel bool, bases []account.Routing
 		}
 		result = append(result, account.RoutingCandidate{
 			Credential: base.Credential, Billing: base.Billing, QuotaWindow: base.QuotaWindow, QuotaRecovery: base.QuotaRecovery,
-			EgressLeaseBlock: base.EgressLeaseBlock, ModelQuotaBlock: overlayValue.ModelQuotaBlock, ModelCapabilityKnown: known, SupportsModel: supports,
+			EgressLeaseBlock: base.EgressLeaseBlock, RecentOutputs: overlayValue.RecentOutputs, ModelQuotaBlock: overlayValue.ModelQuotaBlock, ModelCapabilityKnown: known, SupportsModel: supports,
 		})
 	}
 	return result

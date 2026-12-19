@@ -82,6 +82,10 @@ func (s *Service) QuotaRefreshStats() QuotaRefreshStats {
 
 // QueueQuotaRefresh asynchronously refreshes the remote quota window after a successful request.
 func (s *Service) QueueQuotaRefresh(id uint64, mode string) {
+	// Both balances come from one browser visit, so share the queue key.
+	if mode == accountdomain.MuseExtra {
+		mode = accountdomain.MuseWeekly
+	}
 	s.quotaRefresh.enqueue(id, mode)
 }
 

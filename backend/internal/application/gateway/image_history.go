@@ -232,6 +232,8 @@ func (h *imageHistory) save(s *Service, err error) {
 // generic HTTP 503 message even though no image generation had started.
 func ImageSchedulingMessage(code string) string {
 	switch code {
+	case account.MuseImageLimit:
+		return "Muse 图片生成额度已用完，请稍后重试"
 	case "upstream_saturated":
 		return "可用账号均达到并发上限，等待空位超时，请稍后重试"
 	case "upstream_cooling":

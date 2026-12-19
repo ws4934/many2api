@@ -59,14 +59,19 @@
         .filter((p) => !p.parentElement.closest('[data-hatch-markdown-streaming]'));
       return (prose.length ? prose : [b]).map((p) => this.md(p)).filter(Boolean).join('\n\n');
     }).filter(Boolean).join('\n\n');
+    const banner = this.text(false);
+    // Keep the window around a quota notice (including "past 7 days").
+    // Go classifies the denial, not the HTTP number or arbitrary page text.
+    const notice = banner.match(/\b(?:reached|hit|exceeded|exhausted|depleted|used up)\b|耗[尽盡]|用[完尽盡]|不足|已[达達满滿]|[达達]到上限/i);
     return {
+      mediaLimit: notice ? banner.slice(Math.max(0, notice.index - 80), notice.index + 90) : '',
       md,
       path: location.pathname,
       stop: !!document.querySelector('[data-testid="hatch-composer-stop-button"],button[aria-label*="Stop" i],button[aria-label*="停止"]'),
       stuck: /Still sending|Delivery not confirmed|正在发送|未确认送达/i.test(this.text(true)),
       // Specific phrases only: a "you used 80% of your weekly limit" notice
       // must not take a working account out for the week.
-      limit: /limit reached|(?:reached|hit|exceeded|used (?:up |all )?(?:of )?) ?(?:your|the) (?:\w+ ){0,2}(?:limit|quota)|out of (?:credits|tokens|usage)|额度不足|积分不足|达到上限|已达上限|额度已用完/i.test(this.text(false)),
+      limit: /limit reached|(?:reached|hit|exceeded|used (?:up |all )?(?:of )?) ?(?:your|the) (?:\w+ ){0,2}(?:limit|quota)|out of (?:credits|tokens|usage)|额度不足|积分不足|达到上限|已达上限|额度已用完/i.test(banner),
     };
   },
 

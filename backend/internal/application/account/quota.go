@@ -552,7 +552,7 @@ func (s *Service) refreshQuotaMode(ctx context.Context, id uint64, mode string) 
 
 func quotaSyncKey(accountID uint64, mode string) string {
 	mode = strings.TrimSpace(mode)
-	if isConsoleUsageQuotaMode(mode) {
+	if isConsoleUsageQuotaMode(mode) || mode == accountdomain.MuseWeekly || mode == accountdomain.MuseExtra {
 		return "all:" + strconv.FormatUint(accountID, 10)
 	}
 	if isWebImagineQuotaMode(mode) || mode == accountdomain.QuotaGroupWebImagine {

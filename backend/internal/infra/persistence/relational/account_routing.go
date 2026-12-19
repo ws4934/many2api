@@ -106,6 +106,10 @@ func (r *AccountRepository) ListRoutingCandidates(ctx context.Context, provider 
 			}
 		}
 	}
+	counts, err := r.museRoutingCounts(ctx, provider, upstreamModel)
+	if err != nil {
+		return nil, err
+	}
 	result := make([]account.RoutingCandidate, 0, len(values))
 	staticProviderModel := (provider == account.ProviderConsole && strings.TrimSpace(quotaMode) != "") ||
 		(provider == account.ProviderWeb && account.IsWebImagineQuotaMode(quotaMode)) ||
@@ -130,7 +134,7 @@ func (r *AccountRepository) ListRoutingCandidates(ctx context.Context, provider 
 				capabilityKnown, supportsModel = true, true
 			}
 		}
-		candidate := account.RoutingCandidate{Credential: value, ModelCapabilityKnown: capabilityKnown, SupportsModel: supportsModel}
+		candidate := account.RoutingCandidate{RecentOutputs: counts[value.ID].Count(upstreamModel), Credential: value, ModelCapabilityKnown: capabilityKnown, SupportsModel: supportsModel}
 		if billing, ok := billings[value.ID]; ok {
 			candidate.Billing = &billing
 		}
@@ -367,6 +371,10 @@ func (r *AccountRepository) getRoutingQuotaWindows(ctx context.Context, provider
 	// expose a product-specific remainingQueries window (notably for Basic and
 	// older response shapes); load both and prefer the exact product window
 	// below, falling back to weekly only for confirmed Super/Heavy accounts.
+	museWeekly := provider == account.ProviderMuse && quotaMode == account.MuseWeekly
+	if museWeekly {
+		modes = append(modes, account.MuseExtra)
+	}
 	if provider == account.ProviderWeb {
 		modes = append(modes, "weekly")
 	}
@@ -394,6 +402,15 @@ func (r *AccountRepository) getRoutingQuotaWindows(ctx context.Context, provider
 		webTiers[credential.ID] = credential.WebTier
 	}
 	for _, row := range rows {
+		if museWeekly {
+			// Prefer weekly credit. The explicitly reported extra balance
+			// can keep a spent account routable without changing its percent.
+			current, ok := result[row.AccountID]
+			if !ok || (row.Mode == account.MuseWeekly && (row.Remaining > 0 || current.Remaining == 0)) || (row.Mode == account.MuseExtra && row.Remaining > 0 && current.Remaining == 0) {
+				result[row.AccountID] = toRoutingQuotaWindowDomain(row)
+			}
+			continue
+		}
 		if webImagineMode {
 			tier := webTiers[row.AccountID]
 			productMode := quotaMode
@@ -487,6 +504,16 @@ func (r *AccountRepository) ListRoutingAccountOverlays(ctx context.Context, prov
 		overlay.AccountID = row.AccountID
 		overlay.ModelQuotaBlock = &account.ModelQuotaBlock{AccountID: row.AccountID, UpstreamModel: row.UpstreamModel, Reason: row.Reason, CooldownUntil: row.CooldownUntil.UTC(), UpdatedAt: row.UpdatedAt.UTC()}
 		values[row.AccountID] = overlay
+	}
+	counts, err := r.museRoutingCounts(ctx, provider, upstreamModel)
+	if err != nil {
+		return account.RoutingOverlaySnapshot{}, err
+	}
+	for id, stats := range counts {
+		overlay := values[id]
+		overlay.AccountID = id
+		overlay.RecentOutputs = stats.Count(upstreamModel)
+		values[id] = overlay
 	}
 	result := account.RoutingOverlaySnapshot{HasBindings: len(boundIDs) > 0, Values: make([]account.RoutingAccountOverlay, 0, len(values))}
 	for _, value := range values {

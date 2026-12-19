@@ -9,16 +9,16 @@ import (
 // Keep distinct catalog routes so operators can price and enable them independently.
 const (
 	modelChat   = "muse-spark"
-	modelImage  = "muse-image"
-	modelVideo  = "muse-video"
-	modelImage2 = "muse-image-2.0"
-	modelVideo2 = "muse-video-2.0"
+	modelImage  = account.MuseImage
+	modelVideo  = account.MuseVideo
+	modelImage2 = account.MuseImage2
+	modelVideo2 = account.MuseVideo2
 )
 
 // quotaModeWeekly is the weekly usage limit of the Settings → Usage panel,
 // shared by chat, images and videos. It is not named "weekly": that mode has
 // Grok Web special cases in the quota refresh queue.
-const quotaModeWeekly = "weekly_usage"
+const quotaModeWeekly = account.MuseWeekly
 
 // Routes is the static Muse model catalog synced at startup.
 func Routes() []modeldomain.Route {

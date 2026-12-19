@@ -15,7 +15,18 @@ type dashboardQuotaResponse struct {
 	SyncedAt    time.Time `json:"syncedAt"`
 }
 
+type museMediaResponse struct {
+	Videos7d            int64      `json:"videos7d"`
+	Images24h           int64      `json:"images24h"`
+	Videos24h           int64      `json:"videos24h"`
+	ImageCooldownUntil  *time.Time `json:"imageCooldownUntil,omitempty"`
+	VideoCooldownUntil  *time.Time `json:"videoCooldownUntil,omitempty"`
+	ImageCooldownReason string     `json:"imageCooldownReason,omitempty"`
+	VideoCooldownReason string     `json:"videoCooldownReason,omitempty"`
+}
+
 type accountResponse struct {
+	MuseMedia                *museMediaResponse         `json:"museMedia,omitempty"`
 	Memory                   *accountdomain.MemoryState `json:"memory,omitempty"`
 	ID                       uint64                     `json:"id,string"`
 	Provider                 string                     `json:"provider"`
@@ -179,6 +190,16 @@ func newAccountResponse(value accountapp.View) accountResponse {
 	}
 	for _, linked := range c.LinkedAccounts {
 		result.LinkedAccounts = append(result.LinkedAccounts, linkedAccountResponse{ID: linked.ID, Provider: string(linked.Provider), Name: linked.Name, Email: linked.Email, UserID: linked.UserID})
+	}
+	if usage := value.MuseMedia; usage != nil {
+		stats := &museMediaResponse{Videos7d: usage.Videos7d, Images24h: usage.Images24h, Videos24h: usage.Videos24h}
+		if b := usage.ImageCooldown; b != nil {
+			stats.ImageCooldownUntil, stats.ImageCooldownReason = &b.CooldownUntil, b.Reason
+		}
+		if b := usage.VideoCooldown; b != nil {
+			stats.VideoCooldownUntil, stats.VideoCooldownReason = &b.CooldownUntil, b.Reason
+		}
+		result.MuseMedia = stats
 	}
 	if quota := value.DashboardQuota; quota != nil {
 		result.DashboardQuota = &dashboardQuotaResponse{

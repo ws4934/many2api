@@ -282,11 +282,31 @@ func (p *page) waitAttachments(ctx context.Context, expected int, timeout time.D
 }
 
 type chatState struct {
-	MD    string `json:"md"`
-	Path  string `json:"path"`
-	Stop  bool   `json:"stop"`
-	Stuck bool   `json:"stuck"`
-	Limit bool   `json:"limit"`
+	MD         string `json:"md"`
+	Path       string `json:"path"`
+	Stop       bool   `json:"stop"`
+	Stuck      bool   `json:"stuck"`
+	Limit      bool   `json:"limit"`
+	MediaLimit string `json:"mediaLimit"`
+}
+
+// A media-only banner also matches the generic "limit reached" check.
+// Do not let it exhaust weekly usage on chat or a different product.
+func (st chatState) limitError(kind mediaKind) error {
+	if st.MediaLimit != "" {
+		for _, product := range []mediaKind{mediaVideo, mediaImage} {
+			if err := mediaLimitError(product, st.MediaLimit, false); err != nil {
+				if kind == product {
+					return err
+				}
+				return nil
+			}
+		}
+	}
+	if st.Limit {
+		return errQuotaExhausted
+	}
+	return nil
 }
 
 // waitReply follows the reply until it is non-empty, no Stop button shows
@@ -305,8 +325,8 @@ func (p *page) waitReply(ctx context.Context, sentAt time.Time, onText func(stri
 			}
 			continue
 		}
-		if st.Limit {
-			return "", errQuotaExhausted
+		if err := st.limitError(""); err != nil {
+			return "", err
 		}
 		if seen := fmt.Sprint(st.Stop, st.Stuck, len(st.MD), st.Path); seen != trace {
 			trace = seen
@@ -367,9 +387,6 @@ func (p *page) waitMedia(ctx context.Context, job mediaJob, baseline []string, s
 				return foundMedia{}, err
 			}
 		} else {
-			if st.Limit {
-				return foundMedia{}, errQuotaExhausted
-			}
 			if seen := fmt.Sprint(st.Stop, st.Stuck, len(st.MD), st.Pending, st.Ready != nil, st.Path); seen != trace {
 				trace = seen
 				p.log.Debug("muse media state", "kind", job.Kind, "since_start", time.Since(started).Round(time.Millisecond), "stop", st.Stop, "stuck", st.Stuck, "chars", len(st.MD), "pending", st.Pending, "ready", st.Ready != nil, "path", st.Path)
@@ -380,6 +397,11 @@ func (p *page) waitMedia(ctx context.Context, job mediaJob, baseline []string, s
 					if err := job.OnThread(st.Path); err != nil {
 						return foundMedia{}, err
 					}
+				}
+			}
+			if !textWait.sawAttachment && st.Ready == nil && st.Pending == 0 && st.Poster == "" && !st.Stop && !st.Stuck {
+				if err := st.limitError(job.Kind); err != nil {
+					return foundMedia{}, err
 				}
 			}
 			// The Stop button can also mean "still sending". Only a reply or

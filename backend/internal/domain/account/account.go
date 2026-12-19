@@ -529,6 +529,7 @@ type QuotaRecovery struct {
 
 // RoutingCandidate 聚合账号选择热路径所需的持久化快照。
 type RoutingCandidate struct {
+	RecentOutputs        int64 // Muse: delivered in this media family over the last 24h
 	Credential           Credential
 	Billing              *Billing
 	QuotaWindow          *QuotaWindow
@@ -551,6 +552,7 @@ type RoutingAccountBase struct {
 
 // RoutingAccountOverlay contains model-specific eligibility state.
 type RoutingAccountOverlay struct {
+	RecentOutputs        int64
 	AccountID            uint64
 	Bound                bool
 	ModelCapabilityKnown bool

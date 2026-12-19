@@ -252,7 +252,7 @@ func (h *responseHandoff) settle(usage Usage, responseID, errorCode string) {
 			s.logger.Error("response_ownership_save_failed", "response_id", responseID, "client_key_id", input.ClientKey.ID, "account_id", accountID, "provider", route.Provider, "error", err)
 		}
 	}
-	if successful && lease.QuotaMode != "" && lease.QuotaMode != "weekly" {
+	if successful && accountdomain.DebitsRequestUnits(lease.QuotaMode) {
 		h.decrementQuota(budget)
 	}
 	if err := budget.run("audit", finalizationAuditBudget, func(stageCtx context.Context) error {

@@ -327,14 +327,18 @@ func (a *Adapter) SyncQuota(ctx context.Context, credential account.Credential) 
 		return provider.QuotaSnapshot{}, classify(err)
 	}
 	now := time.Now().UTC()
-	return provider.QuotaSnapshot{SyncedAt: now, Windows: []account.QuotaWindow{usageWindow(read, now)}}, nil
+	windows := []account.QuotaWindow{usageWindow(read, now)}
+	if read.ExtraKnown {
+		windows = append(windows, account.QuotaWindow{Mode: account.MuseExtra, Remaining: read.ExtraTokens, Source: account.QuotaSourceUpstream, SyncedAt: &now, UpdatedAt: now})
+	}
+	return provider.QuotaSnapshot{SyncedAt: now, Windows: windows}, nil
 }
 
 // usageWindow maps the panel's percentage to a 100-point window.
 func usageWindow(read usage, now time.Time) account.QuotaWindow {
 	used := math.Min(100, math.Max(0, read.UsedPercent))
 	window := account.QuotaWindow{
-		Mode: quotaModeWeekly, Total: 100, Remaining: 100 - int(math.Ceil(used)), UsagePercent: used,
+		Mode: quotaModeWeekly, Total: 100, Remaining: int(math.Ceil(100 - used)), UsagePercent: used,
 		Source: account.QuotaSourceUpstream, SyncedAt: &now,
 	}
 	if !read.ResetAt.IsZero() {
@@ -349,14 +353,19 @@ func usageWindow(read usage, now time.Time) account.QuotaWindow {
 func (a *Adapter) QuotaModeSyncReadsSnapshot() {}
 
 func (a *Adapter) SyncQuotaMode(ctx context.Context, credential account.Credential, mode string) (account.QuotaWindow, error) {
-	if mode != quotaModeWeekly {
+	if mode != quotaModeWeekly && mode != account.MuseExtra {
 		return account.QuotaWindow{}, fmt.Errorf("%w: %s", account.ErrQuotaNotLimited, mode)
 	}
 	snapshot, err := a.SyncQuota(ctx, credential)
 	if err != nil {
 		return account.QuotaWindow{}, err
 	}
-	return snapshot.Windows[0], nil
+	for _, w := range snapshot.Windows {
+		if w.Mode == mode {
+			return w, nil
+		}
+	}
+	return account.QuotaWindow{}, account.ErrQuotaNotLimited
 }
 
 // ListModels: the catalog is static (models.go) and every account serves it.
