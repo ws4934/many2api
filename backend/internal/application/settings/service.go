@@ -68,6 +68,7 @@ type ProviderAdobeConfig struct {
 
 // ProviderMuseConfig 是管理接口使用的 Muse Provider 可编辑输入。
 type ProviderMuseConfig struct {
+	UseBrowser bool
 	BrowserURL string
 	MaxPages   int
 }
@@ -378,7 +379,9 @@ func applyDomainConfig(base config.Config, value settingsdomain.Config) config.C
 	}
 	base.Provider.ChatGPT = config.ChatGPTProviderConfig(value.ProviderChatGPT)
 	base.Provider.Adobe = config.AdobeProviderConfig{SherlockMintAPI: value.ProviderAdobe.SherlockMintAPI, Timeout: config.Duration(value.ProviderAdobe.Timeout)}
-	base.Provider.Muse = config.MuseProviderConfig(value.ProviderMuse)
+	base.Provider.Muse.UseBrowser = value.ProviderMuse.UseBrowser
+	base.Provider.Muse.BrowserURL = value.ProviderMuse.BrowserURL
+	base.Provider.Muse.MaxPages = value.ProviderMuse.MaxPages
 	randomDelay := time.Duration(-1)
 	if value.Batch.RandomDelay != nil {
 		randomDelay = *value.Batch.RandomDelay
@@ -464,7 +467,7 @@ func toDomainConfig(value config.Config) settingsdomain.Config {
 		},
 		ProviderChatGPT: settingsdomain.ProviderChatGPTConfig(value.Provider.ChatGPT),
 		ProviderAdobe:   settingsdomain.ProviderAdobeConfig{SherlockMintAPI: value.Provider.Adobe.SherlockMintAPI, Timeout: value.Provider.Adobe.Timeout.Value()},
-		ProviderMuse:    settingsdomain.ProviderMuseConfig(value.Provider.Muse),
+		ProviderMuse:    settingsdomain.ProviderMuseConfig{UseBrowser: value.Provider.Muse.UseBrowser, BrowserURL: value.Provider.Muse.BrowserURL, MaxPages: value.Provider.Muse.MaxPages},
 		Batch: settingsdomain.BatchConfig{
 			ImportConcurrency: value.Batch.ImportConcurrency, ConversionConcurrency: value.Batch.ConversionConcurrency,
 			SyncConcurrency: value.Batch.SyncConcurrency, RefreshConcurrency: value.Batch.RefreshConcurrency,
@@ -553,7 +556,9 @@ func mergeEditable(current config.Config, input EditableConfig) (config.Config, 
 	chatGPT.DefaultImageModel = strings.TrimSpace(chatGPT.DefaultImageModel)
 	next.Provider.ChatGPT = config.ChatGPTProviderConfig(chatGPT)
 	next.Provider.Adobe.SherlockMintAPI = strings.TrimSpace(input.ProviderAdobe.SherlockMintAPI)
-	next.Provider.Muse = config.MuseProviderConfig{BrowserURL: strings.TrimSpace(input.ProviderMuse.BrowserURL), MaxPages: input.ProviderMuse.MaxPages}
+	next.Provider.Muse.UseBrowser = input.ProviderMuse.UseBrowser
+	next.Provider.Muse.BrowserURL = strings.TrimSpace(input.ProviderMuse.BrowserURL)
+	next.Provider.Muse.MaxPages = input.ProviderMuse.MaxPages
 	next.Batch = config.BatchConfig{
 		ImportConcurrency: input.Batch.ImportConcurrency, ConversionConcurrency: input.Batch.ConversionConcurrency,
 		SyncConcurrency: input.Batch.SyncConcurrency, RefreshConcurrency: input.Batch.RefreshConcurrency,
@@ -668,7 +673,7 @@ func toEditable(cfg config.Config) EditableConfig {
 		},
 		ProviderChatGPT: ProviderChatGPTConfig(cfg.Provider.ChatGPT),
 		ProviderAdobe:   ProviderAdobeConfig{SherlockMintAPI: cfg.Provider.Adobe.SherlockMintAPI, Timeout: cfg.Provider.Adobe.Timeout.String()},
-		ProviderMuse:    ProviderMuseConfig(cfg.Provider.Muse),
+		ProviderMuse:    ProviderMuseConfig{UseBrowser: cfg.Provider.Muse.UseBrowser, BrowserURL: cfg.Provider.Muse.BrowserURL, MaxPages: cfg.Provider.Muse.MaxPages},
 		Batch: BatchConfig{
 			ImportConcurrency: cfg.Batch.ImportConcurrency, ConversionConcurrency: cfg.Batch.ConversionConcurrency,
 			SyncConcurrency: cfg.Batch.SyncConcurrency, RefreshConcurrency: cfg.Batch.RefreshConcurrency,

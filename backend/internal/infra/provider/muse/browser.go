@@ -15,10 +15,6 @@ import (
 )
 
 const (
-	chatTimeout  = 5 * time.Minute
-	imageTimeout = 4 * time.Minute
-	videoTimeout = 10 * time.Minute
-	usageTimeout = time.Minute
 	readyTimeout = time.Minute
 	// pageWait bounds the wait for a free page; the request's own timeout
 	// starts after it.
@@ -146,15 +142,6 @@ func (e *browserEngine) Usage(ctx context.Context, s session) (usage, error) {
 		})
 	})
 	return u, err
-}
-
-// timedOut reports the engine's own deadline as errTimeout; the caller's
-// cancellation or deadline stays a context error.
-func timedOut(parent context.Context, err error) error {
-	if err != nil && errors.Is(err, context.DeadlineExceeded) && parent.Err() == nil {
-		return fmt.Errorf("%w: %v", errTimeout, err)
-	}
-	return err
 }
 
 // withPage waits for a free page slot, opens a logged-in muse.ai page at path
@@ -329,6 +316,12 @@ func (e *browserEngine) acquire(ctx context.Context, quota bool) error {
 		return fmt.Errorf("%w: waited for a free page (limit %d)", errBrowserBusy, e.cfg().maxPages())
 	}
 	return wait.Err()
+}
+
+func (e *browserEngine) refreshPageLimit() {
+	e.slotMu.Lock()
+	defer e.slotMu.Unlock()
+	e.grantPages()
 }
 
 // Caller holds slotMu. A single-page installation still refreshes when idle.

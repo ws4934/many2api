@@ -151,6 +151,7 @@ type VideoRequestOptions struct {
 	ReferenceVideos int
 	ReferenceAudios int
 	AudioFiles      int
+	ReferenceFiles  int
 	Duration        int
 }
 
@@ -231,6 +232,7 @@ type VideoRequest struct {
 	// ReferenceVideoURLs are optional reference videos (data URIs or https URLs).
 	ReferenceVideoURLs []string
 	AudioURLs          []string
+	Files              []ReferenceFile
 	// ReferenceURLs are style/content references (official "reference_images").
 	// A single reference must stay in reference_images and must not be coerced to image.
 	// Whether references combine with ImageURL depends on the provider and model.
@@ -322,9 +324,12 @@ type VideoContentDownloader interface {
 // without a validator accept generation only. Optional input types and the audio
 // switch need the corresponding capability declared by the provider.
 func (r *Registry) ValidateVideoRequest(value account.Provider, options VideoRequestOptions) error {
-	extraRefs := (options.Operation == VideoOperationEdit || options.Operation == VideoOperationExtend) && (options.ReferenceImages > 0 || options.ReferenceVideos > 0 || options.AudioFiles > 0)
-	if options.HasLastFrame || options.Keyframes > 0 || options.GenerateAudio != nil || options.ReferenceVideos > 0 || options.AudioFiles > 0 || extraRefs {
+	extraRefs := (options.Operation == VideoOperationEdit || options.Operation == VideoOperationExtend) && (options.ReferenceImages > 0 || options.ReferenceVideos > 0 || options.AudioFiles > 0 || options.ReferenceFiles > 0)
+	if options.HasLastFrame || options.Keyframes > 0 || options.GenerateAudio != nil || options.ReferenceVideos > 0 || options.AudioFiles > 0 || options.ReferenceFiles > 0 || extraRefs {
 		definition, _ := r.Definition(value)
+		if options.ReferenceFiles > 0 && !definition.Media.ReferenceFiles {
+			return fmt.Errorf("%w: 该模型不支持 files 附件", ErrVideoParameterInvalid)
+		}
 		if options.AudioFiles > 0 && !definition.Media.VideoAudioFiles {
 			return fmt.Errorf("%w: 该模型不支持音频文件参考", ErrVideoParameterInvalid)
 		}

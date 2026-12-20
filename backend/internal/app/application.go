@@ -259,7 +259,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (_ *Applic
 	egressManager.SetExtensionClearance(egressdomain.Scope(account.ProviderChatGPT), chatgptClearanceTarget(cfg))
 	adobeAdapter := adobe.NewAdapter(adobeProviderConfig(cfg), egressManager, cipher, mediaService, mediatransport.FetchRemoteMedia)
 	adobeAdapter.SetLogger(logger)
-	museAdapter := museprovider.NewAdapter(museProviderConfig(cfg), egressManager, cipher, mediaService, mediatransport.FetchRemoteAttachment)
+	museAdapter := museprovider.NewAdapter(museProviderConfig(cfg), egressManager, cipher, mediaService, mediatransport.FetchRemoteAttachmentWithLimit)
 	museAdapter.SetLogger(logger)
 	museAdapter.SetCookieStore(accountRepo)
 	providers := provider.NewRegistry(cliAdapter, webAdapter, consoleAdapter, chatgptAdapter, adobeAdapter, museAdapter)
@@ -541,7 +541,7 @@ func mediaQuotaSources(providers *provider.Registry) []dashboarddomain.MediaQuot
 }
 
 func museProviderConfig(cfg config.Config) museprovider.Config {
-	return museprovider.Config{BrowserURL: cfg.Provider.Muse.BrowserURL, MaxPages: cfg.Provider.Muse.MaxPages}
+	return museprovider.Config{SubscriptionActionID: cfg.Provider.Muse.SubscriptionActionID, UseBrowser: cfg.Provider.Muse.UseBrowser, BrowserURL: cfg.Provider.Muse.BrowserURL, MaxPages: cfg.Provider.Muse.MaxPages}
 }
 
 func adobeProviderConfig(cfg config.Config) adobe.Config {

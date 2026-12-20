@@ -305,7 +305,7 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 				Prompt:    job.Prompt, Duration: job.Seconds, AspectRatio: job.Size, Resolution: job.Quality,
 				ImageURL: inputs.imageURL, LastFrameURL: inputs.lastFrameURL, ReferenceURLs: inputs.referenceURLs,
 				Keyframes: inputs.keyframes, GenerateAudio: inputs.generateAudio,
-				ReferenceVideoURLs: inputs.referenceVideoURLs, AudioURLs: inputs.audioURLs, ReferenceAudios: inputs.referenceAudios, VideoURL: inputs.videoURL,
+				ReferenceVideoURLs: inputs.referenceVideoURLs, AudioURLs: inputs.audioURLs, Files: inputs.files, ReferenceAudios: inputs.referenceAudios, VideoURL: inputs.videoURL,
 				Checkpoint: job.Checkpoint,
 				SaveCheckpoint: func(value string) error {
 					next := job

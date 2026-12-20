@@ -66,7 +66,7 @@ func TestMuseReadsAudioAndDocumentsByContent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &Adapter{}
-			got, err := a.readReferences(context.Background(), []attachmentReference{{URL: referenceURI("application/octet-stream", tc.data), Name: `C:\tmp\sample.fake`, Kind: mediaAny}})
+			got, err := a.client().readReferences(context.Background(), []attachmentReference{{URL: referenceURI("application/octet-stream", tc.data), Name: `C:\tmp\sample.fake`, Kind: mediaAny}})
 			if err != nil || len(got) != 1 {
 				t.Fatalf("read: %v", err)
 			}
@@ -76,10 +76,10 @@ func TestMuseReadsAudioAndDocumentsByContent(t *testing.T) {
 		})
 	}
 	a := &Adapter{}
-	if _, err := a.readAttachment(context.Background(), referenceURI("audio/wav", pdf), mediaAudio); err == nil {
+	if _, err := a.client().readAttachment(context.Background(), referenceURI("audio/wav", pdf), mediaAudio, maxInputTotalBytes); err == nil {
 		t.Fatal("PDF passed as audio")
 	}
-	if _, err := a.readAttachment(context.Background(), referenceURI("application/pdf", []byte("<html>fake PDF</html>")), mediaAny); err == nil {
+	if _, err := a.client().readAttachment(context.Background(), referenceURI("application/pdf", []byte("<html>fake PDF</html>")), mediaAny, maxInputTotalBytes); err == nil {
 		t.Fatal("HTML passed as PDF")
 	}
 }
@@ -92,13 +92,16 @@ func TestMuseChatAttachmentsAcrossProtocols(t *testing.T) {
 		want                  []string
 	}{
 		{"responses", conversation.OperationResponses, `{"input":[{"role":"user","content":[{"type":"input_text","text":"inspect"},{"type":"input_file","filename":"report.pdf","file_data":"` + pdf + `"},{"type":"input_audio","input_audio":{"data":"` + wav + `","format":"wav"}}]}]}`, []string{"application/pdf", "audio/wav"}},
-		{"chat", conversation.OperationChat, `{"messages":[{"role":"user","content":[{"type":"text","text":"inspect"},{"type":"file","file":{"filename":"report.pdf","file_data":"` + pdf + `"}},{"type":"input_audio","input_audio":{"data":"` + wav + `","format":"wav"}}]}]}`, []string{"application/pdf", "audio/wav"}},
+		{"chat", conversation.OperationChat, `{"messages":[{"role":"user","content":[{"type":"text","text":"inspect"},{"type":"file","file":{"filename":"report.pdf","requires_file_ref":true,"file_data":"` + pdf + `"}},{"type":"input_audio","input_audio":{"data":"` + wav + `","format":"wav"}}]}]}`, []string{"application/pdf", "audio/wav"}},
 		{"messages", conversation.OperationMessages, `{"max_tokens":100,"messages":[{"role":"user","content":[{"type":"text","text":"inspect"},{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"` + strings.SplitN(pdf, ",", 2)[1] + `"},"title":"report.pdf"}]}]}`, []string{"application/pdf"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
 			fake := &fakeEngine{chat: func(turn chatTurn, onText func(string) error) (string, error) {
 				calls++
+				if tc.name == "chat" && !turn.Inputs[0].RequiresFileRef {
+					t.Fatal("lost requires_file_ref")
+				}
 				if turn.Prompt != "inspect" || len(turn.Inputs) != len(tc.want) {
 					t.Fatalf("turn=%+v", turn)
 				}

@@ -265,6 +265,7 @@ func TestMuseVideoWeekDenials(t *testing.T) {
 	for _, text := range []string{
 		"403 提示近7天额度用完", "内置视频通道的近 7 天额度已耗尽", "视频生成近7天额度已用完",
 		"You've reached your video generation limit for the past 7 days.", "403: weekly video limit reached.",
+		"Your 7 day video limit has been reached.", "过去 7 天视频生成上限已达到。",
 	} {
 		err := mediaLimitError(mediaVideo, text, false)
 		var q *videoQuotaError

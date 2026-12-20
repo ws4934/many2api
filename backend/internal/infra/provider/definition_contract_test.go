@@ -108,7 +108,7 @@ func TestProductionProviderDefinitionsMatchImplementedCapabilities(t *testing.T)
 			capabilities: []modeldomain.Capability{modeldomain.CapabilityChat, modeldomain.CapabilityImage, modeldomain.CapabilityImageEdit, modeldomain.CapabilityVideo},
 			credential:   provider.CredentialSurface{AuthType: account.AuthTypeOAuth, Import: true, Refresh: true},
 			conversation: provider.ConversationSurface{Responses: true, ChatCompletions: true, Messages: true, StatelessPreviousResponse: true},
-			media:        provider.MediaSurface{ImageGeneration: true, ImageEdit: true, VideoGeneration: true, ImageGenerationModelPriced: true, SingleImagePerRequest: true, VideoReferenceVideos: true, VideoAudioFiles: true, VideoOperationReferences: true},
+			media:        provider.MediaSurface{ImageGeneration: true, ImageEdit: true, VideoGeneration: true, ImageGenerationModelPriced: true, SingleImagePerRequest: true, VideoReferenceVideos: true, VideoAudioFiles: true, ReferenceFiles: true, VideoOperationReferences: true},
 			inference:    provider.InferencePolicy{Usage: provider.UsageEstimated},
 		},
 	}

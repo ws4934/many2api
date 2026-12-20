@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -179,5 +180,17 @@ func TestAdminUploadCreatesHiddenTransientInput(t *testing.T) {
 	}
 	if values, total, err := service.AdminListImages(ctx, 1, 20, "", repository.MediaAssetListFilter{}); err != nil || total != 0 || len(values) != 0 {
 		t.Fatalf("gallery values=%#v total=%d err=%v", values, total, err)
+	}
+}
+
+func TestReadImportedMediaLimit(t *testing.T) {
+	for _, size := range []int64{4, -1} {
+		for _, limit := range []int64{3, 4} {
+			resp := &http.Response{StatusCode: 200, ContentLength: size, Body: io.NopCloser(strings.NewReader("text"))}
+			got, err := readImportedMedia(resp, limit)
+			if limit == 3 && !errors.Is(err, errImageTooLarge) || limit == 4 && (string(got) != "text" || err != nil) {
+				t.Fatalf("size=%d limit=%d got=%q err=%v", size, limit, got, err)
+			}
+		}
 	}
 }

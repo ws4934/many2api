@@ -48,7 +48,7 @@ func TestReadReferenceVideo(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Declared MIME is not trusted; generic MIME still accepts valid bytes.
-			got, err := a.readAttachment(context.Background(), referenceURI("application/octet-stream", tc.data), mediaVideo)
+			got, err := a.client().readAttachment(context.Background(), referenceURI("application/octet-stream", tc.data), mediaVideo, maxInputTotalBytes)
 			if tc.valid {
 				if err != nil || got.MIME != tc.mime || !bytes.Equal(got.Data, tc.data) {
 					t.Fatalf("reference=%+v err=%v", got, err)
@@ -66,15 +66,17 @@ func TestReadReferenceVideo(t *testing.T) {
 	ctx := provider.WithInputOpener(context.Background(), func(context.Context, string) (provider.InputFile, error) {
 		return provider.InputFile{Body: io.NopCloser(bytes.NewReader(data)), Size: int64(len(data)), MIMEType: "application/octet-stream"}, nil
 	})
-	if got, err := a.readAttachment(ctx, ref, mediaVideo); err != nil || got.MIME != "video/mp4" {
+	if got, err := a.client().readAttachment(ctx, ref, mediaVideo, maxInputTotalBytes); err != nil || got.MIME != "video/mp4" {
 		t.Fatalf("staged video=%+v %v", got, err)
 	}
-	a.fetchRemote = func(context.Context, string) ([]byte, error) { return data, nil }
-	if _, err := a.readAttachment(ctx, "https://example.test/ref.mp4", mediaVideo); err != nil {
+	a.fetchRemote = func(context.Context, string, int64) ([]byte, error) { return data, nil }
+	if _, err := a.client().readAttachment(ctx, "https://example.test/ref.mp4", mediaVideo, maxInputTotalBytes); err != nil {
 		t.Fatal(err)
 	}
-	a.fetchRemote = func(context.Context, string) ([]byte, error) { return nil, errors.New("blocked private address") }
-	if _, err := a.readAttachment(ctx, "https://example.test/ref.mp4", mediaVideo); err == nil {
+	a.fetchRemote = func(context.Context, string, int64) ([]byte, error) {
+		return nil, errors.New("blocked private address")
+	}
+	if _, err := a.client().readAttachment(ctx, "https://example.test/ref.mp4", mediaVideo, maxInputTotalBytes); err == nil {
 		t.Fatal("download failure ignored")
 	}
 }
@@ -86,29 +88,29 @@ func TestReferenceInputBudgets(t *testing.T) {
 	for i := range refs {
 		refs[i] = referenceURI("image/png", png)
 	}
-	if got, err := a.readReferences(context.Background(), imageReferences(refs)); err != nil || len(got) != 10 {
+	if got, err := a.client().readReferences(context.Background(), imageReferences(refs)); err != nil || len(got) != 10 {
 		t.Fatalf("ten images=%d %v", len(got), err)
 	}
-	if _, err := a.readReferences(context.Background(), imageReferences(append(refs, refs[0]))); err == nil {
+	if _, err := a.client().readReferences(context.Background(), imageReferences(append(refs, refs[0]))); err == nil {
 		t.Fatal("eleven attachments accepted")
 	}
 	large := make([]byte, media.MaxInputAssetBytes+1)
 	copy(large, png)
-	a.fetchRemote = func(context.Context, string) ([]byte, error) { return large, nil }
-	if _, err := a.readReferences(context.Background(), imageReferences([]string{"https://example.test/large.png"})); err == nil {
+	a.fetchRemote = func(context.Context, string, int64) ([]byte, error) { return large, nil }
+	if _, err := a.client().readReferences(context.Background(), imageReferences([]string{"https://example.test/large.png"})); err == nil {
 		t.Fatal("oversized input accepted")
 	}
 	large = large[:media.MaxInputAssetBytes]
 	for i := range refs {
 		refs[i] = "https://example.test/image.png"
 	}
-	if got, err := a.readReferences(context.Background(), imageReferences(refs[:5])); err != nil || len(got) != 5 {
+	if got, err := a.client().readReferences(context.Background(), imageReferences(refs[:5])); err != nil || len(got) != 5 {
 		t.Fatalf("100 MiB boundary=%d %v", len(got), err)
 	}
-	if _, err := a.readReferences(context.Background(), imageReferences(refs[:6])); err == nil {
+	if _, err := a.client().readReferences(context.Background(), imageReferences(refs[:6])); err == nil {
 		t.Fatal("over 100 MiB accepted")
 	}
-	if _, err := a.readAttachment(context.Background(), referenceURI("image/png", append(large, 0)), mediaImage); err == nil {
+	if _, err := a.client().readAttachment(context.Background(), referenceURI("image/png", append(large, 0)), mediaImage, maxInputTotalBytes); err == nil {
 		t.Fatal("oversized data URI accepted")
 	}
 }

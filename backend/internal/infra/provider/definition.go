@@ -85,6 +85,8 @@ type MediaSurface struct {
 	VideoReferenceVideos bool
 	// VideoAudioFiles accepts audio references, not provider-specific voice IDs.
 	VideoAudioFiles bool
+	// ReferenceFiles enables arbitrary attachments on image and video requests.
+	ReferenceFiles bool
 	// VideoOperationReferences accepts additional attachments with an edit/extension.
 	VideoOperationReferences bool
 }

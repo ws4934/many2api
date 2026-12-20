@@ -75,11 +75,13 @@ func (e museTestLimit) ExhaustedImageModels() []string {
 
 type museMediaStub struct {
 	*muse.Adapter
-	safe           bool
-	videos, images []uint64
+	safe                   bool
+	videos, images         []uint64
+	videoFiles, imageFiles []provider.ReferenceFile
 }
 
 func (m *museMediaStub) GenerateVideo(_ context.Context, r provider.VideoRequest) (provider.VideoResult, error) {
+	m.videoFiles = r.Files
 	m.videos = append(m.videos, r.Credential.ID)
 	if len(m.videos) == 1 {
 		if err := r.SaveCheckpoint(`{"thread":"/thread/video"}`); err != nil {
@@ -97,6 +99,7 @@ func (m *museMediaStub) GenerateVideo(_ context.Context, r provider.VideoRequest
 	return provider.VideoResult{AssetID: "video_asset_muse_fixture", ContentType: "video/mp4"}, nil
 }
 func (m *museMediaStub) GenerateImage(_ context.Context, r provider.ImageGenerationRequest) (*provider.Response, error) {
+	m.imageFiles = r.Files
 	m.images = append(m.images, r.Credential.ID)
 	if len(m.images) == 1 {
 		return nil, museTestLimit{m.safe}
@@ -131,7 +134,8 @@ func TestMuseMediaFailoverScopes(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		job, err := f.service.CreateVideo(ctx, VideoInput{RequestID: "muse-video", ClientKey: f.key, PublicModel: "muse/muse-video-2.0", Prompt: "draw", Duration: 5})
+		file := provider.ReferenceFile{URL: "https://example.test/brief", Filename: "brief.md", RequiresFileRef: true}
+		job, err := f.service.CreateVideo(ctx, VideoInput{Files: []provider.ReferenceFile{file}, RequestID: "muse-video", ClientKey: f.key, PublicModel: "muse/muse-video-2.0", Prompt: "draw", Duration: 5})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -140,7 +144,7 @@ func TestMuseMediaFailoverScopes(t *testing.T) {
 		if err != nil || safe && (stored.Status != media.StatusCompleted || len(a.videos) != 2) || !safe && (stored.ErrorCode != account.MuseVideoWeekLimit || len(a.videos) != 1) {
 			t.Fatalf("safe=%v video status=%v code=%s err=%v calls=%v", safe, stored.Status, stored.ErrorCode, err, a.videos)
 		}
-		res, err := f.service.GenerateImage(ctx, ImageGenerationInput{RequestID: "muse-image", ClientKey: f.key, PublicModel: "muse/muse-image-2.0", Prompt: "draw", Count: 1, ResponseFormat: "url"})
+		res, err := f.service.GenerateImage(ctx, ImageGenerationInput{Files: []provider.ReferenceFile{file}, RequestID: "muse-image", ClientKey: f.key, PublicModel: "muse/muse-image-2.0", Prompt: "draw", Count: 1, ResponseFormat: "url"})
 		if safe {
 			if err != nil || len(a.images) != 2 {
 				t.Fatalf("image error %v calls=%v", err, a.images)
@@ -148,6 +152,9 @@ func TestMuseMediaFailoverScopes(t *testing.T) {
 			readFanned(t, res)
 		} else if err == nil || len(a.images) != 1 {
 			t.Fatalf("replayed image %v calls=%v", err, a.images)
+		}
+		if len(a.imageFiles) != 1 || len(a.videoFiles) != 1 || a.imageFiles[0] != file || a.videoFiles[0] != file {
+			t.Fatal("lost reference file during job execution or failover")
 		}
 		if a.images[0] != f.ids[0] || a.videos[0] != f.ids[0] {
 			t.Fatalf("extra spent before weekly: %v %v", a.images, a.videos)

@@ -25,6 +25,7 @@ import (
 // ImageInput contains the shared Images API parameters. Only an edit has
 // ImageURLs and an optional MaskURL, supplied as data URIs or HTTPS URLs.
 type ImageInput struct {
+	Files             []provider.ReferenceFile
 	Complexity        string
 	FrameCount        *int
 	FrameDurationMS   *int
@@ -82,7 +83,7 @@ func (s *Service) GenerateImage(ctx context.Context, input ImageInput) (*Result,
 			return nil, ErrNoAvailableAccount
 		}
 		return adapter.GenerateImage(executionCtx, provider.ImageGenerationRequest{
-			Credential: credential, Model: upstream, Prompt: input.Prompt, Count: effective.Count,
+			Credential: credential, Model: upstream, Prompt: input.Prompt, Files: input.Files, Count: effective.Count,
 			Size: effective.Size, AspectRatio: effective.AspectRatio, Resolution: effective.Resolution, Quality: effective.Quality,
 			ResponseFormat: effective.ResponseFormat, Streaming: effective.Streaming, PartialImages: effective.PartialImages,
 			Complexity: effective.Complexity, FrameCount: effective.FrameCount, FrameDurationMS: effective.FrameDurationMS, OutputCompression: effective.OutputCompression, OutputFormat: effective.OutputFormat, Background: effective.Background,
@@ -100,7 +101,7 @@ func (s *Service) EditImage(ctx context.Context, input ImageInput) (*Result, err
 			return nil, ErrNoAvailableAccount
 		}
 		return adapter.EditImage(executionCtx, provider.ImageEditRequest{
-			Credential: credential, Model: upstream, Prompt: input.Prompt,
+			Credential: credential, Model: upstream, Prompt: input.Prompt, Files: input.Files,
 			ImageURLs: input.ImageURLs[:effective.InputImages], Count: effective.Count, Size: effective.Size, AspectRatio: effective.AspectRatio,
 			Resolution: effective.Resolution, Quality: effective.Quality, ResponseFormat: effective.ResponseFormat,
 			Streaming: effective.Streaming, PartialImages: effective.PartialImages,
@@ -113,7 +114,7 @@ func (s *Service) EditImage(ctx context.Context, input ImageInput) (*Result, err
 // gets its own count without changing the original requested count.
 func (s *Service) runImages(ctx context.Context, in ImageInput, operation audit.Operation, capability modeldomain.Capability, supports imageProviderSupport, execute imageExecution) (result *Result, err error) {
 	options := provider.ImageRequestOptions{
-		Edit: operation == audit.OperationImageEdit, Count: in.Count, InputImages: len(in.ImageURLs), HasMask: in.MaskURL != "",
+		Edit: operation == audit.OperationImageEdit, Count: in.Count, InputImages: len(in.ImageURLs), ReferenceFiles: len(in.Files), HasMask: in.MaskURL != "",
 		Size: in.Size, AspectRatio: in.AspectRatio, Resolution: in.Resolution, Quality: in.Quality,
 		ResponseFormat: in.ResponseFormat, Complexity: in.Complexity, FrameCount: in.FrameCount, FrameDurationMS: in.FrameDurationMS,
 		OutputCompression: in.OutputCompression, OutputFormat: in.OutputFormat, Background: in.Background,

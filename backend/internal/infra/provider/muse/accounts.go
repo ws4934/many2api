@@ -311,16 +311,15 @@ func (a *Adapter) SyncAccountIdentity(ctx context.Context, credential account.Cr
 
 // --- quota (QuotaAdapter) ---
 
-// QuotaSyncConcurrency leaves a page for generation during bulk maintenance.
-func (a *Adapter) QuotaSyncConcurrency() int { return max(1, a.config().maxPages()-1) }
+func (a *Adapter) QuotaSyncConcurrency() int { return a.client().quotaConcurrency }
 
-// SyncQuota reads the weekly usage panel in the browser. A failed read
-// returns an error, so stored windows stay.
+// A failed read leaves the previous snapshot intact.
 func (a *Adapter) SyncQuota(ctx context.Context, credential account.Credential) (provider.QuotaSnapshot, error) {
+	client := a.client()
 	var read usage
 	err := a.withSession(ctx, credential, func(ctx context.Context, s session) error {
 		var err error
-		read, err = a.engine.Usage(ctx, s)
+		read, err = client.Usage(ctx, s)
 		return err
 	})
 	if err != nil {
@@ -334,7 +333,7 @@ func (a *Adapter) SyncQuota(ctx context.Context, credential account.Credential) 
 	return provider.QuotaSnapshot{SyncedAt: now, Windows: windows}, nil
 }
 
-// usageWindow maps the panel's percentage to a 100-point window.
+// usageWindow maps the reported percentage to a 100-point window.
 func usageWindow(read usage, now time.Time) account.QuotaWindow {
 	used := math.Min(100, math.Max(0, read.UsedPercent))
 	window := account.QuotaWindow{
@@ -376,9 +375,10 @@ func (a *Adapter) ListModels(context.Context, account.Credential) ([]string, err
 // --- /api/session ---
 
 type sessionInfo struct {
-	Status  string `json:"status"`
-	VMID    string `json:"vm_id"`
-	VMState string `json:"vm_state"`
+	Status   string `json:"status"`
+	VMID     string `json:"vm_id"`
+	VMState  string `json:"vm_state"`
+	Endpoint string `json:"endpoint_url"`
 }
 
 func (a *Adapter) keepRotation(ctx context.Context, credential *account.Credential, before, after []cookie) error {
@@ -414,22 +414,7 @@ func (a *Adapter) renewSession(ctx context.Context, credential account.Credentia
 	}
 	defer lease.Release()
 	newRequest := func(method, target string, body io.Reader, jar []cookie) (*http.Request, error) {
-		request, err := http.NewRequestWithContext(ctx, method, target, body)
-		if err != nil {
-			return nil, err
-		}
-		request.Header.Set("User-Agent", cmp.Or(lease.UserAgent, userAgent))
-		request.Header.Set("Accept", "application/json")
-		request.Header.Set("Origin", "https://muse.ai")
-		request.Header.Set("Referer", "https://muse.ai/thread/new")
-		request.Header.Set("Sec-Fetch-Site", "same-origin")
-		request.Header.Set("Sec-Fetch-Mode", "cors")
-		request.Header.Set("Sec-Fetch-Dest", "empty")
-		for name, value := range identity.clientHints(defaultChromeVersion) {
-			request.Header.Set(name, value)
-		}
-		request.Header.Set("Cookie", cookieHeader(jar))
-		return request, nil
+		return siteRequest(ctx, identity, cmp.Or(lease.UserAgent, userAgent), method, target, body, jar)
 	}
 	request, err := newRequest(http.MethodGet, a.sessionURL, nil, jar)
 	if err != nil {
@@ -554,4 +539,23 @@ func jarExpiry(jar []cookie) time.Time {
 		}
 	}
 	return time.Now().UTC().Add(24 * time.Hour)
+}
+
+func siteRequest(ctx context.Context, identity browserIdentity, userAgent, method, target string, body io.Reader, jar []cookie) (*http.Request, error) {
+	request, err := http.NewRequestWithContext(ctx, method, target, body)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("User-Agent", userAgent)
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Origin", "https://muse.ai")
+	request.Header.Set("Referer", "https://muse.ai/thread/new")
+	request.Header.Set("Sec-Fetch-Site", "same-origin")
+	request.Header.Set("Sec-Fetch-Mode", "cors")
+	request.Header.Set("Sec-Fetch-Dest", "empty")
+	for name, value := range identity.clientHints(defaultChromeVersion) {
+		request.Header.Set(name, value)
+	}
+	request.Header.Set("Cookie", cookieHeader(jar))
+	return request, nil
 }

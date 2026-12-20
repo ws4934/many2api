@@ -178,8 +178,15 @@ export function SettingsPage() {
           <SettingsPane value="muse">
           <SettingsSection title={t("settingsMuse.title")}>
             <div className="space-y-0">
-              <SettingsField controlId="muse-browser-url" label={t("settingsMuse.browserURL")} description={t("settingsMuse.browserURLHelp")} error={form.formState.errors.providerMuse?.browserURL?.message}><div className="flex min-w-0 gap-2"><Input id="muse-browser-url" type="url" className="min-w-0" placeholder="http://muse-browser:9222" {...form.register("providerMuse.browserURL")} /><ServiceTestButton address={form.watch("providerMuse.browserURL")} test={testMuseBrowser} label={t("settingsMuse.testBrowser")} passedKey="settingsMuse.browserTestPassed" /></div></SettingsField>
-              <SettingsField controlId="muse-max-pages" label={t("settingsMuse.maxPages")} description={t("settingsMuse.maxPagesHelp")} error={form.formState.errors.providerMuse?.maxPages?.message}><Input id="muse-max-pages" type="number" min={1} max={16} {...form.register("providerMuse.maxPages", { valueAsNumber: true })} /></SettingsField>
+              <SettingsField controlId="muse-use-browser" label={t("settingsMuse.useBrowser")} description={t("settingsMuse.modeHelp")}>
+                <Controller control={form.control} name="providerMuse.useBrowser" render={({ field }) => <div className="flex h-8 items-center"><Switch id="muse-use-browser" checked={field.value ?? false} onCheckedChange={field.onChange} /></div>} />
+              </SettingsField>
+              {(form.watch("providerMuse.useBrowser") || form.formState.errors.providerMuse) && (
+                <>
+                  <SettingsField controlId="muse-browser-url" label={t("settingsMuse.browserURL")} description={t("settingsMuse.browserURLHelp")} error={form.formState.errors.providerMuse?.browserURL?.message}><div className="flex min-w-0 gap-2"><Input id="muse-browser-url" type="url" className="min-w-0" placeholder="http://muse-browser:9222" {...form.register("providerMuse.browserURL")} /><ServiceTestButton address={form.watch("providerMuse.browserURL")} test={testMuseBrowser} label={t("settingsMuse.testBrowser")} passedKey="settingsMuse.browserTestPassed" /></div></SettingsField>
+                  <SettingsField controlId="muse-max-pages" label={t("settingsMuse.maxPages")} description={t("settingsMuse.maxPagesHelp")} error={form.formState.errors.providerMuse?.maxPages?.message}><Input id="muse-max-pages" type="number" min={1} max={16} {...form.register("providerMuse.maxPages", { valueAsNumber: true })} /></SettingsField>
+                </>
+              )}
             </div>
           </SettingsSection>
           </SettingsPane>

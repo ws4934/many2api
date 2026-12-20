@@ -6,14 +6,16 @@ import (
 	"strings"
 
 	"github.com/chenyme/grok2api/backend/internal/application/gateway"
+	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 	"github.com/gin-gonic/gin"
 )
 
 type imageRequest struct {
-	Complexity        string `json:"complexity"`
-	FrameCount        *int   `json:"frame_count"`
-	FrameDurationMS   *int   `json:"frame_duration_ms"`
-	OutputCompression *int   `json:"output_compression"`
+	Files             []provider.ReferenceFile `json:"files"`
+	Complexity        string                   `json:"complexity"`
+	FrameCount        *int                     `json:"frame_count"`
+	FrameDurationMS   *int                     `json:"frame_duration_ms"`
+	OutputCompression *int                     `json:"output_compression"`
 
 	Model          string `json:"model"`
 	Prompt         string `json:"prompt"`
@@ -82,6 +84,10 @@ func (r imageRequest) input(edit bool) (gateway.ImageInput, string) {
 	// Keep the JSON field precedence and let the selected model set its own
 	// image limit. Multipart references are already ordered by the sender.
 	in.ImageURLs = slices.Concat(r.Image, r.Images, r.ImageURL)
+	if err := normalizeReferenceFiles(r.Files, true); err != nil {
+		return in, err.Error()
+	}
+	in.Files = r.Files
 	if len(r.Mask) > 0 {
 		in.MaskURL = r.Mask[0]
 	}

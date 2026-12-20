@@ -15,12 +15,16 @@ import (
 )
 
 func (*Adapter) NormalizeImageRequest(options provider.ImageRequestOptions) (provider.ImageRequestOptions, error) {
-	options.InputImages = min(options.InputImages, maxInputAttachments)
+	if options.ReferenceFiles == 0 {
+		options.InputImages = min(options.InputImages, maxInputAttachments)
+	}
 	return options, nil
 }
 
 func (a *Adapter) ValidateImageRequest(options provider.ImageRequestOptions) error {
 	switch {
+	case options.InputImages+options.ReferenceFiles > maxInputAttachments:
+		return badRequest("Muse 每条消息最多支持 10 个输入附件")
 	case options.HasMask:
 		return badRequest("Muse 不支持蒙版编辑")
 	case options.Streaming || options.PartialImages > 0:
@@ -35,28 +39,35 @@ func (a *Adapter) ValidateImageRequest(options provider.ImageRequestOptions) err
 
 func (a *Adapter) GenerateImage(ctx context.Context, request provider.ImageGenerationRequest) (*provider.Response, error) {
 	prompt := "Create a brand-new image from scratch based only on the description below. Do not use or ask for earlier or reference images. Reply with the image."
-	return a.drawImage(ctx, request.Credential, withShape(prompt, request.AspectRatio, request.Size, request.Resolution)+"\n\n"+request.Prompt, nil, request.ResponseFormat)
+	if len(request.Files) > 0 {
+		prompt = "Create a new image based on the attached files and the description below. Use only this message's attachments. Reply with the image."
+	}
+	return a.drawImage(ctx, request.Credential, withShape(prompt, request.AspectRatio, request.Size, request.Resolution)+"\n\n"+request.Prompt, withFiles(nil, request.Files), request.ResponseFormat)
 }
 
 func (a *Adapter) EditImage(ctx context.Context, request provider.ImageEditRequest) (*provider.Response, error) {
 	// Keep the first images when a caller sends more than the composer takes.
 	refs := imageReferences(request.ImageURLs[:min(len(request.ImageURLs), maxInputAttachments)])
-	inputs, err := a.readReferences(ctx, refs)
-	if err != nil {
-		return failureResponse("", err)
-	}
 	prompt := "Edit the image attached to this message as described below. Use only the attached images, not earlier pictures. Reply with the edited image." + referenceLegend(refs)
-	return a.drawImage(ctx, request.Credential, withShape(prompt, request.AspectRatio, request.Size, request.Resolution)+"\n\n"+request.Prompt, inputs, request.ResponseFormat)
+	if len(request.Files) > 0 {
+		prompt = "Edit the attached images as described below, using the additional files for reference. Reply with the edited image." + referenceLegend(refs)
+	}
+	return a.drawImage(ctx, request.Credential, withShape(prompt, request.AspectRatio, request.Size, request.Resolution)+"\n\n"+request.Prompt, withFiles(refs, request.Files), request.ResponseFormat)
 }
 
 // drawImage asks for one image. Once the prompt is sent the account spent
 // usage, so later failures stay errors: the gateway does not draw again.
-func (a *Adapter) drawImage(ctx context.Context, credential account.Credential, prompt string, inputs []attachment, responseFormat string) (*provider.Response, error) {
+func (a *Adapter) drawImage(ctx context.Context, credential account.Credential, prompt string, refs []attachmentReference, responseFormat string) (*provider.Response, error) {
+	client := a.client()
+	inputs, err := client.readReferences(ctx, refs)
+	if err != nil {
+		return failureResponse("", err)
+	}
 	sent := false
 	var file mediaFile
-	err := a.withSession(ctx, credential, func(ctx context.Context, s session) error {
+	err = a.withSession(ctx, credential, func(ctx context.Context, s session) error {
 		var err error
-		file, err = a.engine.Generate(ctx, s, mediaJob{Kind: mediaImage, Prompt: prompt, Inputs: inputs, OnSent: func() { sent = true }})
+		file, err = client.Generate(ctx, s, mediaJob{Kind: mediaImage, Prompt: prompt, Inputs: inputs, OnSent: func() { sent = true }})
 		return err
 	})
 	if err != nil {

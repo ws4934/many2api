@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 	"github.com/gin-gonic/gin"
 )
 
@@ -21,6 +23,26 @@ var (
 	errImageFileID    = errors.New("当前暂不支持 file_id 图片引用，请改用 image_url、url 或 Base64")
 	errImageReference = errors.New("图片必须是 Base64 图片 data URI、https URL、Base64 字符串，或包含 image_url、url、b64_json 的对象")
 )
+
+// Only synchronous requests may carry raw document bytes. Queued video
+// jobs persist URLs, like audios, rather than storing documents in job JSON.
+func normalizeReferenceFiles(files []provider.ReferenceFile, allowData bool) error {
+	for i := range files {
+		f := &files[i]
+		f.URL, f.Data = strings.TrimSpace(f.URL), strings.TrimSpace(f.Data)
+		if allowData && f.Data != "" && f.URL == "" {
+			continue
+		}
+		u, err := url.Parse(f.URL)
+		if f.Data != "" || err != nil || !strings.HasPrefix(f.URL, "https://") || u.Hostname() == "" || u.User != nil {
+			if allowData {
+				return fmt.Errorf("files[%d] 必须且只能提供 HTTPS file_url 或 Base64 file_data", i)
+			}
+			return fmt.Errorf("files[%d] 仅支持 HTTPS file_url", i)
+		}
+	}
+	return nil
+}
 
 func readImageRequest(c *gin.Context, edit bool) (imageRequest, bool) {
 	var r imageRequest

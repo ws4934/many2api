@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -641,6 +642,7 @@ func TestProviderAdobeSettingsRoundTrip(t *testing.T) {
 
 func TestProviderMuseSettingsRoundTrip(t *testing.T) {
 	cfg := testConfig(t)
+	cfg.Provider.Muse.SubscriptionActionID = strings.Repeat("1", 42)
 	repository := &runtimeSettingsRepositoryStub{}
 	var applied config.Config
 	service := NewService(cfg, time.Time{}, 0, repository, nil, func(next config.Config) { applied = next })
@@ -648,8 +650,8 @@ func TestProviderMuseSettingsRoundTrip(t *testing.T) {
 	if input.ProviderMuse != (ProviderMuseConfig{BrowserURL: "http://muse-browser:9222", MaxPages: 2}) {
 		t.Fatalf("default providerMuse = %#v", input.ProviderMuse)
 	}
-	input.ProviderMuse = ProviderMuseConfig{BrowserURL: " http://127.0.0.1:9222 ", MaxPages: 4}
-	want := config.MuseProviderConfig{BrowserURL: "http://127.0.0.1:9222", MaxPages: 4}
+	input.ProviderMuse = ProviderMuseConfig{UseBrowser: true, BrowserURL: " http://127.0.0.1:9222 ", MaxPages: 4}
+	want := config.MuseProviderConfig{SubscriptionActionID: cfg.Provider.Muse.SubscriptionActionID, UseBrowser: true, BrowserURL: "http://127.0.0.1:9222", MaxPages: 4}
 	if _, err := service.Update(context.Background(), 0, input); err != nil {
 		t.Fatal(err)
 	}
@@ -663,7 +665,7 @@ func TestProviderMuseSettingsRoundTrip(t *testing.T) {
 	// Settings saved before Muse existed hold a zero section; it must load
 	// (empty address and 0 pages mean the defaults).
 	repository.value.ProviderMuse = settingsdomain.ProviderMuseConfig{}
-	if reloaded, _, _, err = LoadPersisted(context.Background(), cfg, repository); err != nil || reloaded.Provider.Muse != (config.MuseProviderConfig{}) {
+	if reloaded, _, _, err = LoadPersisted(context.Background(), cfg, repository); err != nil || reloaded.Provider.Muse != (config.MuseProviderConfig{SubscriptionActionID: cfg.Provider.Muse.SubscriptionActionID}) {
 		t.Fatalf("zero section: reloaded = %#v, err = %v", reloaded.Provider.Muse, err)
 	}
 }

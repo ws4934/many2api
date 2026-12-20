@@ -36,11 +36,9 @@ type contentPart struct {
 	Type     string          `json:"type"`
 	Text     string          `json:"text"`
 	ImageURL json.RawMessage `json:"image_url"`
-	FileURL  string          `json:"file_url"`
-	FileData string          `json:"file_data"`
-	FileID   string          `json:"file_id"`
-	Filename string          `json:"filename"`
-	Audio    *struct {
+	provider.ReferenceFile
+	FileID string `json:"file_id"`
+	Audio  *struct {
 		Data   string `json:"data"`
 		Format string `json:"format"`
 	} `json:"input_audio"`
@@ -75,7 +73,8 @@ func (a *Adapter) ForwardResponse(ctx context.Context, request provider.Response
 	if err != nil {
 		return failureResponse(operation, err)
 	}
-	inputs, err := a.readReferences(ctx, refs)
+	client := a.client()
+	inputs, err := client.readReferences(ctx, refs)
 	if err != nil {
 		return failureResponse(operation, err)
 	}
@@ -84,7 +83,7 @@ func (a *Adapter) ForwardResponse(ctx context.Context, request provider.Response
 	// Before the first stream delta the gateway still handles failures like
 	// a non-streaming call. A lost reply is not permission to replay a turn.
 	chatFailure := func(err error) (*provider.Response, error) {
-		if !sent || errors.Is(err, errQuotaExhausted) || ctx.Err() != nil {
+		if !sent || errors.Is(err, errPromptRejected) || errors.Is(err, errQuotaExhausted) || ctx.Err() != nil {
 			return failureResponse(operation, err)
 		}
 		status := http.StatusBadGateway
@@ -100,7 +99,7 @@ func (a *Adapter) ForwardResponse(ctx context.Context, request provider.Response
 		var final string
 		err := a.withSession(ctx, request.Credential, func(ctx context.Context, s session) error {
 			var err error
-			final, err = a.engine.Chat(ctx, s, turn, func(string) error { return nil })
+			final, err = client.Chat(ctx, s, turn, func(string) error { return nil })
 			return err
 		})
 		if err != nil {
@@ -137,7 +136,7 @@ func (a *Adapter) ForwardResponse(ctx context.Context, request provider.Response
 		var final string
 		err := a.withSession(runCtx, request.Credential, func(ctx context.Context, s session) error {
 			var err error
-			final, err = a.engine.Chat(ctx, s, turn, func(snapshot string) error {
+			final, err = client.Chat(ctx, s, turn, func(snapshot string) error {
 				delta := stream.pending(snapshot)
 				if delta == "" {
 					return nil
@@ -293,21 +292,14 @@ func messageContent(raw json.RawMessage) (string, []attachmentReference, error) 
 				inputs = append(inputs, attachmentReference{URL: ref, Kind: mediaImage})
 			}
 		case "input_file":
-			part.FileURL, part.FileData = strings.TrimSpace(part.FileURL), strings.TrimSpace(part.FileData)
+			part.URL, part.Data = strings.TrimSpace(part.URL), strings.TrimSpace(part.Data)
 			if part.FileID != "" {
 				return "", nil, badRequest("Muse 对话不支持 file_id，请使用 file_url 或 file_data")
 			}
-			if (strings.TrimSpace(part.FileURL) == "") == (strings.TrimSpace(part.FileData) == "") {
+			if (part.URL == "") == (part.Data == "") {
 				return "", nil, badRequest("input_file 必须且只能提供 file_url 或 file_data")
 			}
-			ref := strings.TrimSpace(part.FileURL)
-			if part.FileData != "" {
-				ref = strings.TrimSpace(part.FileData)
-				if !strings.HasPrefix(ref, "data:") {
-					ref = "data:application/octet-stream;base64," + ref
-				}
-			}
-			inputs = append(inputs, attachmentReference{URL: ref, Name: part.Filename, Kind: mediaAny})
+			inputs = withFiles(inputs, []provider.ReferenceFile{part.ReferenceFile})
 		case "input_audio":
 			if part.Audio == nil || strings.TrimSpace(part.Audio.Data) == "" {
 				return "", nil, badRequest("input_audio 缺少 data")

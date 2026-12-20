@@ -68,8 +68,9 @@ type ProviderAdobeConfig struct {
 	Timeout         time.Duration
 }
 
-// ProviderMuseConfig 定义 Muse Provider 的运行参数，字段与 config.MuseProviderConfig 一一对应。
+// ProviderMuseConfig 仅包含可在线编辑的 Muse 参数，订阅接口 ID 由部署配置指定。
 type ProviderMuseConfig struct {
+	UseBrowser bool
 	BrowserURL string
 	MaxPages   int
 }

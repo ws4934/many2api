@@ -52,26 +52,20 @@ func (p *page) readUsage(ctx context.Context, location *time.Location) (usage, e
 	for {
 		// Some sessions never render the Usage row (seen from a datacenter
 		// IP); the action behind it still answers.
-		var sub struct {
-			Used     *float64 `json:"used"`
-			ResetsAt int64    `json:"resetsAt"`
-			Plan     string   `json:"plan"`
-			Error    string   `json:"error"`
-		}
-		if err := p.js(ctx, "subscription", &sub); err == nil && sub.Used != nil && *sub.Used >= 0 && *sub.Used <= 100 {
-			u := usage{Plan: sub.Plan, UsedPercent: *sub.Used}
-			if sub.ResetsAt > 0 {
-				u.ResetAt = time.Unix(sub.ResetsAt, 0).UTC()
+		var sub subscription
+		if err := p.js(ctx, "subscription", &sub); err == nil {
+			if u, ok := sub.read(); ok {
+				if !u.ExtraKnown {
+					var panel string
+					if p.js(ctx, "dialogText", &panel) == nil {
+						u.ExtraTokens, u.ExtraKnown = extraBalance(panel)
+					}
+				}
+				return u, nil
 			}
-			// The subscription action does not always include the add-on
-			// balance. Read it from the already open dialog, not another page.
-			var panel string
-			if p.js(ctx, "dialogText", &panel) == nil {
-				u.ExtraTokens, u.ExtraKnown = extraBalance(panel)
+			if sub.Error != "" {
+				p.log.Debug("muse subscription action unavailable", "error", sub.Error)
 			}
-			return u, nil
-		} else if err == nil && sub.Error != "" {
-			p.log.Debug("muse subscription action unavailable", "error", sub.Error)
 		}
 		var text string
 		if err := p.js(ctx, "dialogText", &text); err != nil {
@@ -93,52 +87,13 @@ var (
 	usagePlan    = regexp.MustCompile(`(?i)^.{1,60}?(?:\s+plan|計劃|计划|方案)$`)
 	usageResetEN = regexp.MustCompile(`(?i)weekly limit resets? on ([^\n]+)`)
 	usageResetZH = regexp.MustCompile(`(?:每(?:週|周|星期)|週|周)(?:上限|限額|限额|額度|额度)(?:會|会|將|将)?(?:於|于|在)\s*([^\n]+?)\s*(?:重設|重置)`)
-	usageExtra   = regexp.MustCompile(`(?i)^(?:(?:additional|extra)\s+tokens|(?:額外|额外)(?:的)?(?:符元|符記|代幣|代币|令牌|憑證|凭证|tokens))`)
+	usageExtra   = regexp.MustCompile(`(?i)^(?:(?:additional|extra)\s+tokens|(?:額外|额外)(?:的)?(?:使用额度|使用額度|词元|詞元|符元|符記|代幣|代币|令牌|憑證|凭证|tokens))`)
 	usageUsedA   = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*%\s*(?:used\b|已(?:使)?用)`)
 	usageUsedB   = regexp.MustCompile(`已(?:使)?用\s*(\d+(?:\.\d+)?)\s*%`)
 	dateEN       = regexp.MustCompile(`(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:\D+(\d{4}))?`)
 	dateZH       = regexp.MustCompile(`(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})`)
 	monthIndex   = map[string]time.Month{"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
 )
-
-// Require a remaining balance, never a pack size, price or usage percentage.
-var extraLeft = regexp.MustCompile(`(?i)(?:^|[\s(（+:：])([0-9][0-9,]*(?:\.[0-9]+)?)\s*([kmb万萬亿億]?)\s*(?:tokens?\s+(?:left|remaining)\b|(?:令牌|代币|代幣|符元|tokens?)\s*(?:剩余|剩餘))`)
-var extraRemaining = regexp.MustCompile(`(?i)(?:剩余|剩餘|还剩|還剩|remaining)\s*[:：]?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*([kmb万萬亿億]?)\s*(?:令牌|代币|代幣|符元|tokens?)`)
-
-func extraBalance(text string) (int, bool) {
-	lines := strings.Split(text, "\n")
-	for i, line := range lines {
-		if !usageExtra.MatchString(strings.TrimSpace(line)) {
-			continue
-		}
-		section := strings.Join(lines[i:min(i+5, len(lines))], " ")
-		m := extraLeft.FindStringSubmatch(section)
-		if m == nil {
-			m = extraRemaining.FindStringSubmatch(section)
-		}
-		if m == nil {
-			return 0, false
-		}
-		value, err := strconv.ParseFloat(strings.ReplaceAll(m[1], ",", ""), 64)
-		switch strings.ToUpper(m[2]) {
-		case "K":
-			value *= 1e3
-		case "M":
-			value *= 1e6
-		case "B":
-			value *= 1e9
-		case "万", "萬":
-			value *= 1e4
-		case "亿", "億":
-			value *= 1e8
-		}
-		if err != nil || value < 0 || value > 9e15 {
-			return 0, false
-		}
-		return int(value), true
-	}
-	return 0, false
-}
 
 // parseUsage reads the Settings dialog text, in English or Chinese:
 //

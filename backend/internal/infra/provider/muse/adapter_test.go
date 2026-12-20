@@ -49,6 +49,8 @@ type fakeEngine struct {
 	sessions []session
 }
 
+func (f *fakeEngine) refreshPageLimit() {}
+
 func (f *fakeEngine) Chat(_ context.Context, s session, turn chatTurn, onText func(string) error) (string, error) {
 	f.sessions = append(f.sessions, s)
 	return f.chat(turn, onText)
@@ -92,8 +94,8 @@ func newTestAdapter(t *testing.T, fake *fakeEngine) (*Adapter, account.Credentia
 		t.Fatal(err)
 	}
 	assets := &assetStub{}
-	adapter := NewAdapter(Config{}, infraegress.NewManager(egressRepositoryStub{}, cipher), cipher, assets, nil)
-	adapter.engine = fake
+	adapter := NewAdapter(Config{UseBrowser: true}, infraegress.NewManager(egressRepositoryStub{}, cipher), cipher, assets, nil)
+	adapter.browser = fake
 	// Unit tests must opt in to local HTTP fixtures, never the live endpoints.
 	adapter.sessionURL, adapter.wakeURL = "", ""
 	encrypted, err := adapter.encryptJar(testJar)
@@ -551,7 +553,7 @@ func TestReadInputOpensStagedReference(t *testing.T) {
 		}
 		return provider.InputFile{Body: io.NopCloser(bytes.NewReader(png)), MIMEType: "image/png", Size: int64(len(png))}, nil
 	})
-	input, err := (&Adapter{}).readInput(ctx, ref)
+	input, err := (&Adapter{}).client().readAttachment(ctx, ref, mediaImage, maxInputTotalBytes)
 	if err != nil || input.MIME != "image/png" || !bytes.Equal(input.Data, png) {
 		t.Fatalf("input = %+v, %v", input, err)
 	}

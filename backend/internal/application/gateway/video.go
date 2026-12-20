@@ -58,6 +58,7 @@ type VideoInput struct {
 	ReferenceVideoURLs []string
 	// AudioURLs holds HTTPS audio references, separate from preset voice IDs.
 	AudioURLs []string
+	Files     []provider.ReferenceFile
 	// ReferenceURLs are style/content references (official "reference_images").
 	ReferenceURLs []string
 	// ReferenceAudios are preset voice_ids for reference-to-video.
@@ -91,7 +92,7 @@ func (s *Service) CreateVideo(ctx context.Context, input VideoInput) (media.Job,
 	// the original file_id may already have been reclaimed.
 	inputs := videoInputs{
 		imageURL: input.ImageURL, lastFrameURL: input.LastFrameURL, referenceURLs: input.ReferenceURLs,
-		referenceVideoURLs: input.ReferenceVideoURLs, audioURLs: input.AudioURLs, referenceAudios: input.ReferenceAudios, videoURL: input.VideoURL,
+		referenceVideoURLs: input.ReferenceVideoURLs, audioURLs: input.AudioURLs, files: input.Files, referenceAudios: input.ReferenceAudios, videoURL: input.VideoURL,
 		keyframes: input.Keyframes, generateAudio: input.GenerateAudio,
 	}
 	// The digest covers the inputs as the client sent them, so a retried
@@ -130,7 +131,7 @@ func (s *Service) CreateVideo(ctx context.Context, input VideoInput) (media.Job,
 	}
 	options := provider.VideoRequestOptions{
 		Operation: operation, AspectRatio: input.AspectRatio, Resolution: input.Resolution, HasImage: strings.TrimSpace(input.ImageURL) != "", HasLastFrame: hasLastFrame,
-		ReferenceImages: len(input.ReferenceURLs), ReferenceVideos: len(input.ReferenceVideoURLs), ReferenceAudios: len(input.ReferenceAudios), AudioFiles: len(input.AudioURLs),
+		ReferenceImages: len(input.ReferenceURLs), ReferenceVideos: len(input.ReferenceVideoURLs), ReferenceAudios: len(input.ReferenceAudios), AudioFiles: len(input.AudioURLs), ReferenceFiles: len(input.Files),
 		Duration:  input.Duration,
 		Keyframes: len(input.Keyframes), GenerateAudio: input.GenerateAudio,
 	}

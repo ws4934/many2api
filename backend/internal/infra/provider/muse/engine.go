@@ -3,24 +3,58 @@ package muse
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
+
+	infraegress "github.com/chenyme/grok2api/backend/internal/infra/egress"
 )
 
-// engine runs one muse.ai web session per call in the remote browser. Muse has
-// no public API: chat, images, videos and the usage panel all go through the
-// web app, which talks to the account's cloud VM over an encrypted WebSocket.
+// engine is the complete per-request Muse transport. Credential import and
+// renewal use the same HTTP session service regardless of this selection.
 type engine interface {
 	// Chat sends one prompt in a new side chat and reports the reply as
 	// Markdown snapshots while it renders; it returns the final Markdown.
 	Chat(ctx context.Context, s session, turn chatTurn, onText func(markdown string) error) (string, error)
 	// Generate asks the agent for one image or video and returns its bytes.
 	Generate(ctx context.Context, s session, job mediaJob) (mediaFile, error)
-	// Usage reads Settings → General → Usage.
+	// Usage reads the account's weekly usage and optional extra tokens.
 	Usage(ctx context.Context, s session) (usage, error)
 }
 
-// session is the account a browser context logs in as.
+// client binds one engine to its input and admission limits. It is copied
+// once per request, before any download or waiting for an account.
+type client struct {
+	engine
+	fetchRemote      RemoteFetcher
+	fileLimit        int
+	numberFiles      bool
+	quotaConcurrency int
+}
+
+var (
+	_ engine = (*browserEngine)(nil)
+	_ engine = protocolEngine{}
+)
+
+const (
+	chatTimeout  = 5 * time.Minute
+	imageTimeout = 4 * time.Minute
+	videoTimeout = 10 * time.Minute
+	usageTimeout = time.Minute
+)
+
+// timedOut reports the engine's own deadline as errTimeout; the caller's
+// cancellation or deadline stays a context error.
+func timedOut(parent context.Context, err error) error {
+	if err != nil && errors.Is(err, context.DeadlineExceeded) && parent.Err() == nil {
+		return fmt.Errorf("%w: %v", errTimeout, err)
+	}
+	return err
+}
+
+// session is the account and route used by one request.
 type session struct {
+	lease     *infraegress.Lease
 	AccountID uint64
 	Cookies   []cookie
 	// Each new page (including a retry) starts from the current active jar.
@@ -52,9 +86,10 @@ type cookie struct {
 
 // attachment is a file put into the composer before the prompt is sent.
 type attachment struct {
-	Name string
-	MIME string
-	Data []byte
+	RequiresFileRef bool
+	Name            string
+	MIME            string
+	Data            []byte
 }
 
 type chatTurn struct {
@@ -134,7 +169,8 @@ var (
 	errLoggedOut          = errors.New("muse session logged out")   // login page; verify via /api/session
 	errQuotaExhausted     = errors.New("muse usage limit reached")  // 429 until the weekly reset
 	errNotDelivered       = errors.New("muse prompt not delivered") // composer never accepted or sent the prompt: 502
-	errTimeout            = errors.New("muse reply timed out")      // no reply or result in time: 504
+	errPromptRejected     = errors.New("muse explicitly rejected submission")
+	errTimeout            = errors.New("muse reply timed out") // no reply or result in time: 504
 )
 
 // textOnlyError means the agent answered in text where a file was expected,
@@ -145,6 +181,8 @@ func (e *textOnlyError) Error() string { return "muse replied without a file: " 
 
 // Config holds the runtime settings the adapter reads on every call.
 type Config struct {
+	UseBrowser           bool
+	SubscriptionActionID string
 	// BrowserURL is the DevTools HTTP endpoint of the shared headless Chrome;
 	// empty means http://muse-browser:9222 (use browserURL()).
 	BrowserURL string

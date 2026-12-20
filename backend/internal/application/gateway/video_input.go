@@ -65,6 +65,7 @@ type videoInputs struct {
 	referenceURLs, referenceVideoURLs []string
 	referenceAudios                   []string
 	audioURLs                         []string
+	files                             []provider.ReferenceFile
 	keyframes                         []media.VideoKeyframe
 	generateAudio                     *bool
 }
@@ -124,6 +125,9 @@ func encodeVideoInputs(in videoInputs) (string, error) {
 	if videos := trimmedValues(in.referenceVideoURLs); len(videos) > 0 {
 		payload["reference_video_urls"] = videos
 	}
+	if len(in.files) > 0 {
+		payload["files"] = in.files
+	}
 	if urls := trimmedValues(in.audioURLs); len(urls) > 0 {
 		payload["audio_urls"] = urls
 	}
@@ -158,21 +162,22 @@ func decodeVideoInput(value string) []string { return decodeVideoInputs(value).a
 
 func decodeVideoInputs(value string) videoInputs {
 	var input struct {
-		ImageURL           string                `json:"image_url"`
-		LastFrameURL       string                `json:"last_frame_url"`
-		ReferenceURLs      []string              `json:"reference_urls"`
-		ReferenceVideoURLs []string              `json:"reference_video_urls"`
-		ReferenceAudios    []string              `json:"reference_audios"`
-		AudioURLs          []string              `json:"audio_urls"`
-		VideoURL           string                `json:"video_url"`
-		Keyframes          []media.VideoKeyframe `json:"keyframes"`
-		GenerateAudio      *bool                 `json:"generate_audio"`
+		ImageURL           string                   `json:"image_url"`
+		LastFrameURL       string                   `json:"last_frame_url"`
+		ReferenceURLs      []string                 `json:"reference_urls"`
+		ReferenceVideoURLs []string                 `json:"reference_video_urls"`
+		ReferenceAudios    []string                 `json:"reference_audios"`
+		AudioURLs          []string                 `json:"audio_urls"`
+		Files              []provider.ReferenceFile `json:"files"`
+		VideoURL           string                   `json:"video_url"`
+		Keyframes          []media.VideoKeyframe    `json:"keyframes"`
+		GenerateAudio      *bool                    `json:"generate_audio"`
 	}
 	_ = json.Unmarshal([]byte(value), &input)
 	return videoInputs{
 		imageURL: strings.TrimSpace(input.ImageURL), lastFrameURL: strings.TrimSpace(input.LastFrameURL),
 		videoURL: strings.TrimSpace(input.VideoURL), referenceURLs: trimmedValues(input.ReferenceURLs),
-		referenceVideoURLs: trimmedValues(input.ReferenceVideoURLs), referenceAudios: normalizeVideoReferenceAudios(input.ReferenceAudios), audioURLs: trimmedValues(input.AudioURLs),
+		referenceVideoURLs: trimmedValues(input.ReferenceVideoURLs), referenceAudios: normalizeVideoReferenceAudios(input.ReferenceAudios), audioURLs: trimmedValues(input.AudioURLs), files: input.Files,
 		keyframes: input.Keyframes, generateAudio: input.GenerateAudio,
 	}
 }

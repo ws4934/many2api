@@ -113,6 +113,7 @@ type providerAdobeConfigDTO struct {
 }
 
 type providerMuseConfigDTO struct {
+	UseBrowser bool   `json:"useBrowser"`
 	BrowserURL string `json:"browserURL"`
 	MaxPages   int    `json:"maxPages"`
 }

@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	// 20 MiB 为各 Provider 的共同安全输入上限，同时为全局 32 MiB multipart 请求上限保留编码开销。
+	// 20 MiB 为暂存素材和默认远程下载上限，同时为全局 32 MiB multipart 请求上限保留编码开销。
 	ingestMaxImageBytes = mediadomain.MaxInputAssetBytes
 	// ingestFetchTimeout 是 URL 导入单次抓取的整体超时。
 	ingestFetchTimeout = 20 * time.Second
@@ -180,17 +180,20 @@ func isImportRedirect(status int) bool {
 // fetchRemoteImage 抓取远端图片字节，读取上限 ingestMaxImageBytes，超限返回 errImageTooLarge。
 // 目标地址被 SSRF 防护拒绝时返回 errFetchBlocked。
 func fetchRemoteImage(ctx context.Context, rawURL string) ([]byte, error) {
-	return fetchRemote(ctx, rawURL, "image/*")
+	return fetchRemote(ctx, rawURL, "image/*", ingestMaxImageBytes)
 }
 
-// fetchRemote 带 SSRF 防护地下载一个公网 URL（每一跳都解析、校验并固定 IP），大小受
-// ingestMaxImageBytes 限制。
-func fetchRemote(ctx context.Context, rawURL, accept string) ([]byte, error) {
+// fetchRemote 带 SSRF 防护地下载一个公网 URL（每一跳都解析、校验并固定 IP），大小受 maxBytes 限制。
+func fetchRemote(ctx context.Context, rawURL, accept string, maxBytes int64) ([]byte, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil || !isValidRedirectURL(parsed) {
 		return nil, errFetchBlocked
 	}
-	fetchCtx, cancel := context.WithTimeout(ctx, ingestFetchTimeout)
+	timeout := ingestFetchTimeout
+	if maxBytes > ingestMaxImageBytes {
+		timeout = 90 * time.Second
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	for redirects := 0; ; redirects++ {
@@ -230,18 +233,18 @@ func fetchRemote(ctx context.Context, rawURL, accept string) ([]byte, error) {
 			continue
 		}
 
-		data, err := readImportedImage(resp)
+		data, err := readImportedMedia(resp, maxBytes)
 		transport.CloseIdleConnections()
 		return data, err
 	}
 }
 
-func readImportedImage(resp *http.Response) ([]byte, error) {
+func readImportedMedia(resp *http.Response, maxBytes int64) ([]byte, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("上游返回 HTTP %d", resp.StatusCode)
 	}
-	if resp.ContentLength > ingestMaxImageBytes {
+	if resp.ContentLength > maxBytes {
 		return nil, errImageTooLarge
 	}
 	if resp.ContentLength > 0 {
@@ -252,11 +255,11 @@ func readImportedImage(resp *http.Response) ([]byte, error) {
 		}
 		return data, nil
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, ingestMaxImageBytes+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(data)) > ingestMaxImageBytes {
+	if int64(len(data)) > maxBytes {
 		return nil, errImageTooLarge
 	}
 	return data, nil
@@ -410,11 +413,20 @@ func (h *Handler) releaseIngest() { <-h.ingestSlots }
 // FetchRemoteMedia shares the DNS-pinned import checks with provider inputs
 // (images and reference videos up to the input asset size limit).
 func FetchRemoteMedia(ctx context.Context, rawURL string) ([]byte, error) {
-	return fetchRemote(ctx, rawURL, "image/*, video/*")
+	return fetchRemote(ctx, rawURL, "image/*, video/*", ingestMaxImageBytes)
 }
 
 // FetchRemoteAttachment keeps the same size and DNS-pinned SSRF checks for
 // providers that accept documents/audio. The provider validates file types.
 func FetchRemoteAttachment(ctx context.Context, rawURL string) ([]byte, error) {
-	return fetchRemote(ctx, rawURL, "*/*")
+	return FetchRemoteAttachmentWithLimit(ctx, rawURL, ingestMaxImageBytes)
+}
+
+// FetchRemoteAttachmentWithLimit applies the provider's remaining input budget
+// without relaxing address or redirect checks.
+func FetchRemoteAttachmentWithLimit(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		return nil, errImageTooLarge
+	}
+	return fetchRemote(ctx, rawURL, "*/*", maxBytes)
 }

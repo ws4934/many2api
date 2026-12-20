@@ -80,6 +80,7 @@ type videoGenerationKeyframe struct {
 }
 
 type videoGenerationRequest struct {
+	Files           []provider.ReferenceFile  `json:"files"`
 	Model           string                    `json:"model"`
 	Prompt          string                    `json:"prompt"`
 	User            *string                   `json:"user"`
@@ -319,6 +320,9 @@ func (request videoGenerationRequest) videoInput(operation, label string) (gatew
 		resolution = ""
 	}
 
+	if err := normalizeReferenceFiles(request.Files, false); err != nil {
+		return gateway.VideoInput{}, err
+	}
 	var audioURLs []string
 	if len(request.Audios) > maxVideoAudioFiles {
 		return gateway.VideoInput{}, errors.New("audios 最多 10 个附件")
@@ -389,8 +393,8 @@ func (request videoGenerationRequest) videoInput(operation, label string) (gatew
 			}
 			keyframes = append(keyframes, media.VideoKeyframe{ImageURL: value, TimestampSeconds: frame.TimestampSeconds})
 		}
-		if (len(referenceVideoURLs) > 0 || len(audioURLs) > 0) && prompt == "" {
-			return gateway.VideoInput{}, errors.New("参考视频或音频生成必须提供 prompt")
+		if (len(referenceVideoURLs) > 0 || len(audioURLs) > 0 || len(request.Files) > 0) && prompt == "" {
+			return gateway.VideoInput{}, errors.New("带视频、音频或文件的生成必须提供 prompt")
 		}
 		hasReferenceMode := len(referenceURLs) > 0 || len(referenceAudios) > 0
 		hasPinnedFrame := imageURL != "" || lastFrameURL != "" || len(keyframes) > 0
@@ -428,7 +432,7 @@ func (request videoGenerationRequest) videoInput(operation, label string) (gatew
 		Prompt: prompt, Duration: duration, AspectRatio: aspectRatio, Resolution: resolution,
 		ImageURL: imageURL, LastFrameURL: lastFrameURL, ReferenceURLs: referenceURLs, ReferenceVideoURLs: referenceVideoURLs,
 		Keyframes: keyframes, GenerateAudio: request.GenerateAudio,
-		ReferenceAudios: referenceAudios, AudioURLs: audioURLs, VideoURL: videoURL,
+		ReferenceAudios: referenceAudios, AudioURLs: audioURLs, VideoURL: videoURL, Files: request.Files,
 	}, nil
 }
 

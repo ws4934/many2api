@@ -47,9 +47,13 @@ func liveSession(t *testing.T, spend bool) session {
 	if err != nil {
 		t.Fatal(err)
 	}
+	seeds, err := (&Adapter{}).ParseImportedCredentials(data)
+	if err != nil || len(seeds) != 1 {
+		t.Fatal("expected a single Muse credential export")
+	}
 	var jar []cookie
-	if err := json.Unmarshal(data, &jar); err != nil {
-		t.Fatal("cookie file is not a Cookie-Editor JSON array")
+	if err := json.Unmarshal([]byte(seeds[0].AccessToken), &jar); err != nil {
+		t.Fatal("invalid imported Muse cookie jar")
 	}
 	return session{Cookies: jar}
 }

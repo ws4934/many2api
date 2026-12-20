@@ -113,6 +113,7 @@ export const settingsSchema = z.object({
     timeout: upstreamTimeoutDuration,
   }),
   providerMuse: z.object({
+    useBrowser: z.boolean(),
     browserURL: z.string().trim().max(2048).refine((value) => value === "" || validHTTPURL(value)),
     maxPages: z.number().int().min(1).max(16),
   }),

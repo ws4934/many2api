@@ -85,7 +85,8 @@ const (
 func mediaQuotaPattern(zh, en string) *regexp.Regexp {
 	return regexp.MustCompile(`(?i)(?:` + zh + `)(?:生成|制作|製作|通道)?的?\s*(?:(?:` + videoWeek + `|每日|今天|今日|使用|可用|(?:滚动|滾動)?\s*24\s*(?:小时|小時))\s*)?` + quotaSpentZH + `|` +
 		`(?:已达(?:到)?|已達(?:到)?)(?:今日|每天|每日|近\s*7\s*天)?(?:` + zh + `)(?:生成)?(?:次数|次數)?(?:上限|限额|限額)|` +
-		`\b(?:` + en + `)s?\s+(?:generation\s+)?(?:quota|limit|allowance|credits?)\s+(?:is\s+)?(?:exhausted|reached|used\s*up|exceeded|depleted)\b|` +
+		`\b(?:` + en + `)s?\s+(?:generation\s+)?(?:quota|limit|allowance|credits?)\s+(?:(?:is|has been)\s+)?(?:exhausted|reached|used\s*up|exceeded|depleted)\b|` +
+		`(?:` + zh + `)(?:生成)?上限已(?:达到|達到)|` +
 		`\b(?:reached|hit|exceeded|used up) (?:your |the )?(?:daily |weekly |rolling 24h |7-day )?(?:` + en + `)s? (?:generation )?(?:quota|limit|allowance|credits?)\b`)
 }
 

@@ -152,6 +152,9 @@ type ProviderConfig struct {
 
 // MuseProviderConfig holds the Muse (muse.ai) provider runtime settings.
 type MuseProviderConfig struct {
+	// Set in YAML only if the upstream subscription action has changed.
+	SubscriptionActionID string `yaml:"subscriptionActionID"`
+	UseBrowser           bool   `yaml:"useBrowser"`
 	// BrowserURL is the DevTools HTTP endpoint of the headless Chrome that
 	// drives muse.ai; empty uses http://muse-browser:9222, the service name in
 	// the bundled docker-compose.
@@ -698,6 +701,11 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.Provider.Adobe.SherlockMintAPI) != "" {
 		if err := ValidateServiceURL(c.Provider.Adobe.SherlockMintAPI); err != nil {
 			return fmt.Errorf("provider.adobe mint 服务地址无效: %w", err)
+		}
+	}
+	if id := c.Provider.Muse.SubscriptionActionID; id != "" {
+		if ok, _ := regexp.MatchString(`^[0-9a-f]{40,64}$`, id); !ok {
+			return errors.New("provider.muse.subscriptionActionID 必须为 40 到 64 位小写十六进制字符")
 		}
 	}
 	if strings.TrimSpace(c.Provider.Muse.BrowserURL) != "" {

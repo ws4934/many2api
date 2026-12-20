@@ -40,6 +40,7 @@ func (e *ImageStageError) Error() string { return e.Cause.Error() }
 func (e *ImageStageError) Unwrap() error { return e.Cause }
 
 type ImageGenerationRequest struct {
+	Files             []ReferenceFile
 	Complexity        string
 	FrameCount        *int
 	FrameDurationMS   *int
@@ -68,6 +69,7 @@ type ImageInput struct {
 }
 
 type ImageEditRequest struct {
+	Files             []ReferenceFile
 	Complexity        string
 	FrameCount        *int
 	FrameDurationMS   *int
@@ -92,13 +94,13 @@ type ImageEditRequest struct {
 }
 
 func (r ImageGenerationRequest) Options() ImageRequestOptions {
-	return ImageRequestOptions{UpstreamModel: r.Model, Count: r.Count, Size: r.Size, AspectRatio: r.AspectRatio,
+	return ImageRequestOptions{ReferenceFiles: len(r.Files), UpstreamModel: r.Model, Count: r.Count, Size: r.Size, AspectRatio: r.AspectRatio,
 		Resolution: r.Resolution, Quality: r.Quality, ResponseFormat: r.ResponseFormat,
 		Complexity: r.Complexity, FrameCount: r.FrameCount, FrameDurationMS: r.FrameDurationMS, OutputCompression: r.OutputCompression, OutputFormat: r.OutputFormat, Background: r.Background, Streaming: r.Streaming, PartialImages: r.PartialImages}
 }
 
 func (r ImageEditRequest) Options() ImageRequestOptions {
-	return ImageRequestOptions{UpstreamModel: r.Model, Edit: true, InputImages: len(r.ImageURLs), HasMask: r.MaskURL != "",
+	return ImageRequestOptions{UpstreamModel: r.Model, Edit: true, ReferenceFiles: len(r.Files), InputImages: len(r.ImageURLs), HasMask: r.MaskURL != "",
 		Count: r.Count, Size: r.Size, AspectRatio: r.AspectRatio, Resolution: r.Resolution, Quality: r.Quality,
 		ResponseFormat: r.ResponseFormat, Complexity: r.Complexity, FrameCount: r.FrameCount, FrameDurationMS: r.FrameDurationMS, OutputCompression: r.OutputCompression, OutputFormat: r.OutputFormat, Background: r.Background, Streaming: r.Streaming, PartialImages: r.PartialImages}
 }
@@ -171,6 +173,7 @@ type ImageRequestOptions struct {
 	Edit           bool
 	Count          int
 	InputImages    int
+	ReferenceFiles int
 	HasMask        bool
 	Size           string
 	AspectRatio    string
@@ -216,7 +219,11 @@ func (r *Registry) NormalizeImageRequest(value account.Provider, options ImageRe
 	if options.Count <= 0 {
 		options.Count = 1
 	}
-	if definition, ok := r.Definition(value); ok && definition.Media.SingleImagePerRequest {
+	definition, _ := r.Definition(value)
+	if options.ReferenceFiles > 0 && !definition.Media.ReferenceFiles {
+		return options, errors.New("该模型不支持 files 附件")
+	}
+	if definition.Media.SingleImagePerRequest {
 		options.Count = 1
 	}
 	if normalizer, ok := adapterAs[ImageRequestNormalizer](r, value); ok {

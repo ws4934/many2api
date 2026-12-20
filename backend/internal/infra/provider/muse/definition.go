@@ -9,9 +9,8 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 )
 
-// Definition declares Muse: chat, one image per request and video, all driven
-// through the muse.ai web page in a headless browser. The credential is the
-// login cookie jar, renewed through /api/session; usage comes from the account panel.
+// Definition declares Muse: chat, one image per request and video, over Hatch
+// or a headless browser. Both use a cookie jar renewed through /api/session.
 func (a *Adapter) Definition() provider.Definition {
 	return provider.Definition{
 		Provider: account.ProviderMuse,
@@ -21,7 +20,7 @@ func (a *Adapter) Definition() provider.Definition {
 			DefaultMaxConcurrent: 1,
 			QuotaModes:           []string{quotaModeWeekly, account.MuseExtra},
 			DisplayQuotaModes:    []string{account.MuseExtra},
-			// Reading the usage panel opens a browser page, so idle accounts sync rarely.
+			// Keep idle refreshes infrequent: browser mode needs a page per account.
 			QuotaStaleAfter: 6 * time.Hour,
 		},
 		ModelNamespace: account.ProviderMuse.ModelNamespace(),
@@ -41,7 +40,7 @@ func (a *Adapter) Definition() provider.Definition {
 		Media: provider.MediaSurface{
 			ImageGeneration: true, ImageEdit: true, VideoGeneration: true,
 			ImageGenerationModelPriced: true, SingleImagePerRequest: true,
-			VideoReferenceVideos: true, VideoAudioFiles: true, VideoOperationReferences: true,
+			VideoReferenceVideos: true, VideoAudioFiles: true, ReferenceFiles: true, VideoOperationReferences: true,
 		},
 		Inference: provider.InferencePolicy{Usage: provider.UsageEstimated},
 	}

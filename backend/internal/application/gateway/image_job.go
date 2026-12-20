@@ -1237,7 +1237,7 @@ func (s *Service) RetryMediaJob(ctx context.Context, id, idempotencyKey string) 
 	return s.CreateVideo(ctx, VideoInput{
 		RequestID: job.RequestID, ClientKey: key, PublicModel: job.Model, Operation: job.Operation, Prompt: job.Prompt, VideoProtocol: job.Params.VideoProtocol, VideoPath: job.Params.VideoPath,
 		Duration: job.Seconds, AspectRatio: job.Size, Resolution: job.Quality, ImageURL: inputs.imageURL, LastFrameURL: inputs.lastFrameURL,
-		ReferenceURLs: inputs.referenceURLs, ReferenceVideoURLs: inputs.referenceVideoURLs, AudioURLs: inputs.audioURLs, ReferenceAudios: inputs.referenceAudios,
+		ReferenceURLs: inputs.referenceURLs, ReferenceVideoURLs: inputs.referenceVideoURLs, AudioURLs: inputs.audioURLs, Files: inputs.files, ReferenceAudios: inputs.referenceAudios,
 		Keyframes: inputs.keyframes, GenerateAudio: inputs.generateAudio,
 		VideoURL: inputs.videoURL, IdempotencyKey: idempotencyKey,
 	})

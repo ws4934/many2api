@@ -17,12 +17,13 @@ import (
 	infraegress "github.com/chenyme/grok2api/backend/internal/infra/egress"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 	"github.com/chenyme/grok2api/backend/internal/infra/security"
+	"github.com/chenyme/grok2api/backend/internal/pkg/netguard"
 )
 
 var scope = egressdomain.Scope(account.ProviderMuse)
 
 // RemoteFetcher downloads a client's https attachment (with SSRF protection).
-type RemoteFetcher func(ctx context.Context, rawURL string) ([]byte, error)
+type RemoteFetcher func(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error)
 
 // AssetStore archives generated images and videos where the gateway serves them.
 type AssetStore interface {
@@ -30,7 +31,7 @@ type AssetStore interface {
 	SaveVideo(ctx context.Context, jobID, contentType string, body io.Reader) (media.Asset, error)
 }
 
-// Adapter serves Muse chat, images and videos through the browser engine.
+// Adapter serves Muse chat, images and videos through Hatch or Chrome.
 type Adapter struct {
 	mu          sync.RWMutex
 	cfg         Config
@@ -38,18 +39,30 @@ type Adapter struct {
 	cipher      *security.Cipher
 	assets      AssetStore
 	fetchRemote RemoteFetcher
-	engine      engine
+	public      *http.Client
+	browser     interface {
+		engine
+		refreshPageLimit()
+	}
 	logger      *slog.Logger
 	cookieStore CookieStore
 	// sessionURL renews the session cookie and wakeURL starts the cloud VM;
 	// fields for tests.
-	sessionURL, wakeURL string
+	sessionURL, wakeURL, gatewayURL string
 }
 
 // NewAdapter builds the Muse adapter. fetchRemote nil accepts only data URI inputs.
 func NewAdapter(cfg Config, egress *infraegress.Manager, cipher *security.Cipher, assets AssetStore, fetchRemote RemoteFetcher) *Adapter {
 	a := &Adapter{cfg: cfg, egress: egress, cipher: cipher, assets: assets, fetchRemote: fetchRemote, sessionURL: "https://muse.ai/api/session", wakeURL: "https://muse.ai/api/hatch/vm/wake"}
-	a.engine = newBrowserEngine(a.config, a.log)
+	a.browser = newBrowserEngine(a.config, a.log)
+	a.public = netguard.NewPublicClient()
+	check := a.public.CheckRedirect
+	a.public.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !allowedMediaPort(req.URL) {
+			return http.ErrUseLastResponse
+		}
+		return check(req, via)
+	}
 	return a
 }
 
@@ -77,10 +90,8 @@ func (a *Adapter) UpdateConfig(cfg Config) {
 	a.mu.Lock()
 	a.cfg = cfg
 	a.mu.Unlock()
-	if e, ok := a.engine.(*browserEngine); ok {
-		e.slotMu.Lock()
-		e.grantPages()
-		e.slotMu.Unlock()
+	if a.browser != nil {
+		a.browser.refreshPageLimit()
 	}
 }
 
@@ -95,9 +106,28 @@ func (a *Adapter) TestBrowser(ctx context.Context, endpoint string) error {
 	return probeBrowser(ctx, endpoint)
 }
 
-// withSession runs fn in a browser session for the account. The account's
-// egress lease is held for the whole page and its node becomes the browser
-// context's proxy.
+// Keep mode selection here. In particular, neither a failed upload nor
+// a lost acknowledgement may cause a second send via the other engine.
+func (a *Adapter) client() client {
+	cfg := a.config()
+	if cfg.UseBrowser {
+		return client{
+			engine: a.browser, fetchRemote: a.fetchRemote,
+			fileLimit: media.MaxInputAssetBytes, numberFiles: true,
+			quotaConcurrency: max(1, cfg.maxPages()-1), // reserve a foreground page
+		}
+	}
+	return client{
+		engine: protocolEngine{
+			siteURL:    strings.TrimSuffix(a.sessionURL, "/api/session"),
+			gatewayURL: a.gatewayURL, public: a.public, subscriptionActionID: cfg.SubscriptionActionID,
+		},
+		fetchRemote: a.fetchRemote, fileLimit: maxInputTotalBytes,
+		quotaConcurrency: 4,
+	}
+}
+
+// Hold the account route through bootstrap, submission and download.
 func (a *Adapter) withSession(ctx context.Context, credential account.Credential, fn func(context.Context, session) error) error {
 	lease, err := a.egress.AcquireCredential(ctx, scope, credential)
 	if err != nil {
@@ -114,9 +144,9 @@ func (a *Adapter) withSession(ctx context.Context, credential account.Credential
 		}
 		return proxy.ProxyServer, proxy.Release, nil
 	}
-	s := session{AccountID: credential.ID, OpenProxy: openProxy, Timezone: usTimezones[credential.ID%uint64(len(usTimezones))]}
+	s := session{lease: lease, AccountID: credential.ID, OpenProxy: openProxy, Timezone: usTimezones[credential.ID%uint64(len(usTimezones))]}
 	if a.cookieStore != nil && credential.ID != 0 {
-		s.Load = a.loadBrowserSession
+		s.Load = a.loadSession
 	} else {
 		s.Identity = a.identityOf(credential)
 		s.Cookies, err = a.jar(credential.EncryptedAccessToken)
@@ -129,7 +159,7 @@ func (a *Adapter) withSession(ctx context.Context, credential account.Credential
 
 // A queued page may start minutes after selection. Each page owns its own
 // expected version, updated after each successful rotation.
-func (a *Adapter) loadBrowserSession(ctx context.Context, s *session) error {
+func (a *Adapter) loadSession(ctx context.Context, s *session) error {
 	material, err := a.cookieStore.GetCredentialMaterial(ctx, s.AccountID, account.ProviderMuse)
 	if err != nil {
 		return err

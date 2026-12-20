@@ -56,7 +56,7 @@ func TestV2MixedEditAndExtension(t *testing.T) {
 		job = got
 		return mediaFile{Data: []byte("result"), MIME: "video/mp4"}, nil
 	}})
-	a.fetchRemote = func(context.Context, string) ([]byte, error) { return referenceWAV(), nil }
+	a.fetchRemote = func(context.Context, string, int64) ([]byte, error) { return referenceWAV(), nil }
 	img := referenceURI("image/png", []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"))
 	clip := referenceURI("video/mp4", referenceMP4(6000, "isom"))
 	r := provider.VideoRequest{Credential: c, Model: modelVideo2, Operation: provider.VideoOperationEdit, VideoURL: clip, ReferenceURLs: []string{img}, AudioURLs: []string{"https://example.test/a.wav"}, Duration: 25, AspectRatio: "21:9", Prompt: "match @Audio1"}

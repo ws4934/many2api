@@ -35,7 +35,7 @@ func (a *Adapter) NormalizeVideoRequest(options provider.VideoRequestOptions) (p
 	options.ReferenceAudios = 0 // Grok voice IDs are not audio files.
 	// Keep legacy truncation for images alone. Never silently drop a numbered
 	// attachment in a mixed prompt, including the edit/extension source.
-	if options.Operation == provider.VideoOperationGenerate && options.ReferenceVideos == 0 && options.AudioFiles == 0 {
+	if options.Operation == provider.VideoOperationGenerate && options.ReferenceVideos == 0 && options.AudioFiles == 0 && options.ReferenceFiles == 0 {
 		limit := maxInputAttachments
 		if options.HasImage {
 			limit--
@@ -46,7 +46,7 @@ func (a *Adapter) NormalizeVideoRequest(options provider.VideoRequestOptions) (p
 }
 
 func (a *Adapter) ValidateVideoRequest(options provider.VideoRequestOptions) error {
-	count := options.ReferenceImages + options.ReferenceVideos + options.AudioFiles
+	count := options.ReferenceImages + options.ReferenceVideos + options.AudioFiles + options.ReferenceFiles
 	switch options.Operation {
 	case provider.VideoOperationGenerate:
 		if options.HasImage {
@@ -92,7 +92,7 @@ func videoReferences(r provider.VideoRequest) []attachmentReference {
 		videos()
 	}
 	add(mediaAudio, r.AudioURLs...)
-	return refs
+	return withFiles(refs, r.Files)
 }
 
 func (a *Adapter) GenerateVideo(ctx context.Context, request provider.VideoRequest) (provider.VideoResult, error) {
@@ -123,6 +123,7 @@ func (a *Adapter) runVideo(ctx context.Context, request provider.VideoRequest) (
 			}
 		}
 	}
+	client := a.client()
 	sent := false
 	if job.Thread == "" {
 		if (request.Operation == provider.VideoOperationEdit || request.Operation == provider.VideoOperationExtend) && strings.TrimSpace(request.VideoURL) == "" {
@@ -130,7 +131,7 @@ func (a *Adapter) runVideo(ctx context.Context, request provider.VideoRequest) (
 		}
 		refs := videoReferences(request)
 		var err error
-		job.Inputs, err = a.readReferences(ctx, refs)
+		job.Inputs, err = client.readReferences(ctx, refs)
 		if err != nil {
 			return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStagePrepare, 0, err)
 		}
@@ -164,13 +165,14 @@ func (a *Adapter) runVideo(ctx context.Context, request provider.VideoRequest) (
 	var file mediaFile
 	err := a.withSession(ctx, request.Credential, func(ctx context.Context, s session) error {
 		var err error
-		file, err = a.engine.Generate(ctx, s, job)
+		file, err = client.Generate(ctx, s, job)
 		return err
 	})
 	if err != nil {
 		err = classify(err)
 		var limit *videoQuotaError
-		rejected := checkpoint.Thread == "" && request.SaveCheckpoint != nil && errors.As(err, &limit) && limit.SafeToResubmit()
+		rejected := checkpoint.Thread == "" && (errors.Is(err, errPromptRejected) ||
+			request.SaveCheckpoint != nil && errors.As(err, &limit) && limit.SafeToResubmit())
 		switch {
 		case (job.Thread == "" && !sent) || rejected:
 			// Nothing was sent or the agent confirmed no output or charge: the
@@ -265,7 +267,7 @@ func videoPrompt(request provider.VideoRequest, refs []attachmentReference) stri
 		lead = "Edit @Video1, do not continue it. Follow its action, camera motion and timing except for the requested changes. Use other attachments only as references."
 	case request.Operation == provider.VideoOperationExtend:
 		lead = "Continue seamlessly from the end of @Video1. Keep characters, scene, lighting and sound consistent. Return only the new continuation, without replaying the source."
-	case len(request.ReferenceVideoURLs) > 0 || len(request.AudioURLs) > 0:
+	case len(request.ReferenceVideoURLs) > 0 || len(request.AudioURLs) > 0 || len(request.Files) > 0:
 		lead = "Create a new video using the files attached to this message as references for the subjects, action, scene and style. Use only these attachments, not earlier media. Do not return an uploaded reference as the result."
 		if request.ImageURL != "" {
 			lead += " Use the first attached image as the first frame, and the remaining attachments as references."

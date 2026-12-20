@@ -75,6 +75,19 @@ func (m *Manager) AcquireBrowserProxy(ctx context.Context, lease *Lease) (*Brows
 			return &BrowserProxyLease{ProxyServer: scheme + "://" + parsed.Host}, nil
 		}
 	}
+	return relayRoute(ctx, cfg, raw)
+}
+
+// LoopbackProxy exposes a lease to an in-process protocol client that only
+// accepts HTTP proxies. Never rely on the Chrome container's network or DNS.
+func (l *Lease) LoopbackProxy(ctx context.Context) (*BrowserProxyLease, error) {
+	if l.ProxyURL == "" {
+		return &BrowserProxyLease{}, nil
+	}
+	return relayRoute(ctx, BrowserProxyConfig{}, l.ProxyURL)
+}
+
+func relayRoute(ctx context.Context, cfg BrowserProxyConfig, raw string) (*BrowserProxyLease, error) {
 	direct := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 	connect, dial, err := tunnelproxy.Route(raw, direct)
 	if err != nil {

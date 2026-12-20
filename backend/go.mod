@@ -6,6 +6,7 @@ toolchain go1.26.12
 
 require (
 	github.com/Asutorufa/yuhaiin v0.3.8
+	github.com/CoolkHz/muse-protocol-go v0.0.0-20261030101003-573014e7fca5
 	github.com/HugoSmits86/nativewebp v1.3.0
 	github.com/bdandy/go-socks4 v1.2.3
 	github.com/bogdanfinn/fhttp v0.6.8

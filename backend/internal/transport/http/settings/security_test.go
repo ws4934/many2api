@@ -127,11 +127,11 @@ func TestProviderAdobeSettingsWireShape(t *testing.T) {
 
 func TestProviderMuseSettingsWireShape(t *testing.T) {
 	var dto settingsConfigDTO
-	body := `{"providerMuse":{"browserURL":"http://muse-browser:9222","maxPages":3}}`
+	body := `{"providerMuse":{"useBrowser":true,"browserURL":"http://muse-browser:9222","maxPages":3}}`
 	if err := json.Unmarshal([]byte(body), &dto); err != nil {
 		t.Fatal(err)
 	}
-	want := settingsapp.ProviderMuseConfig{BrowserURL: "http://muse-browser:9222", MaxPages: 3}
+	want := settingsapp.ProviderMuseConfig{UseBrowser: true, BrowserURL: "http://muse-browser:9222", MaxPages: 3}
 	if input := dto.toApplication(); input.ProviderMuse != want {
 		t.Fatalf("providerMuse input = %#v", input.ProviderMuse)
 	}

@@ -107,7 +107,7 @@ func BenchmarkMuseBusyQuotaAdmission(b *testing.B) {
 
 func TestMusePageLimitHotReload(t *testing.T) {
 	a := NewAdapter(Config{MaxPages: 2}, nil, nil, nil, nil)
-	e := a.engine.(*browserEngine)
+	e := a.browser.(*browserEngine)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	for range 2 {

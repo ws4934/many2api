@@ -139,6 +139,16 @@ func TestVideoProtocolRoundTrip(t *testing.T) {
 		t.Fatal(museJob)
 	}
 	poll("/v1/videos/"+museJob["id"].(string), "queued")
+	const withFile = `{"model":"muse-video-2.0","prompt":"rain","files":[{"filename":"brief.txt","file_url":"https://example.test/brief.txt","requires_file_ref":true}]}`
+	queued := call("POST", "/v1/videos", withFile, "application/json", "files", 200)
+	fileJob, claimed, err := jobs.TryClaimMediaJob(ctx, queued["id"].(string), now, now.Add(time.Minute), "video_file_worker")
+	var inputs struct{ Files []provider.ReferenceFile }
+	if err != nil || !claimed || json.Unmarshal([]byte(fileJob.InputJSON), &inputs) != nil || len(inputs.Files) != 1 || !inputs.Files[0].RequiresFileRef || inputs.Files[0].URL != "https://example.test/brief.txt" {
+		t.Fatalf("lost queued file: %s, %v", fileJob.InputJSON, err)
+	}
+	call("POST", "/v1/videos", strings.Replace(withFile, "brief.txt", "new.txt", 1), "application/json", "files", 409)
+	call("POST", "/v1/videos", strings.Replace(withFile, "file_url", "file_data", 1), "application/json", "", 400)
+	call("POST", "/v1/videos", strings.Replace(withFile, "https://", "http://", 1), "application/json", "", 400)
 	job.UpstreamURL = ""
 	if err := jobs.UpdateMediaJob(ctx, job); err != nil {
 		t.Fatal(err)
@@ -297,6 +307,26 @@ func TestRemovedVideoDoesNotAdvertiseDeadLink(t *testing.T) {
 	for _, payload := range []map[string]any{videoGenerationResponse(job, "/dead"), compatibleVideoResponse(job, videoOpenAI, "/dead"), compatibleVideoResponse(job, videoMuse, "/dead")} {
 		if payload["status"] != "failed" || payload["video_url"] != nil || payload["error"] == nil {
 			t.Fatal(payload)
+		}
+	}
+}
+
+func TestImageReferenceFiles(t *testing.T) {
+	for _, edit := range []bool{false, true} {
+		var req imageRequest
+		if err := json.Unmarshal([]byte(`{"model":"muse-image","prompt":"draw","files":[{"filename":"note.txt","file_data":"YQ=="},{"file_url":"https://example.test/doc","requires_file_ref":true}]}`), &req); err != nil {
+			t.Fatal(err)
+		}
+		if edit {
+			req.Image = imageSources{"https://example.test/input.png"}
+		}
+		got, problem := req.input(edit)
+		if problem != "" || len(got.Files) != 2 || got.Files[0].Data != "YQ==" || !got.Files[1].RequiresFileRef {
+			t.Fatalf("files=%+v problem=%s", got.Files, problem)
+		}
+		req.Files[0].URL = "https://example.test/other"
+		if _, problem = req.input(edit); problem == "" {
+			t.Fatal("ambiguous file accepted")
 		}
 	}
 }

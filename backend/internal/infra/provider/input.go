@@ -15,6 +15,15 @@ import (
 // ErrInputUnavailable means a staged job input no longer exists.
 var ErrInputUnavailable = errors.New("输入文件不存在或已过期")
 
+// ReferenceFile is a file supplied alongside a media prompt. Asynchronous
+// video jobs keep only HTTPS URLs, never inline document contents.
+type ReferenceFile struct {
+	URL             string `json:"file_url,omitempty"`
+	Data            string `json:"file_data,omitempty"`
+	Filename        string `json:"filename,omitempty"`
+	RequiresFileRef bool   `json:"requires_file_ref,omitempty"`
+}
+
 // InputFile is an open staged input of a media job.
 type InputFile struct {
 	Body     io.ReadCloser

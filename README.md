@@ -58,7 +58,7 @@ flowchart LR
         Console["Grok Console<br/>SSO · Local Window · Stateless"]
         ChatGPT["ChatGPT<br/>OAuth · Remote Quota · Images · Voice"]
         Adobe["Adobe Firefly<br/>Cookie · Credits · Images · Video"]
-        Muse["Muse<br/>Cookie · Headless Chrome · Chat · Media"]
+        Muse["Muse<br/>Cookie · Hatch · Chat · Media"]
         Registry --> Build
         Registry --> Web
         Registry --> Console
@@ -88,7 +88,7 @@ flowchart LR
     ChatGPT -->|chatgpt| Egress
     Adobe -->|adobe| Egress
     Muse -->|muse| Egress
-    Muse --> Browser
+    Muse -. optional .-> Browser
     Browser --> Upstream
     Egress --> Upstream
     Management --> Database
@@ -134,7 +134,7 @@ The Gateway routes requests through the Provider Registry. Account Sync refreshe
 | Grok Console | SSO                  | Built-in                   | Stateless Responses, Chat, Messages, images, image editing, video, TTS, STT, Realtime |
 | ChatGPT      | Browser OAuth, AT/RT import | Chat synced per account; images and voice built-in | Responses, Chat, Messages (emulated function tools, web search), images, image editing, async image jobs, TTS, STT |
 | Adobe Firefly | Site cookie (renewed through IMS) | Built-in | Images, image editing, async image jobs, video (first/last frame, reference videos), video edit and extension |
-| Muse         | Site cookie (renewed through `/api/session`) | Built-in | Stateless Responses, Chat, Messages, images, image editing, video; driven through a headless Chrome sidecar |
+| Muse         | Site cookie (renewed through `/api/session`) | Built-in | Stateless Responses, Chat, Messages, images, image editing, video; direct protocol by default, optional Chrome sidecar |
 
 
 Each Provider keeps its own credentials, quota, health, cooldown, concurrency, and model capabilities. Account retries stay within one route; when one public model ID intentionally aggregates multiple routes, the gateway may select another schedulable route without mixing Provider state.
@@ -372,17 +372,17 @@ Adobe is a media-only Provider: image generation and editing (Nano Banana, GPT I
 
 ### Muse
 
-[Muse](https://muse.ai) (Meta) uses its web app to talk to each account's cloud VM over an encrypted WebSocket. The gateway drives the page through a headless Chrome sidecar (`docker compose --profile muse up -d`), one isolated browser context per request. It is slower than API Providers: page load 2–7 s, first chat text 7–15 s, images about 30 s, video about 1–2 min.
+[Muse](https://muse.ai) connects directly to the account’s cloud VM by default. Import the account cookie to get started; no Chrome service is required. To use browser mode, start `docker compose --profile muse up -d`, then enable **Settings → Muse → Use browser** and save. New requests use the selected mode without reimporting the account.
 
 | Model | Type | Gateway endpoint capabilities |
 | :-- | :-- | :-- |
-| `muse-spark` | Chat | Chat Completions, Responses, Messages; replies are converted back to Markdown; images in the last user message are attached; client tools are ignored |
-| `muse-image-2.0`, `muse-image` | Image generation and editing | Up to 10 input images. Use `@Image1`, `@Image2`, etc. in the prompt. |
-| `muse-video-2.0`, `muse-video` | Video generation, editing and extension | 4–30 seconds (default 6), 720p, six ratios including 21:9. Up to 10 attachments including the first frame, images, clips and audio. |
+| `muse-spark` | Chat | Chat Completions, Responses, Messages; Markdown replies; arbitrary files in the last user message are attached; client tools are ignored |
+| `muse-image-2.0`, `muse-image` | Image generation and editing | Up to 10 inputs, including optional `files` (HTTPS `file_url` or Base64 `file_data`). Use `@Image1`, `@Image2`, etc. in the prompt. |
+| `muse-video-2.0`, `muse-video` | Video generation, editing and extension | 4–30 seconds (default 6), 720p, six ratios including 21:9. Up to 10 attachments including the first frame, images, clips, audio and other `files` (HTTPS `file_url`). |
 
 Both generations of IDs use the same web agent. The shorthand IDs `muse-image-2` and `muse-video-2` resolve to the corresponding 2.0 routes.
 
-All Muse routes spend one weekly usage window read from the account's usage panel. Each account keeps a fixed desktop Chrome identity and a US timezone; the login cookie is renewed a day before it lapses, and a suspended cloud VM is woken at renewal. Setup and limits are described in [PROVIDERS.md](./PROVIDERS.md) (Chinese).
+All Muse routes spend one weekly usage window. Both modes sync weekly usage, reset time and the remaining extra tokens. Each account keeps a fixed desktop Chrome identity and a US timezone; the login cookie is renewed a day before it lapses, and a suspended cloud VM is woken at renewal. Setup and limits are described in [PROVIDERS.md](./PROVIDERS.md) (Chinese).
 
 Public names normally omit the Provider. Internally, routes use `Build/`, `Web/`, `Console/`, `chatgpt/`, `adobe/`, or `muse/`; qualified names can pin a request to one source.
 
@@ -493,7 +493,7 @@ Egress nodes are scoped to Build, Web, Console, ChatGPT, Adobe, Muse, or Web/Con
 - Optional [Egress Quality Guard](./tools/egress-quality-guard/README.md) for active per-node model probes, guarded quarantine, and recovery; enable it with the built-in `quality-guard` Compose profile
 - Nodes whose proxy username contains `{account}` are treated as lease-scoped: a passive anomaly temporarily removes only the audited account lease, then recovery pins the probe to that same account and node. An unhealthy probe renews the hold; an expired hold no longer blocks routing if the sidecar is unavailable, so stale guard state cannot strand an account indefinitely. The shared node is never disabled and the rendered proxy identity is never exposed. Ordinary fixed sticky sessions can still be managed as separate nodes
 
-Hysteria and TUIC are not supported yet. FlareSolverr accepts only HTTP/SOCKS proxy URLs, so automatic clearance refresh cannot use a tunnel share URL directly. The Muse browser has the same limit and also takes no proxy credentials: Muse nodes must be unauthenticated HTTP(S) or SOCKS proxies, or direct.
+Hysteria and TUIC are not supported yet. FlareSolverr accepts only HTTP/SOCKS proxy URLs, so automatic clearance refresh cannot use a tunnel share URL directly. Muse supports direct connections and gateway proxies. The backend handles proxy credentials and tunnels.
 
 To enable the guard, add a `qualityGuard` section to `config.yaml`, then start
 the profile. The main service creates and reuses a non-exportable system probe
@@ -580,7 +580,7 @@ Optional sidecars in `docker-compose.yml` start only with their profile:
 | Profile | Service | Needed for |
 | :-- | :-- | :-- |
 | `adobe` | `mint` | Adobe Firefly submissions (`provider.adobe.sherlockMintAPI`) |
-| `muse` | `muse-browser` (pinned `chromedp/headless-shell`) | Muse (`provider.muse.browserURL`, concurrent pages `provider.muse.maxPages`); its DevTools port has no authentication and must never be published |
+| `muse` | `muse-browser` (pinned `chromedp/headless-shell`) | Muse browser mode (`provider.muse.useBrowser: true`, `provider.muse.browserURL`, concurrent pages `provider.muse.maxPages`); its DevTools port has no authentication and must never be published |
 | `quality-guard` | `egress-quality-guard` | Active Build egress probes |
 
 Multi-instance deployments require a unique `deployment.instanceID` per replica, one shared `clusterID`, and `sharedMedia: true` only after the media directory is shared correctly.

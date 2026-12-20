@@ -452,7 +452,8 @@
       const v = JSON.parse(m[1]);
       const u = v && v.subscription && v.subscription.usage;
       if (!v.success || !u || typeof u.percentUsed !== 'number') return { error: 'no usage in the reply' };
-      return { used: u.percentUsed, resetsAt: u.resetsAt || 0, plan: v.subscription.usageRowLabel || (v.subscription.tier && v.subscription.tier.name) || '' };
+      const { usage, usageRowLabel, tier, topupRowValueLabel } = v.subscription;
+      return { usage, usageRowLabel, tier, topupRowValueLabel };
     }
     return { error: 'unexpected reply' };
   },

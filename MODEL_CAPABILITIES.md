@@ -86,9 +86,9 @@ Build 从上游 `/v1/models` 同步模型。以下条目是代码的已知模型
 | 渠道／模型 | 目录方式 | 输入 | 工具与输出 |
 |---|---|---|---|
 | ChatGPT：账号 `/backend-api/models` 返回的所有对话 ID | 动态，例如 `auto`、`gpt-6`、`gpt-5-3`、`gpt-5-3-mini`；以账号返回为准 | 文本、图片 | JSON／SSE；函数工具用提示词模拟，联网搜索由 ChatGPT 服务端执行；文件、音频内容块不在当前对话实现范围内 |
-| Muse：`muse-spark` | 固定入口 | 文本、图片、视频、音频、PDF／DOC／DOCX；最后一条用户消息最多 10 个附件 | JSON／SSE；网页 Markdown 转换；不输出函数工具调用，`tools` 被忽略 |
+| Muse：`muse-spark` | 固定入口 | 文本、图片、音视频、任意文件；最后一条用户消息最多 10 个附件 | JSON／SSE；默认纯协议，可切换浏览器；不输出函数工具调用，`tools` 被忽略 |
 
-- Muse 的 `input_file` 使用 `file_url` 或 `file_data`，对话不支持 `file_id`；Chat 支持 `file`／`input_audio`，Messages 支持 `document`。以前轮次的附件不会重新上传，视频附件也受 120 秒上限约束。
+- Muse 的 `input_file` 使用 `file_url` 或 `file_data`，对话不支持 `file_id`；Chat 支持 `file`／`input_audio`，Messages 支持 `document`。以前轮次的附件不会重新上传。纯协议下通用文件每个最多 25 MiB，视频每个最多 100 MiB，合计最多 100 MiB。小文件自动内联，`requires_file_ref: true` 强制分块上传。文件解析能力取决于 Muse。
 - ChatGPT 图片路由下面的 8 张限制属于**图片编辑**，不能据此宣称所有对话模型都限制 8 张图。
 
 来源：[ChatGPT 模型发现](backend/internal/infra/provider/chatgpt/accounts.go)、[ChatGPT 对话](backend/internal/infra/provider/chatgpt/responses.go)、[Muse 对话与附件](backend/internal/infra/provider/muse/chat.go)。
@@ -217,9 +217,9 @@ Build 从上游 `/v1/models` 同步模型。以下条目是代码的已知模型
 
 | 模型 | 能力 | 编辑输入图上限 | API 目标输出 `n` | 比例／尺寸 | 流式／蒙版 |
 |---|---|---:|---|---|---|
-| `muse-image-2.0`、`muse-image` | 生成＋编辑 | 10 | 1–10；每次网页请求 1 张，网关拆分 | 通过提示词表达比例、size、resolution；不承诺固定像素 | 均不支持 |
+| `muse-image-2.0`、`muse-image` | 生成＋编辑 | 10 | 1–10；每次请求 1 张，网关拆分 | 通过提示词表达比例、size、resolution；不承诺固定像素 | 均不支持 |
 
-超过 10 张保留前 10 张。历史运行记录有约 1600 像素宽的 WebP 成品，不能据此把任意 `size` 参数当成硬尺寸保证。音频、文档附件支持在 Muse 对话入口，尚未扩展为 Images API 的编辑素材。
+纯图片输入超过 10 张保留前 10 张。图片生成和编辑可通过 JSON `files` 附加任意文件（`file_url` 或 `file_data`），与图片合计超过 10 个时报错。历史运行记录有约 1600 像素宽的 WebP 成品，不能据此把任意 `size` 参数当成硬尺寸保证。
 
 来源：[Muse 图片](backend/internal/infra/provider/muse/images.go)、[附件限制](backend/internal/infra/provider/muse/inputs.go)。
 
@@ -235,7 +235,7 @@ Build 从上游 `/v1/models` 同步模型。以下条目是代码的已知模型
 | Web：`grok-imagine-video` | 1–15；默认 8；有参考图最多 10 | 480p／720p；默认 720p | 首帧 1；无尾帧、关键帧 | 参考图 ≤7，可与首帧同用，图片合计最多 8；不收参考视频 | 均不支持 |
 | Console：`grok-imagine-video` | 文生／首帧模式 1–15；参考图模式 1–10；默认 8 | 480p／720p；默认 720p | 首帧 1；无尾帧、关键帧 | 参考图 ≤7；不能与首帧同用；不收参考视频 | 编辑支持；延长 2–10，默认 6 |
 | Console：`grok-imagine-video-1.5` | 1–15；默认 8 | 480p／720p；纯文本或仅首帧可 1080p | 首帧 1、尾帧 1、内部关键帧 ≤4 | 参考图 ≤14，可叠加首尾帧／关键帧，图片合计最多 20；不收参考视频 | 均不支持 |
-| Muse：`muse-video-2.0`、`muse-video` | 请求对齐到 4–30；默认 6；实际由 agent 决定 | 按 720p 处理 | 显式首帧 1；无尾帧、关键帧 | 首帧、参考图、视频、音频合计 ≤10 | 编辑、延长均支持 |
+| Muse：`muse-video-2.0`、`muse-video` | 请求对齐到 4–30；默认 6；实际由 agent 决定 | 按 720p 处理 | 显式首帧 1；无尾帧、关键帧 | 首帧、参考图、视频、音频与文件合计 ≤10 | 编辑、延长均支持 |
 
 共同与例外规则：
 
@@ -249,7 +249,7 @@ Build 从上游 `/v1/models` 同步模型。以下条目是代码的已知模型
 - 只有 Console 生成视频开放 `generate_audio`：true 有声、false 静音，省略用上游默认。其他渠道不能据“视频可能有音轨”推断该开关可用。
 - **Web Basic 账号实际时长还受 `provider.web.freeVideoDurationCap` 限制，默认最多 6 秒，可配置 1–15。**有参考图时仍最多 10 秒；按更小上限执行。
 - Web 不使用 `reference_audios`；单张参考图仍发送 `useFirstFrame=false`，不会自动变成首帧。
-- Muse 参考视频支持 MP4／MOV／WebM，每个最长 120 秒。纯图片超量会截断；包含视频或音频且总附件超过 10 个则报错。`audios` 接收 HTTPS 音频地址，忽略预设音色；生成时长与输出尺寸不能硬保证，能读取成片时长时，按实际时长四舍五入到秒记录，元数据缺失或超出存储范围时保留原估计。成片比请求更长不会提高已预留的费用。
+- Muse 参考视频支持 MP4／MOV／WebM，每个最长 120 秒，纯协议 HTTPS 输入最高 100 MiB。任意文件使用 `files: [{"file_url":"https://example.com/brief.txt"}]`。纯图片超量会截断；混合素材超过 10 个则报错。`audios` 接收 HTTPS 音频地址，忽略预设音色；生成时长与输出尺寸不能硬保证，能读取成片时长时，按实际时长四舍五入到秒记录，元数据缺失或超出存储范围时保留原估计。成片比请求更长不会提高已预留的费用。
 - 经典 Console 视频编辑不接受 duration、比例、分辨率作为有效控制参数；延长不使用比例、分辨率。编辑／延长均以 `video` 提供源视频。
 
 来源：[Grok 视频公共映射](backend/internal/infra/provider/grok/video.go)、[Build 视频](backend/internal/infra/provider/grok/cli/video.go)、[Web 视频](backend/internal/infra/provider/grok/web/video.go)、[Console 策略](backend/internal/infra/provider/grok/console/definition.go)、[Muse 视频](backend/internal/infra/provider/muse/video.go)。
@@ -302,10 +302,10 @@ ChatGPT 语音路由会加入所有账号的可调度能力；实际请求仍可
 |---|---|---|
 | HTTP 请求体 | 由部署的请求体上限配置控制 | Base64 有约 4/3 编码开销；不能用原文件大小直接当 JSON 大小 |
 | 临时媒体输入 `file_id` | 单文件 20 MiB | 这是上传／暂存安全上限，不是所有上游原生文件上限 |
-| 统一远程素材抓取 | 单文件 20 MiB | Muse、Adobe 使用的统一抓取器受此限制，且会做 DNS 固定与 SSRF 检查 |
+| 统一远程素材抓取 | 默认单文件 20 MiB | Muse 纯协议按附件类型和剩余总预算放宽；保留 DNS 固定与 SSRF 检查 |
 | 媒体任务输入预算 | 编码预算 32 MiB | 暂存文件也按展开为 data URI 的体积计入预算；换成 `file_id` 不会绕过预算 |
 | 图片任务存储数量 | 最多 20 张输入图 | 仅存储安全边界；实际仍先由 Provider 裁剪／校验为 3、8、10、14、16 等 |
-| Muse 附件 | 总共 ≤10 个；每个 ≤20 MiB；总计 ≤100 MiB | 对话／图片／视频各自支持的文件类型不同；媒体任务另受 32 MiB 编码预算约束 |
+| Muse 附件 | 总共 ≤10 个、≤100 MiB | 纯协议：通用文件和音频 ≤25 MiB，视频 ≤100 MiB；专用图片输入、浏览器模式及暂存文件每个 ≤20 MiB |
 | Grok Web 自行下载输入图 | 默认每张 32 MiB，可配置 | 不代表 Base64 请求体也能放入 32 MiB 原图；仍需满足 HTTP 和任务预算 |
 
 几种容易混淆的行为：
