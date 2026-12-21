@@ -104,6 +104,12 @@ func removeRegistrationCookie(jar []cookie, name, domain string, hostOnly bool) 
 	return out
 }
 
+// Following a page redirect does not grant another subdomain access to
+// the shared sign-in cookies. Only the existing auth host shares those.
+func isolatedMuseHost(host string) bool {
+	return strings.HasSuffix(host, ".muse.ai") && host != "auth.muse.ai"
+}
+
 // applyRegistrationSetCookies parses raw Set-Cookie lines for any domain and
 // applies them to the jar. requestHost supplies the host for host-only cookies.
 func applyRegistrationSetCookies(jar []cookie, lines []string, requestHost string, now time.Time) []cookie {
@@ -122,11 +128,11 @@ func applyRegistrationSetCookies(jar []cookie, lines []string, requestHost strin
 			item.Path = "/"
 		}
 		domain := strings.ToLower(strings.TrimPrefix(c.Domain, "."))
-		// The authentication host can set a cookie for itself or explicitly
-		// share it with muse.ai, never for another site or a public suffix.
-		if requestHost == "auth.muse.ai" && c.Domain != "" &&
-			((domain != requestHost && domain != "muse.ai") || strings.HasPrefix(c.Name, "__Host-")) {
-			continue
+		if strings.HasSuffix(requestHost, ".muse.ai") && c.Domain != "" {
+			shared := !isolatedMuseHost(requestHost) && domain == "muse.ai"
+			if (domain != requestHost && !shared) || strings.HasPrefix(c.Name, "__Host-") {
+				continue
+			}
 		}
 		if c.Domain == "" {
 			domain = requestHost
@@ -168,6 +174,7 @@ func (r *Registrar) requestCookieHeader(jar []cookie, target *url.URL, kind stri
 		return metaCookieHeader(jar)
 	}
 	host := strings.ToLower(cmp.Or(r.cookieHost, target.Hostname()))
+	isolated := isolatedMuseHost(host)
 	path := cmp.Or(target.EscapedPath(), "/")
 	now := time.Now().Unix()
 	parts := make([]string, 0, len(jar))
@@ -182,7 +189,7 @@ func (r *Registrar) requestCookieHeader(jar []cookie, target *url.URL, kind stri
 		if domain == "" {
 			continue
 		}
-		if c.HostOnly || strings.HasPrefix(c.Name, "__Host-") {
+		if isolated || c.HostOnly || strings.HasPrefix(c.Name, "__Host-") {
 			if host != domain {
 				continue
 			}

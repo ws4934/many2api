@@ -89,10 +89,13 @@ func TestMuseAuthHomeRedirect(t *testing.T) {
 		"limited=one; Domain=.muse.ai; Secure; Path=/api",
 	}, "muse.ai", time.Now())}
 	const auth = "https://auth.muse.ai/aymh/"
+	const relay = "https://login.region.muse.ai/continue"
 	steps := []struct{ target, cookies, location string }{
 		{start.String(), "hatch_sess=main; lang=en", auth},
 		{auth, "lang=en", "/aymh/"},
-		{auth, "lang=en; hatch_sess=auth", "https://muse.ai/ready"},
+		{auth, "lang=en; hatch_sess=auth", relay},
+		{relay, "", "/continue"},
+		{relay, "step=1", "https://muse.ai/ready"},
 		{"https://muse.ai/ready", "hatch_sess=main; lang=en", ""},
 	}
 	calls := 0
@@ -115,6 +118,14 @@ func TestMuseAuthHomeRedirect(t *testing.T) {
 				"bad=two; Domain=.meta.com",
 			}, u.Hostname(), time.Now())
 		}
+		if calls == 3 {
+			reg.Cookies = applyRegistrationSetCookies(reg.Cookies, []string{
+				"step=1; Path=/; Secure",
+				"hatch_sess=overwritten; Domain=.muse.ai; Secure; Path=/",
+				"lang=; Domain=.muse.ai; Max-Age=0",
+				"bad=three; Domain=auth.muse.ai",
+			}, u.Hostname(), time.Now())
+		}
 		location := steps[calls].location
 		calls++
 		if location == "" {
@@ -131,19 +142,23 @@ func TestMuseAuthHomeRedirect(t *testing.T) {
 	}
 }
 
-func TestMuseAuthRedirectBoundary(t *testing.T) {
+func TestMusePageRedirectBoundary(t *testing.T) {
 	const home = "https://muse.ai/"
 	const auth = "https://auth.muse.ai/aymh/"
 	for _, tc := range []struct {
 		start, kind, target, code string
 	}{
 		{home, "html", "https://AUTH.MUSE.AI:443/", ""},
+		{home, "html", "https://other.muse.ai/", ""},
+		{home + "access", "html_same", auth, ""},
+		{home + "access/disclosure", "html_same", "//eu-1.pages.muse.ai/terms", ""},
+		{auth, "html_same", home, ""},
+		{auth, "html_same", "https://notmuse.ai/", "muse_redirect_external"},
 		{home, "html", "https://auth.muse.ai.attacker.invalid/", "muse_redirect_external"},
-		{home, "html", "https://other.muse.ai/", "muse_redirect_external"},
+		{home, "html", "https://login..muse.ai/", "muse_redirect_external"},
 		{home, "html", "http://auth.muse.ai/", "muse_redirect_external"},
 		{home, "html", "https://auth.muse.ai:444/", "muse_redirect_external"},
 		{home, "html", "https://user@auth.muse.ai/", "muse_redirect_invalid"},
-		{home + "access", "html_same", auth, "muse_redirect_external"},
 		{"https://accountscenter.meta.com/", "accountscenter_html", auth, "muse_redirect_external"},
 		{"https://custom.invalid/", "html", auth, "muse_redirect_external"},
 	} {

@@ -57,7 +57,7 @@ var errorMessages = map[string]string{
 	"muse_home_failed":                "无法打开 Muse 首页",
 	"muse_redirect_missing":           "页面要求跳转，但未返回目标地址",
 	"muse_redirect_invalid":           "页面返回的跳转地址无效",
-	"muse_redirect_external":          "跳转目标不同源，已停止访问",
+	"muse_redirect_external":          "跳转地址超出允许的站点范围，已停止访问",
 	"muse_redirect_loop":              "页面出现循环跳转，已停止访问",
 	"muse_redirect_limit":             "页面跳转超过次数上限，已停止访问",
 	"muse_restart_failed":             "Muse 未能建立注册会话",

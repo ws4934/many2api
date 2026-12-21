@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -33,9 +34,9 @@ func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, targ
 type pageGetter func(target, kind string, headers map[string]string) (*http.Response, []byte, error)
 
 func (r *Registrar) followPage(reg *RegistrationState, current *url.URL, kind string, extra map[string]string, get pageGetter) (*http.Response, []byte, error) {
-	// Only registration and login start at the public home page. Access
-	// checks and Accounts Center must not accept a login page as their result.
-	home := kind == "html" && current.Path == "/" && musePageHost(current) == "muse.ai"
+	// Muse page navigation is site-scoped, independent of the starting path.
+	// Accounts Center and custom origins keep their own origin boundary.
+	musePage := kind != "accountscenter_html" && isMusePage(current)
 	// A redirect to the same URI after Set-Cookie is not necessarily a loop.
 	// This state is local to this navigation and never included in diagnostics.
 	type visit struct{ host, uri, cookies string }
@@ -60,7 +61,7 @@ func (r *Registrar) followPage(reg *RegistrationState, current *url.URL, kind st
 		}
 		next.Fragment, next.RawFragment = "", ""
 		if !samePageOrigin(current, next) {
-			if !home || musePageHost(next) == "" {
+			if !musePage || !isMusePage(next) {
 				return nil, nil, startHTTPError(resp, data, "muse_redirect_external")
 			}
 			// Rebuild headers for the destination. Never forward caller-supplied
@@ -80,18 +81,10 @@ func (r *Registrar) followPage(reg *RegistrationState, current *url.URL, kind st
 	}
 }
 
-// Use exact HTTPS origins, not a suffix match on arbitrary Muse subdomains.
-func musePageHost(u *url.URL) string {
-	if u.Scheme != "https" || u.User != nil {
-		return ""
-	}
-	switch strings.ToLower(u.Host) {
-	case "muse.ai", "muse.ai:443":
-		return "muse.ai"
-	case "auth.muse.ai", "auth.muse.ai:443":
-		return "auth.muse.ai"
-	}
-	return ""
+var musePageAuthority = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*muse\.ai(?::443)?$`)
+
+func isMusePage(u *url.URL) bool {
+	return u.Scheme == "https" && u.User == nil && musePageAuthority.MatchString(strings.ToLower(u.Host))
 }
 
 func pageRedirect(status int) bool {
