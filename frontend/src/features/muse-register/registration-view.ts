@@ -1,0 +1,43 @@
+import { z } from "zod";
+
+export const modes = ["register", "rebind", "batch", "pool", "records", "stats"] as const;
+
+const selectionId = z.string().regex(/^[1-9]\d{0,18}$/);
+const taskId = z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/).nullable().catch(null);
+const inviteMode = z.enum(["global", "none", "custom"]).catch("global");
+const rebindChoices = z.object({
+  provider: z.enum(["manual", "omnimail", "icloud"]).optional().catch(undefined),
+  domain: z.string().max(253).regex(/^[a-zA-Z0-9.-]*$/).optional().catch(undefined),
+  country: z.string().regex(/^[a-zA-Z]{0,2}$/).catch("SG"),
+  deleteOld: z.boolean().default(false).catch(false),
+});
+
+// Parse on write as well as read. Only references and control values belong
+// here, never an email, imported mailbox line, invite code or server response.
+const view = z.object({
+  mode: z.enum(modes).catch("register"),
+  proxyProfileId: selectionId.catch(""),
+  poolId: selectionId.catch("auto"),
+  rebindNodeId: selectionId.catch(""),
+  rebindAccountId: selectionId.catch(""),
+  rebindDraft: rebindChoices.optional().catch(undefined),
+  followUpDraft: rebindChoices.optional().catch(undefined),
+  autoRebind: z.boolean().catch(false),
+  usePool: z.boolean().catch(false),
+  registerInvite: inviteMode,
+  batchInvite: inviteMode,
+  sessionId: taskId,
+  batchId: taskId,
+});
+
+export function parseRegistrationView(raw: string | null) {
+  try {
+    return view.parse(JSON.parse(raw || "{}"));
+  } catch {
+    return view.parse({});
+  }
+}
+
+export function serializeRegistrationView(input: z.input<typeof view>) {
+  return JSON.stringify(view.parse(input));
+}

@@ -1,10 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, RefreshCw, Send, UserPlus, XCircle } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { ConnectionPhases } from "@/shared/components/connection-phases";
+import { useAuth } from "@/shared/auth/use-auth";
+import { preferredOption, readPreference, writePreference } from "@/shared/lib/admin-preferences";
+import { modes, parseRegistrationView, serializeRegistrationView } from "./registration-view";
 import { ApiError } from "@/shared/api/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -40,14 +43,22 @@ const stateBadgeVariant: Record<string, "default" | "secondary" | "destructive" 
 
 export function MuseRegisterPage() {
   const { t } = useTranslation();
-  const [searchParams] = useSearchParams();
+  const adminId = useAuth().admin?.id;
+  const [saved] = useState(() => parseRegistrationView(readPreference(adminId, "muse.registration")));
+  const [searchParams, setSearchParams] = useSearchParams();
   const requestedMode = searchParams.get("mode");
   const optionsQuery = useQuery({ queryKey: ["muse-registration-options"], queryFn: getMuseRegistrationOptions });
-  const [mode, setMode] = useState<"register" | "rebind" | "batch" | "pool" | "records" | "stats">(requestedMode === "records" || requestedMode === "rebind" || requestedMode === "stats" ? requestedMode : "register");
-  const [rebindAccountId, setRebindAccountId] = useState(() => searchParams.get("accountId") ?? "");
-  const [autoRebind, setAutoRebind] = useState(false);
-  const [rebindDraft, setRebindDraft] = useState(emptyRebind);
-  const [followUpDraft, setFollowUpDraft] = useState(emptyRebind);
+  const mode = preferredOption(modes, requestedMode, saved.mode);
+  const setMode = (next: typeof mode) => {
+    const params = new URLSearchParams(searchParams);
+    params.set("mode", next);
+    params.delete("accountId");
+    setSearchParams(params, { replace: true });
+  };
+  const [rebindAccountId, setRebindAccountId] = useState(() => searchParams.get("accountId") ?? saved.rebindAccountId);
+  const [autoRebind, setAutoRebind] = useState(saved.autoRebind);
+  const [rebindDraft, setRebindDraft] = useState<RebindDraft>({ ...emptyRebind, ...saved.rebindDraft });
+  const [followUpDraft, setFollowUpDraft] = useState<RebindDraft>({ ...emptyRebind, ...saved.followUpDraft });
   const draft = mode === "rebind" ? rebindDraft : followUpDraft;
   const provider = draft.provider ?? optionsQuery.data?.defaultRebindEmailProvider ?? "manual";
   const createMailbox = (mode === "rebind" || (mode === "register" && autoRebind)) && provider === "omnimail" && !draft.email.trim();
@@ -62,7 +73,7 @@ export function MuseRegisterPage() {
     mailbox: rebind.provider !== "manual" && !createMailbox ? rebind.mailbox.trim() || undefined : undefined,
     country: rebind.country.trim() || undefined,
   };
-  const [poolId, setPoolId] = useState("auto");
+  const [poolId, setPoolId] = useState(saved.poolId);
   const registrationPool = useQuery({
     ...availableGmailQuery(1, "", poolId),
     enabled: mode === "register",
@@ -72,7 +83,9 @@ export function MuseRegisterPage() {
   const selectedAddress = registrationPool.data?.items.find((item) => String(item.id) === poolId);
   const unavailableSelection = poolId !== "auto" && !selectedAddress;
   const cannotRegister = registrationPool.isError || !availableCount || unavailableSelection;
-  const [inviteDrafts, setInviteDrafts] = useState({ register: defaultInvites, batch: defaultInvites });
+  const [inviteDrafts, setInviteDrafts] = useState({
+    register: { mode: saved.registerInvite, text: "" }, batch: { mode: saved.batchInvite, text: "" },
+  });
   const invites = mode === "register" || mode === "batch" ? inviteDrafts[mode] : defaultInvites;
   function setInvites(next: typeof defaultInvites) {
     setInviteDrafts((drafts) => ({ ...drafts, [mode]: next }));
@@ -80,17 +93,17 @@ export function MuseRegisterPage() {
   const inviteCodes = invites.mode === "custom"
     ? invites.text.split(/[\n,;]+/).map((code) => code.trim()).filter(Boolean)
     : undefined;
-  const [proxyProfileId, setProxyProfileId] = useState("");
+  const [proxyProfileId, setProxyProfileId] = useState(saved.proxyProfileId);
   const taskOptions = { inviteMode: invites.mode, inviteCodes, proxyProfileId: proxyProfileId || "0" };
   const inviteCount = optionsQuery.data?.inviteCodeCount;
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [dateOfBirth, setDateOfBirth] = useState("");
-  const [rebindNodeId, setRebindNodeId] = useState("");
-  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [rebindNodeId, setRebindNodeId] = useState(saved.rebindNodeId);
+  const [sessionId, setSessionId] = useState(saved.sessionId);
   const [batchLines, setBatchLines] = useState("");
-  const [usePool, setUsePool] = useState(false);
-  const [batchId, setBatchId] = useState<string | null>(null);
+  const [usePool, setUsePool] = useState(saved.usePool);
+  const [batchId, setBatchId] = useState(saved.batchId);
   const [lastBatch, setLastBatch] = useState<MuseBatchDTO | null>(null);
   const [startError, setStartError] = useState<{ message: string; diagnostic?: MuseDiagnostic }>();
   const queryClient = useQueryClient();
@@ -131,6 +144,14 @@ export function MuseRegisterPage() {
     },
   });
   const batch = unavailable(batchQuery.error) ? null : batchQuery.data ?? lastBatch;
+
+  const view = serializeRegistrationView({
+    mode, proxyProfileId, poolId, rebindAccountId, rebindNodeId, rebindDraft, followUpDraft, autoRebind, usePool,
+    registerInvite: inviteDrafts.register.mode, batchInvite: inviteDrafts.batch.mode,
+    sessionId: expired ? null : sessionId,
+    batchId: unavailable(batchQuery.error) ? null : batchId,
+  });
+  useEffect(() => { writePreference(adminId, "muse.registration", view); }, [adminId, view]);
   useEffect(() => {
     if (!session?.state || !terminalStates.has(session.state)) return;
     void queryClient.invalidateQueries({ queryKey: ["muse-email-pool"] });
@@ -145,10 +166,10 @@ export function MuseRegisterPage() {
   }, [batch?.state, queryClient]);
 
   // Per-call success handlers run only while the page is still mounted.
-  const showSession = useCallback((data: MuseRegistrationSessionDTO) => {
+  function showSession(data: MuseRegistrationSessionDTO) {
     queryClient.setQueryData(["muse-registration", data.sessionId], data);
     setSessionId(data.sessionId);
-  }, [queryClient]);
+  }
   const refreshPool = () => { void queryClient.invalidateQueries({ queryKey: ["muse-email-pool"] }); };
   const startOptions = {
     ...privateMutation,
@@ -222,6 +243,17 @@ export function MuseRegisterPage() {
   const starting = startMutation.isPending || rebindMutation.isPending || batchStartMutation.isPending;
   const acting = starting || submitting || batchCancelMutation.isPending;
   const busy = acting || (mode === "batch" ? batchActive : active);
+  // A pending mutation is still tied to its HTTP request. Once the task exists,
+  // only the status query is tied to this page and it is safe to leave.
+  useEffect(() => {
+    if (!acting) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [acting]);
   // The backend owns the follow-up and its proxy snapshot. Only follow a
   // checkpointed child session; UI refreshes must never submit another rebind.
   if (session?.nextSessionId && session.sessionId === sessionId && session.nextSessionId !== sessionId) {
@@ -318,7 +350,10 @@ export function MuseRegisterPage() {
               <>
                 <div className="space-y-1.5 sm:col-span-2">
                   <Label htmlFor="muse-rebind-account">{t("museRegister.rebindAccount")}</Label>
-                  <AccountPicker value={rebindAccountId} onChange={setRebindAccountId} />
+                  <AccountPicker value={rebindAccountId} onChange={(id) => {
+                    setRebindAccountId(id);
+                    if (searchParams.has("accountId")) setMode("rebind");
+                  }} />
                 </div>
                 <RebindEmailFields draft={rebind} domains={domains} onChange={setRebindDraft} />
                 <RebindEgressNode value={rebindNodeId} onChange={setRebindNodeId} />
@@ -422,6 +457,7 @@ export function MuseRegisterPage() {
               {starting ? <Spinner /> : <Send />}
               {mode === "batch" ? t("museRegister.startBatch") : mode === "rebind" ? t("museRegister.startRebind") : t("museRegister.start")}
             </Button>
+            {starting && <span role="status" className="text-xs text-muted-foreground">{t("museRegister.creatingTask")}</span>}
             {mode !== "batch" && active && session ? (
               <Button variant="outline" onClick={() => cancelMutation.mutate(undefined, { onSettled: cancelMutation.reset })} disabled={submitting || ["confirming", "rebind_starting", "resending"].includes(session.state)}>
                 <XCircle />{t("museRegister.cancel")}
