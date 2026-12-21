@@ -45,6 +45,9 @@ func (s *Service) StartLogin(ctx context.Context, adminID uint64, input LoginInp
 		return SessionView{}, InputError("账号缺少邮箱地址，无法重新登录")
 	}
 	mode := settingsdomain.NormalizeMuseEmailProvider(input.EmailProvider)
+	if input.SavedAccount {
+		mode = "manual"
+	}
 	if mode == "" || mode == "auto" {
 		mode = "auto"
 	}
@@ -126,12 +129,25 @@ func (s *Service) StartLogin(ctx context.Context, adminID uint64, input LoginInp
 	if egressNodeID == 0 {
 		egressNodeID = credential.EgressNodeID
 	}
-	reg := registrar.NewLoginState(credential.ID, state["browser"], lang, region, egressNodeID, sessionID)
+	var reg *museregister.RegistrationState
+	if input.SavedAccount {
+		reg, err = registrar.NewSavedLoginState(credential, s.cipher, state["browser"], lang, region, egressNodeID, sessionID, state["frl_account_id"])
+		if err != nil {
+			_ = emailProv.Close()
+			return SessionView{}, InputError("读取已保存账号失败，请改用邮箱登录")
+		}
+	} else {
+		reg = registrar.NewLoginState(credential.ID, state["browser"], lang, region, egressNodeID, sessionID)
+	}
 	reg.Email = email
 	reg.Mailbox = mailbox
 	reg.EmailProvider = providerName
 	if _, err := registrar.StartLogin(ctx, reg, email, discardProviderLog); err != nil {
 		_ = emailProv.Close()
+		var upstream *museregister.RegistrationError
+		if errors.As(err, &upstream) && upstream.Code == "saved_account_unavailable" {
+			return SessionView{}, InputError("未能唯一匹配已保存账号，请改用邮箱登录")
+		}
 		return SessionView{}, err
 	}
 	status := "awaiting_otp"

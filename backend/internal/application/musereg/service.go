@@ -76,6 +76,7 @@ type StartInput struct {
 }
 
 type LoginInput struct {
+	SavedAccount  bool   `json:"savedAccount,omitempty"`
 	AccountID     uint64 `json:"accountId"`
 	EmailProvider string `json:"emailProvider"` // auto / manual / omnimail / icloud
 	Mailbox       string `json:"mailbox"`
@@ -144,6 +145,7 @@ type ResultView struct {
 }
 
 type SessionView struct {
+	ManualFallback     bool                `json:"manualFallback,omitempty"`
 	RegistrationResult string              `json:"registrationResult,omitempty"`
 	MailRoute          emailprovider.Route `json:"mailRoute"`
 	NextSessionID      string              `json:"nextSessionId,omitempty"`
@@ -170,6 +172,7 @@ func snapshotCredential(c accountdomain.Credential) credentialSnapshot {
 }
 
 type sessionPayload struct {
+	ManualFallback     bool                `json:"manualFallback,omitempty"`
 	ExpectedCredential *credentialSnapshot `json:"expectedCredential,omitempty"`
 	AccessVerified     bool                `json:"accessVerified,omitempty"`
 	RegistrationResult string              `json:"registrationResult,omitempty"`
@@ -296,11 +299,18 @@ func (s *Service) sessionLock(id string) func() {
 
 func (s *Service) cleanupSessionRuntime(sessionID string) {
 	s.mu.Lock()
+	delete(s.active, sessionID)
+	s.mu.Unlock()
+	s.stopPolling(sessionID)
+}
+
+// A manual hand-off closes the inbox but keeps the session's capacity slot.
+func (s *Service) stopPolling(sessionID string) {
+	s.mu.Lock()
 	provider := s.providers[sessionID]
 	delete(s.providers, sessionID)
 	cancel := s.cancels[sessionID]
 	delete(s.cancels, sessionID)
-	delete(s.active, sessionID)
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()

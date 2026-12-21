@@ -79,6 +79,9 @@ type TaskProxy struct {
 
 // RegistrationState is the encrypted state persisted between registration API calls.
 type RegistrationState struct {
+	savedLogin   bool
+	SavedLoginID string `json:"savedLoginId,omitempty"`
+
 	Progress   func(string) `json:"-"`
 	Checkpoint string       `json:"-"`
 	// Captured during confirmation, never inferred from a later login or rebind.
@@ -451,6 +454,9 @@ func (r *Registrar) authHeaders(reg *RegistrationState) map[string]string {
 		h["X-Hatch-Waterfall-Id"] = reg.WaterfallID
 	}
 	h["X-Hatch-Caa-Reg-Entry-Point"] = "login_home"
+	if reg.SavedLoginID != "" {
+		h["X-Hatch-Caa-Reg-Entry-Point"] = "aymh"
+	}
 	return h
 }
 
@@ -506,13 +512,17 @@ func (r *Registrar) Start(ctx context.Context, reg *RegistrationState, email str
 }
 
 func (r *Registrar) sendOTP(ctx context.Context, reg *RegistrationState, log func(string)) (*RegisterStartResult, error) {
+	path := "/api/auth/native/send-otp"
 	body := map[string]any{"contact_point": reg.Email}
-	if region := r.region(reg); region != "" {
+	if reg.SavedLoginID != "" {
+		path = "/api/auth/native/saved-account-otp"
+		body = map[string]any{"account_cuid": reg.SavedLoginID}
+	} else if region := r.region(reg); region != "" {
 		body["region"] = region
 	}
 	payload, _ := json.Marshal(body)
 	reg.OTPSendAttempted = true
-	resp, data, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/auth/native/send-otp", "json", payload, r.authHeaders(reg))
+	resp, data, err := r.do(ctx, reg, http.MethodPost, r.siteURL+path, "json", payload, r.authHeaders(reg))
 	if err != nil {
 		return nil, err
 	}
@@ -520,7 +530,7 @@ func (r *Registrar) sendOTP(ctx context.Context, reg *RegistrationState, log fun
 		return nil, regErr(resp.StatusCode, "muse_send_otp_failed", fmt.Sprintf("send-otp 返回 HTTP %d: %s", resp.StatusCode, truncate(string(data), 200)), false)
 	}
 	out := r.jsonBody(data)
-	if !validOTPDispatch(out) {
+	if !validOTPDispatch(out) || (reg.SavedLoginID != "" && out["flow"] == "register") {
 		return nil, regErr(http.StatusBadGateway, "muse_send_otp_failed", "上游未确认验证码已发送", false)
 	}
 	result := &RegisterStartResult{

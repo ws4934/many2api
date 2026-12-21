@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -19,6 +20,48 @@ func (r *Registrar) NewLoginState(accountID uint64, identityKey, lang, region st
 	state := r.newState(sessionID, identityKey, lang, region, egressNodeID)
 	state.RebindAccountID = accountID
 	return state
+}
+
+// NewSavedLoginState starts with this local account's remembered-device
+// cookies, never a caller-supplied remote ID or a prior authenticated session.
+func (r *Registrar) NewSavedLoginState(credential accountdomain.Credential, cipher *security.Cipher, identityKey, lang, region string, egressNodeID uint64, sessionID, accountID string) (*RegistrationState, error) {
+	reg, err := r.NewAccountState(credential, cipher, identityKey, lang, region, egressNodeID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	reg.Cookies = slices.DeleteFunc(museCookies(reg.Cookies), func(c cookie) bool { return registrationSessionCookie(c.Name) })
+	reg.savedLogin = true
+	reg.FrlAccountID = accountID
+	return reg, nil
+}
+
+// A missing, ambiguous or contradictory binding cannot select an account.
+// A masked email on its own is not proof of identity.
+func savedLoginMatch(items []any, email, accountID string) string {
+	var match string
+	for _, item := range items {
+		data := asMap(item)
+		id := strings.TrimSpace(strField(data, "account_cuid"))
+		address := strings.TrimSpace(strField(data, "email"))
+		frl := strings.TrimSpace(strField(data, "frl_account_id"))
+		if id == "" || !validResponse(data) {
+			continue
+		}
+		if address != "" && !strings.EqualFold(address, email) {
+			continue
+		}
+		if frl != "" && accountID != "" && frl != accountID {
+			continue
+		}
+		if address == "" && (frl == "" || frl != accountID) {
+			continue
+		}
+		if match != "" && match != id {
+			return ""
+		}
+		match = id
+	}
+	return match
 }
 
 // StartLogin opens the Muse auth flow and sends an OTP to an existing email.
@@ -53,7 +96,14 @@ func (r *Registrar) StartLogin(ctx context.Context, reg *RegistrationState, emai
 	if !validResponse(restartData) || strings.TrimSpace(reg.CSRFToken) == "" {
 		return nil, regErr(http.StatusBadGateway, "muse_restart_invalid", "restart 未返回 csrf_token", false)
 	}
-	savedCount := len(asList(restartData["saved_accounts"]))
+	saved := asList(restartData["saved_accounts"])
+	if reg.savedLogin {
+		reg.SavedLoginID = savedLoginMatch(saved, reg.Email, reg.FrlAccountID)
+		if reg.SavedLoginID == "" {
+			return nil, regErr(http.StatusConflict, "saved_account_unavailable", "无法唯一匹配已保存账号，请改用邮箱登录", false)
+		}
+	}
+	savedCount := len(saved)
 	log(fmt.Sprintf("restart OK（saved_accounts=%d）", savedCount))
 
 	startResult, err := r.sendOTP(ctx, reg, log)
@@ -105,8 +155,10 @@ func (r *Registrar) ConfirmLogin(ctx context.Context, reg *RegistrationState, co
 		return nil, regErr(http.StatusBadGateway, "muse_login_no_frl", "登录响应缺少 frl_access_token", false)
 	}
 	log(fmt.Sprintf("confirm-otp OK（登录已有账号 frl_account_id=%s）", reg.FrlAccountID))
-	if err := r.bootstrapSession(ctx, reg, log); err != nil {
-		return nil, err
+	if reg.SavedLoginID == "" {
+		if err := r.bootstrapSession(ctx, reg, log); err != nil {
+			return nil, err
+		}
 	}
 	// A refreshed cookie is not enough: confirm product access and the
 	// assigned workspace, without accepting terms or waking a VM on login.

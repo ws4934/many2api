@@ -130,10 +130,6 @@ func (s *Service) finishInterrupted(ctx context.Context, session account.AuthSes
 
 func (s *Service) resumeMailbox(ctx context.Context, session account.AuthSession, p *sessionPayload) {
 	remaining := p.Deadline.Sub(s.now())
-	if remaining <= 0 {
-		s.failSession(session.ID, session.AdminID, "otp_timeout")
-		return
-	}
 	cfg, _ := s.snapshot()
 	credential := ""
 	if p.EmailProvider == emailpool.KindGmail {
@@ -142,16 +138,22 @@ func (s *Service) resumeMailbox(ctx context.Context, session account.AuthSession
 			return
 		}
 		if entry.Email != p.Reg.Email || entry.UsedFor != p.Reservation || entry.State(s.now()) != emailpool.Reserved {
-			s.failSession(session.ID, session.AdminID, "pool_conflict")
+			s.endPolling(session.ID, session.AdminID, "pool_conflict")
 			return
 		}
 		credential, err = s.mailboxCredential(entry, cfg)
 		if err != nil {
+			s.endPolling(session.ID, session.AdminID, "mailbox_unavailable")
 			return
 		}
 	}
+	if remaining <= 0 {
+		s.endPolling(session.ID, session.AdminID, "otp_timeout")
+		return
+	}
 	prov, err := emailprovider.New(s.providerConfig(cfg, p.EmailProvider, credential))
 	if err != nil {
+		s.endPolling(session.ID, session.AdminID, "mailbox_unavailable")
 		return
 	}
 	s.mu.Lock()

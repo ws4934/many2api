@@ -220,7 +220,10 @@ provider:
     registration:
       # 单个注册仅使用 Gmail 邮箱池。emailPoolId 指定邮箱，省略时跳过失效、停用和冷却中的邮箱。
       # API 可传 autoRebind 对象（沿用换绑参数，不含账号和代理 ID）。仅新建账号继续，代理沿用任务快照。
+      # 前端默认保留原邮箱。API 换绑或 autoRebind 传 deleteOld: false 表示保留，省略时兼容旧版移除行为。
+      # 仅通过完整绑定核对后才释放原邮箱。账号页可只读核对，不会自动改绑。
       # 会话与批次在数据库加密保存；重启后继续等待收码，不重复执行结果不明的确认操作。
+      # 确认发码后自动收码失败或超时，可在原会话到期前手动输入；批量任务在当前行等待。
       # 从「最近任务」恢复进度；如显示「待核对」，确认该邮箱未绑定账号后再释放。
       # 默认换绑收码方式：manual（手动）/ omnimail（OmniMail 自建域名）/ icloud（OmniMail 接收 iCloud 转发）
       emailProvider: "manual"

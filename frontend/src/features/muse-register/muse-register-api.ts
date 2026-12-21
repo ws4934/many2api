@@ -80,6 +80,7 @@ export type MuseRegistrationResultDTO = {
 };
 
 export type MuseRegistrationSessionDTO = {
+  manualFallback?: boolean;
   registrationResult?: RegistrationResult;
   nextSessionId?: string;
   accountId?: number;
@@ -111,6 +112,7 @@ export type MuseRebindInput = {
 };
 
 export type MuseLoginInput = {
+  savedAccount?: boolean;
   accountId: number;
   emailProvider?: string;
   mailbox?: string;
@@ -163,7 +165,7 @@ const resultValidator = hasShape({
 });
 
 const decodeSession = createObjectDecoder<MuseRegistrationSessionDTO>("muse registration session", {
-  registrationResult, sessionId: isString, nextSessionId: isOptional(isString), accountId: isOptional(isNumber),
+  manualFallback: isOptional(isBoolean), registrationResult, sessionId: isString, nextSessionId: isOptional(isString), accountId: isOptional(isNumber),
   mailRoute: isOptional(hasShape({ source: isString, delivery: isString })),
   kind: isOptional(isString),
   state: isString,

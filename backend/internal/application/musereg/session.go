@@ -60,10 +60,10 @@ func (s *Service) SubmitOTP(ctx context.Context, sessionID string, adminID uint6
 	if strings.TrimSpace(code) == "" {
 		return s.view(session, payload), InputError("缺少验证码")
 	}
-	return s.completeSession(ctx, sessionID, adminID, strings.TrimSpace(code))
+	return s.completeSession(ctx, sessionID, adminID, strings.TrimSpace(code), false)
 }
 
-func (s *Service) completeSession(ctx context.Context, sessionID string, adminID uint64, code string) (SessionView, error) {
+func (s *Service) completeSession(ctx context.Context, sessionID string, adminID uint64, code string, automatic bool) (SessionView, error) {
 	_, registrar := s.snapshot()
 	unlock := s.sessionLock(sessionID)
 	defer unlock()
@@ -71,7 +71,7 @@ func (s *Service) completeSession(ctx context.Context, sessionID string, adminID
 	if err != nil {
 		return SessionView{}, err
 	}
-	if payload.Status != "awaiting_otp" && payload.Status != "auto_waiting" {
+	if payload.Status != "auto_waiting" && (automatic || payload.Status != "awaiting_otp") {
 		return s.view(session, payload), ErrSessionDone
 	}
 	payload.Status = "confirming"
@@ -81,6 +81,9 @@ func (s *Service) completeSession(ctx context.Context, sessionID string, adminID
 	}
 	if payload.RecordID != "" {
 		payload.Reg.Progress = s.progress(adminID, payload.RecordID)
+		if automatic {
+			payload.Reg.Progress("code_received")
+		}
 		if payload.Kind == "rebind" {
 			payload.Reg.Progress("rebind_confirming")
 		} else {

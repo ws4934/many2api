@@ -152,3 +152,33 @@ func TestSessionStorageExpiredUpdateRejected(t *testing.T) {
 		t.Fatal("created an expired session")
 	}
 }
+
+func TestManualHandoffSurvivesRecoveryWithoutExtendingSession(t *testing.T) {
+	for _, kind := range []string{"login", "rebind"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx := t.Context()
+			store := memory.NewDeviceSessionStore()
+			s, session, p := storageFixture(t, store)
+			p.Kind, p.Status, p.EmailProvider = kind, "auto_waiting", "omnimail"
+			p.Deadline = s.now().Add(-time.Second)
+			p.Baseline = map[string]struct{}{"old-message": {}}
+			if err := s.createSession(ctx, session, p); err != nil {
+				t.Fatal(err)
+			}
+			s.resumeMailbox(ctx, session, p)
+			other := NewService(nil, nil, nil, nil, store, s.cipher, Config{})
+			v, err := other.Get(ctx, session.ID, session.AdminID)
+			if err != nil || v.State != "awaiting_otp" || !v.ManualFallback || !v.ExpiresAt.Equal(session.ExpiresAt) {
+				t.Fatal(v.State, err)
+			}
+			if _, err := other.Cancel(ctx, session.ID, session.AdminID); err != nil {
+				t.Fatal(err)
+			}
+			s.endPolling(session.ID, session.AdminID, "otp_timeout")
+			v, err = s.Get(ctx, session.ID, session.AdminID)
+			if err != nil || v.State != "cancelled" || v.ManualFallback {
+				t.Fatal("cancelled session revived", err)
+			}
+		})
+	}
+}

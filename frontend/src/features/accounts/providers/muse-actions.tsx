@@ -142,7 +142,7 @@ function stateLabel(state: string, t: (key: string) => string): string {
 function MuseLoginDialog({ account, onClose }: { account: AccountDTO; onClose: () => void }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const [mode, setMode] = useState<"auto" | "manual">("auto");
+  const [mode, setMode] = useState<"auto" | "manual" | "saved">("auto");
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [lastSession, setLastSession] = useState<MuseRegistrationSessionDTO | null>(null);
   const [otp, setOtp] = useState("");
@@ -159,6 +159,13 @@ function MuseLoginDialog({ account, onClose }: { account: AccountDTO; onClose: (
   });
   const session = sessionQuery.data ?? lastSession;
   const done = session?.state === "done";
+  function showLogin(data: MuseRegistrationSessionDTO) {
+    const queryKey = ["muse-login", data.sessionId];
+    void queryClient.cancelQueries({ queryKey, exact: true });
+    queryClient.setQueriesData({ queryKey, exact: true }, data);
+    setLastSession(data);
+    setOtp("");
+  }
 
   useEffect(() => {
     if (done) {
@@ -167,11 +174,14 @@ function MuseLoginDialog({ account, onClose }: { account: AccountDTO; onClose: (
   }, [done, queryClient]);
 
   const startMutation = useMutation({
-    mutationFn: () => startMuseLogin({ accountId: Number(account.id), emailProvider: mode }),
+    gcTime: 0, retry: false, networkMode: "always",
+    mutationFn: () => startMuseLogin({
+      accountId: Number(account.id), emailProvider: mode === "saved" ? "manual" : mode,
+      savedAccount: mode === "saved" || undefined,
+    }),
     onSuccess: (data) => {
       setSessionId(data.sessionId);
-      setLastSession(data);
-      setOtp("");
+      showLogin(data);
       toast.success(t("accounts.muse.reloginStarted"));
     },
     onError: (error: Error) => toast.error(error.message),
@@ -181,8 +191,7 @@ function MuseLoginDialog({ account, onClose }: { account: AccountDTO; onClose: (
     networkMode: "always",
     mutationFn: (code: string) => submitMuseLoginOTP(sessionId as string, code),
     onSuccess: (data) => {
-      setLastSession(data);
-      setOtp("");
+      showLogin(data);
       if (data.state === "done") toast.success(t("accounts.muse.reloginDone"));
       else if (data.state === "failed" || data.state === "blocked") toast.error(data.errorMessage || t("accounts.muse.reloginFailed"));
     },
@@ -190,17 +199,21 @@ function MuseLoginDialog({ account, onClose }: { account: AccountDTO; onClose: (
   });
   const resendMutation = useMutation({
     mutationFn: () => resendMuseLoginOTP(sessionId as string),
-    onSuccess: (data) => { setLastSession(data); toast.success(t("museRegister.resent")); },
+    onSuccess: (data) => {
+      showLogin(data);
+      if (data.errorMessage) toast.error(data.errorMessage);
+      else toast.success(t("museRegister.resent"));
+    },
     onError: (error: Error) => toast.error(error.message),
   });
   const cancelMutation = useMutation({
     mutationFn: () => cancelMuseLogin(sessionId as string),
-    onSuccess: (data) => { setLastSession(data); toast.success(t("museRegister.cancelled")); },
+    onSuccess: (data) => { showLogin(data); toast.success(t("museRegister.cancelled")); },
     onError: (error: Error) => toast.error(error.message),
   });
 
   const active = Boolean(sessionId) && !terminalStates.has(session?.state ?? "");
-  const busy = startMutation.isPending || session?.state === "starting" || session?.state === "confirming";
+  const busy = startMutation.isPending || otpMutation.isPending || resendMutation.isPending || cancelMutation.isPending || session?.state === "confirming" || session?.state === "resending";
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -212,14 +225,15 @@ function MuseLoginDialog({ account, onClose }: { account: AccountDTO; onClose: (
         <div className="space-y-3">
           <div className="space-y-1.5">
             <Label htmlFor="muse-login-mode">{t("accounts.muse.otpMode")}</Label>
-            <Select value={mode} onValueChange={(value) => setMode(value as "auto" | "manual")} disabled={Boolean(sessionId)}>
+            <Select value={mode} onValueChange={(value) => setMode(value as typeof mode)} disabled={active || busy}>
               <SelectTrigger id="muse-login-mode"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="auto">{t("accounts.muse.otpAuto")}</SelectItem>
                 <SelectItem value="manual">{t("accounts.muse.otpManual")}</SelectItem>
+                <SelectItem value="saved">{t("accounts.muse.savedLogin")}</SelectItem>
               </SelectContent>
             </Select>
-            <p className="text-[11px] text-muted-foreground">{t("accounts.muse.otpAutoHelp")}</p>
+            {mode !== "manual" && <p className="text-xs text-muted-foreground">{t(mode === "saved" ? "accounts.muse.savedLoginHelp" : "accounts.muse.otpAutoHelp")}</p>}
           </div>
           {session ? (
             <div className="space-y-3 rounded-lg border border-border/70 bg-secondary/20 p-3">
@@ -233,11 +247,12 @@ function MuseLoginDialog({ account, onClose }: { account: AccountDTO; onClose: (
               {session.state === "auto_waiting" ? (
                 <p className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />{t("accounts.muse.loginAutoWaiting")}</p>
               ) : null}
+              {session.manualFallback && <p role="status" className="text-xs text-muted-foreground">{t("museRegister.manualFallback")}</p>}
               {session.state === "awaiting_otp" ? (
-                <div className="flex gap-2">
-                  <Input value={otp} onChange={(event) => setOtp(event.target.value.replace(/[^0-9]/g, "").slice(0, 8))} placeholder={t("museRegister.otpPlaceholder")} onKeyDown={(event) => { if (event.key === "Enter" && otp.trim()) otpMutation.mutate(otp.trim(), { onSettled: otpMutation.reset }); }} />
-                  <Button onClick={() => otpMutation.mutate(otp.trim(), { onSettled: otpMutation.reset })} disabled={otpMutation.isPending || !otp.trim()}>{otpMutation.isPending ? <Spinner /> : <Send />}{t("museRegister.submitOtp")}</Button>
-                  <Button variant="outline" onClick={() => resendMutation.mutate()} disabled={resendMutation.isPending}>{t("museRegister.resend")}</Button>
+                <div className="flex flex-wrap gap-2">
+                  <Input className="min-w-28 flex-1" autoComplete="off" aria-label={t("museRegister.otpLabel")} disabled={busy} value={otp} onChange={(event) => setOtp(event.target.value.replace(/[^0-9]/g, "").slice(0, 8))} placeholder={t("museRegister.otpPlaceholder")} onKeyDown={(event) => { if (!busy && event.key === "Enter" && otp.trim()) otpMutation.mutate(otp.trim(), { onSettled: otpMutation.reset }); }} />
+                  <Button onClick={() => otpMutation.mutate(otp.trim(), { onSettled: otpMutation.reset })} disabled={busy || !otp.trim()}>{otpMutation.isPending ? <Spinner /> : <Send />}{t("museRegister.submitOtp")}</Button>
+                  <Button variant="outline" onClick={() => resendMutation.mutate()} disabled={busy}>{t("museRegister.resend")}</Button>
                 </div>
               ) : null}
               {session.errorMessage ? <p className="text-xs text-destructive">{session.errorMessage}</p> : null}
@@ -251,9 +266,9 @@ function MuseLoginDialog({ account, onClose }: { account: AccountDTO; onClose: (
           ) : null}
         </div>
         <DialogFooter>
-          {active ? <Button variant="outline" onClick={() => cancelMutation.mutate()} disabled={cancelMutation.isPending}><XCircle />{t("museRegister.cancel")}</Button> : null}
+          {active ? <Button variant="outline" onClick={() => cancelMutation.mutate()} disabled={busy}><XCircle />{t("museRegister.cancel")}</Button> : null}
           <Button variant="outline" onClick={onClose}>{t("common.close")}</Button>
-          <Button onClick={() => startMutation.mutate()} disabled={busy || done}>{startMutation.isPending ? <Spinner /> : <LogIn />}{t("accounts.muse.startRelogin")}</Button>
+          {!active && !done && <Button onClick={() => startMutation.mutate()} disabled={busy}>{startMutation.isPending ? <Spinner /> : <LogIn />}{t("accounts.muse.startRelogin")}</Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>

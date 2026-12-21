@@ -18,6 +18,7 @@ type sessionEvent struct {
 }
 
 var eventLabels = map[string]string{
+	"manual_required":    "自动收码未完成，等待手动输入",
 	"resending":          "重发验证码",
 	"rebind_pending":     "账号已保存，等待换绑",
 	"rebind_starting":    "正在发起换绑",
@@ -127,6 +128,9 @@ func (p *sessionPayload) stripPrivateData() {
 
 func (p *sessionPayload) recordEvent() {
 	state := p.Status
+	if state == "awaiting_otp" && p.ManualFallback {
+		state = "manual_required"
+	}
 	if p.ErrorCode == "muse_resend_failed" {
 		state = p.ErrorCode
 	}
@@ -150,7 +154,7 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 	if p.Status == "done" {
 		next = p.NextSessionID
 	}
-	return SessionView{RegistrationResult: p.RegistrationResult, MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
+	return SessionView{ManualFallback: p.ManualFallback && p.Status == "awaiting_otp", RegistrationResult: p.RegistrationResult, MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
 		SessionID: session.ID, Kind: p.Kind, AccountID: p.AccountID, State: p.Status,
 		Email: p.Reg.Email, Mailbox: p.Reg.Mailbox, EmailProvider: p.EmailProvider,
 		ExpiresAt: session.ExpiresAt, Logs: logs, Result: p.Result,

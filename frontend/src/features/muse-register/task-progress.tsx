@@ -1,6 +1,7 @@
-import { stateLabel } from "./queries";
+import { useMutation } from "@tanstack/react-query";
+import { privateMutation, stateLabel } from "./queries";
 import { AlertCircle, CheckCircle2, Copy, RefreshCw, XCircle } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
@@ -9,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
-import { type MuseBatchDTO, type MuseRegistrationSessionDTO } from "@/features/muse-register/muse-register-api";
+import { submitMuseRegistrationOTP, type MuseBatchDTO, type MuseRegistrationSessionDTO } from "@/features/muse-register/muse-register-api";
 
 export function BatchPanel({ batch, error, fetching, cancelling, onCancel, onRefresh }: {
   batch: MuseBatchDTO | null; error: string; fetching: boolean; cancelling: boolean; onRefresh?: () => void; onCancel: () => void;
@@ -47,11 +48,33 @@ export function BatchPanel({ batch, error, fetching, cancelling, onCancel, onRef
               {item.registrationResult ? t(`museRegister.records.status.${item.registrationResult}`) : stateLabel(item.state, t)}
             </Badge>
             {item.result?.accountId ? <span className="text-muted-foreground">#{item.result.accountId}</span> : null}
+            {running && item.state === "awaiting_otp" && item.sessionId && (
+              <BatchManualCode key={item.sessionId} sessionId={item.sessionId} disabled={cancelling} onRefresh={onRefresh} />
+            )}
             {item.errorMessage ? <span className="w-full break-words text-destructive sm:w-auto">{item.errorMessage}</span> : null}
           </div>
         ))}
       </div>
     </section>
+  );
+}
+
+function BatchManualCode({ sessionId, disabled, onRefresh }: { sessionId: string; disabled: boolean; onRefresh?: () => void }) {
+  const { t } = useTranslation();
+  const [submitted, setSubmitted] = useState(false);
+  const submit = useMutation({
+    ...privateMutation,
+    mutationFn: (code: string) => submitMuseRegistrationOTP(sessionId, code),
+    onSuccess: () => setSubmitted(true),
+    onError: (err: Error) => toast.error(err.message),
+    onSettled: () => onRefresh?.(),
+  });
+  return (
+    <div className="basis-full space-y-2 rounded-lg bg-background p-3">
+      <p role="status" className="text-xs text-muted-foreground">{t(submitted ? "museRegister.states.confirming" : "museRegister.manualFallback")}</p>
+      {!submitted && <CodeInput busy={disabled || submit.isPending} pending={submit.isPending}
+        onSubmit={(code) => submit.mutate(code, { onSettled: submit.reset })} />}
+    </div>
   );
 }
 
@@ -65,6 +88,7 @@ function CodeInput({ busy, pending, onSubmit, onResend }: {
 }) {
   const { t } = useTranslation();
   const [otp, setOtp] = useState("");
+  const inputId = useId();
   return (
     <form onSubmit={(event) => {
       event.preventDefault();
@@ -73,9 +97,9 @@ function CodeInput({ busy, pending, onSubmit, onResend }: {
         setOtp("");
       }
     }}>
-      <Label htmlFor="muse-reg-otp" className="mb-1.5 block text-xs">{t("museRegister.otpLabel")}</Label>
+      <Label htmlFor={inputId} className="mb-1.5 block text-xs">{t("museRegister.otpLabel")}</Label>
       <div className="flex flex-wrap gap-2">
-        <Input className="min-w-24 flex-1" id="muse-reg-otp" value={otp} disabled={busy} autoComplete="off" onChange={(event) => setOtp(event.target.value.replace(/[^0-9]/g, "").slice(0, 8))} placeholder={t("museRegister.otpPlaceholder")} />
+        <Input className="min-w-24 flex-1" id={inputId} value={otp} disabled={busy} autoComplete="off" onChange={(event) => setOtp(event.target.value.replace(/[^0-9]/g, "").slice(0, 8))} placeholder={t("museRegister.otpPlaceholder")} />
         <Button type="submit" disabled={busy || !otp}>{pending ? <Spinner /> : <CheckCircle2 />}{t("museRegister.submitOtp")}</Button>
         {onResend ? <Button type="button" variant="outline" onClick={() => { setOtp(""); onResend(); }} disabled={busy}>{t("museRegister.resend")}</Button> : null}
       </div>
@@ -117,6 +141,7 @@ export function SessionDetails({ session, submitting, pending, onSubmit, onResen
       </div>
       {(session.state === "awaiting_otp" || session.state === "auto_waiting") ? (
         <div className="rounded-lg border border-border/70 bg-secondary/25 p-3">
+          {session.manualFallback && <p role="status" className="mb-2 text-xs text-muted-foreground">{t("museRegister.manualFallback")}</p>}
           {session.state === "auto_waiting" ? (
             <p className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />{t("museRegister.autoWaiting")}</p>
           ) : (

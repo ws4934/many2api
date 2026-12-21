@@ -192,3 +192,26 @@ func TestInviteStatusRejectsNonResponses(t *testing.T) {
 		}
 	}
 }
+
+func TestSavedLoginRequiresOneMatchingAccount(t *testing.T) {
+	const email = "existing@example.org"
+	entry := func(id, address, owner string) any {
+		return map[string]any{"account_cuid": id, "email": address, "frl_account_id": owner}
+	}
+	good := entry("known", email, "owner")
+	for _, tc := range []struct {
+		items []any
+		want  string
+	}{
+		{nil, ""},
+		{[]any{entry("foreign", "other@example.org", "other")}, ""},
+		{[]any{entry("conflict", email, "other")}, ""},
+		{[]any{entry("unidentified", "", "")}, ""},
+		{[]any{good, entry("duplicate", email, "owner")}, ""},
+		{[]any{entry("other", "other@example.org", "other"), good}, "known"},
+	} {
+		if got := savedLoginMatch(tc.items, email, "owner"); got != tc.want {
+			t.Fatal("incorrect saved account selection")
+		}
+	}
+}

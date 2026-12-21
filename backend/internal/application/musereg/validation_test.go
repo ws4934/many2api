@@ -1,9 +1,12 @@
 package musereg
 
 import (
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -175,6 +178,7 @@ func TestLoginRejectsUnconfirmedCredentialReplacement(t *testing.T) {
 		reply, want string
 	}{
 		{"control", "", 0, "", ""},
+		{"saved account", "", 0, "", ""},
 		{"malformed confirmation", "/api/auth/native/confirm-otp", 200, "<html>error</html>", "muse_confirm_unexpected"},
 		{"invalid response", "/api/auth/native/confirm-otp", 200, `{"success":false,"auth_meta_session":{"frl_access_token":"fixture"}}`, "muse_confirm_unexpected"},
 		{"unknown account", "/api/auth/native/confirm-otp", 200, `{"registration_state":"completion_required"}`, "account_not_found"},
@@ -188,6 +192,23 @@ func TestLoginRejectsUnconfirmedCredentialReplacement(t *testing.T) {
 			s, _ := accountFlowFixture(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
 				if !login.Load() {
 					return false
+				}
+				if tc.name == "saved account" {
+					switch r.URL.Path {
+					case "/api/auth/native/restart":
+						w.WriteHeader(201)
+						io.WriteString(w, `{"csrf_token":"fixture","saved_accounts":[{"account_cuid":"other","email":"unrelated@example.org"},{"account_cuid":"selected-fixture","email":"selected@gmail.com","frl_account_id":"id"}]}`)
+						return true
+					case "/api/auth/native/saved-account-otp":
+						var body map[string]string
+						if json.NewDecoder(r.Body).Decode(&body) != nil || body["account_cuid"] != "selected-fixture" {
+							t.Error("incorrect saved account")
+						}
+						io.WriteString(w, `{"registration_state":"otp_sent","flow":null}`)
+						return true
+					case "/api/auth/native/send-otp", "/bootstrap":
+						t.Error("unexpected login route")
+					}
 				}
 				if r.URL.Path == tc.path {
 					w.WriteHeader(tc.status)
@@ -214,7 +235,7 @@ func TestLoginRejectsUnconfirmedCredentialReplacement(t *testing.T) {
 				t.Fatal(err)
 			}
 			login.Store(true)
-			start, err := s.StartLogin(ctx, 1, LoginInput{AccountID: row.AccountID, EmailProvider: "manual"})
+			start, err := s.StartLogin(ctx, 1, LoginInput{AccountID: row.AccountID, EmailProvider: "manual", SavedAccount: tc.name == "saved account"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -231,6 +252,89 @@ func TestLoginRejectsUnconfirmedCredentialReplacement(t *testing.T) {
 			}
 			if tc.want == "" && before.EncryptedAccessToken == after.EncryptedAccessToken {
 				t.Fatal("verified login not saved")
+			}
+		})
+	}
+}
+
+func TestManualHandoffAfterMailboxFailure(t *testing.T) {
+	for _, batch := range []bool{false, true} {
+		name := "single"
+		if batch {
+			name = "batch"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, _ := registrationFlowFixture(t, "main_app")
+			original := http.DefaultTransport
+			var reads atomic.Int32
+			http.DefaultTransport = gmailTransport(func(req *http.Request) (*http.Response, error) {
+				if reads.Add(1) == 1 {
+					return original.RoundTrip(req)
+				}
+				return &http.Response{StatusCode: 401, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("{}"))}, nil
+			})
+			t.Cleanup(func() { http.DefaultTransport = original })
+			ctx := t.Context()
+			var id, batchID string
+			if batch {
+				b, err := s.StartBatch(ctx, 1, BatchInput{UsePool: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				id, batchID = b.Items[0].SessionID, b.ID
+			} else {
+				first, err := s.Start(ctx, 1, StartInput{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				id = first.SessionID
+			}
+			deadline := time.Now().Add(4 * time.Second)
+			var manual bool
+			for time.Now().Before(deadline) {
+				v, err := s.Get(ctx, id, 1)
+				if err == nil && v.State == "awaiting_otp" && v.ManualFallback {
+					if batch {
+						b, e := s.GetBatch(ctx, 1, batchID)
+						if e != nil {
+							t.Fatal(e)
+						}
+						if b.Items[0].State != "awaiting_otp" {
+							time.Sleep(10 * time.Millisecond)
+							continue
+						}
+					}
+					manual = true
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if !manual {
+				t.Fatal("failed to hand off")
+			}
+			report, err := s.RegistrationStats(ctx)
+			if err != nil || report.Totals.Total != 0 {
+				t.Fatal("manual handoff was counted as a failure")
+			}
+			if _, err := s.completeSession(ctx, id, 1, "000000", true); !errors.Is(err, ErrSessionDone) {
+				t.Fatal("stale worker won")
+			}
+			if _, err := s.SubmitOTP(ctx, id, 2, "000000"); !errors.Is(err, ErrSessionForbidden) {
+				t.Fatal("foreign submit")
+			}
+			if err := s.reserveStart(ctx); err == nil {
+				t.Fatal("manual handoff lost capacity slot")
+			}
+			done, err := s.SubmitOTP(ctx, id, 1, "123456")
+			if err != nil || done.State != "done" || done.ManualFallback {
+				t.Fatal(done.State, done.ErrorCode, err)
+			}
+			if batch && waitBatch(t, s, batchID).Succeeded != 1 {
+				t.Fatal("batch did not finish")
+			}
+			row, err := s.Record(ctx, 1, id)
+			if err != nil || row.Status != "success" || !slices.ContainsFunc(row.Timeline, func(ev account.MuseRecordEvent) bool { return ev.Step == "manual_required" }) {
+				t.Fatal("invalid timeline", err)
 			}
 		})
 	}
