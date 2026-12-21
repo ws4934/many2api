@@ -612,6 +612,12 @@ type AuthSession struct {
 	ExpiresAt               time.Time
 }
 
+// SameBinding compares the immutable fields of a short-lived login.
+func (s AuthSession) SameBinding(other AuthSession) bool {
+	return s.ID == other.ID && s.Provider == other.Provider && s.AdminID == other.AdminID &&
+		s.Kind == other.Kind && s.ExpiresAt.Equal(other.ExpiresAt)
+}
+
 // Remaining 返回当前月剩余额度。
 func (b Billing) Remaining() float64 {
 	remaining := b.MonthlyLimit - b.Used

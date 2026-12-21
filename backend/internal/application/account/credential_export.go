@@ -129,6 +129,7 @@ func (s *Service) marshalProviderCredentials(providerValue accountdomain.Provide
 	if !ok {
 		return ExportResult{}, fmt.Errorf("Provider %s 不支持凭据导出", providerValue)
 	}
+	filter, restrictState := adapter.(provider.CredentialExportStateFilter)
 	var err error
 	seeds := make([]provider.CredentialSeed, 0, len(values))
 	for _, value := range values {
@@ -162,6 +163,9 @@ func (s *Service) marshalProviderCredentials(providerValue accountdomain.Provide
 		state, err := s.decryptCredentialState(value.EncryptedState)
 		if err != nil {
 			return ExportResult{}, fmt.Errorf("解密账号 %d 凭据状态: %w", value.ID, err)
+		}
+		if restrictState {
+			state = filter.ExportableCredentialState(state)
 		}
 		seeds = append(seeds, provider.CredentialSeed{
 			Provider: value.Provider, AuthType: value.AuthType, WebTier: value.WebTier,

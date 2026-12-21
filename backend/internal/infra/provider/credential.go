@@ -199,6 +199,12 @@ type CredentialCodecAdapter interface {
 	MarshalCredentials(values []CredentialSeed) ([]byte, error)
 }
 
+// CredentialExportStateFilter limits which provider-owned fields may enter
+// administrator downloads. A codec may accept more fields than we export.
+type CredentialExportStateFilter interface {
+	ExportableCredentialState(state map[string]string) map[string]string
+}
+
 // CredentialImportPreparer exchanges incomplete imported credentials before
 // persistence. Implementations must preserve provider token rotation.
 type CredentialImportPreparer interface {

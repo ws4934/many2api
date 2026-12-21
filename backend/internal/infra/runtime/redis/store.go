@@ -123,11 +123,13 @@ if redis.call('PTTL', KEYS[2]) < tonumber(ARGV[3]) then redis.call('PEXPIRE', KE
 return 1
 `)
 
+// Keep the original deadline and index score. A concurrent removal or
+// replacement between the ownership check and SET must not be overwritten.
 var updateDeviceSessionScript = redisclient.NewScript(`
-if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
-redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2], 'XX')
-redis.call('ZADD', KEYS[2], ARGV[3], KEYS[1])
-if redis.call('PTTL', KEYS[2]) < tonumber(ARGV[2]) then redis.call('PEXPIRE', KEYS[2], ARGV[2]) end
+local current = redis.call('GET', KEYS[1])
+if not current then return 0 end
+if current ~= ARGV[1] then return -1 end
+redis.call('SET', KEYS[1], ARGV[2], 'KEEPTTL')
 return 1
 `)
 
@@ -920,12 +922,12 @@ func (s *Store) Create(ctx context.Context, value account.AuthSession) error {
 	if err != nil {
 		return err
 	}
-	ttl := time.Until(value.ExpiresAt)
+	ttl := time.Until(value.ExpiresAt).Milliseconds()
 	if ttl <= 0 {
 		return repository.ErrNotFound
 	}
 	now := time.Now().UTC()
-	result, err := createDeviceSessionScript.Run(ctx, s.client, []string{s.key("auth-session", value.ID), s.key("auth-session-index", "sessions")}, payload, now.UnixMilli(), ttl.Milliseconds(), maxDeviceSessions, value.ExpiresAt.UnixMilli()).Int()
+	result, err := createDeviceSessionScript.Run(ctx, s.client, []string{s.key("auth-session", value.ID), s.key("auth-session-index", "sessions")}, payload, now.UnixMilli(), ttl, maxDeviceSessions, value.ExpiresAt.UnixMilli()).Int()
 	if err != nil {
 		return err
 	}
@@ -936,41 +938,53 @@ func (s *Store) Create(ctx context.Context, value account.AuthSession) error {
 }
 
 func (s *Store) GetAuthSession(ctx context.Context, id string, now time.Time) (account.AuthSession, error) {
+	value, _, err := s.readAuthSession(ctx, id, now)
+	return value, err
+}
+
+func (s *Store) readAuthSession(ctx context.Context, id string, now time.Time) (account.AuthSession, []byte, error) {
 	payload, err := s.client.Get(ctx, s.key("auth-session", id)).Bytes()
 	if errors.Is(err, redisclient.Nil) {
-		return account.AuthSession{}, repository.ErrNotFound
+		return account.AuthSession{}, nil, repository.ErrNotFound
 	}
 	if err != nil {
-		return account.AuthSession{}, err
+		return account.AuthSession{}, nil, err
 	}
 	var value account.AuthSession
 	if err := json.Unmarshal(payload, &value); err != nil {
-		return account.AuthSession{}, err
+		return account.AuthSession{}, nil, err
 	}
 	if !now.Before(value.ExpiresAt) {
-		_ = deleteDeviceSessionScript.Run(ctx, s.client, []string{s.key("auth-session", id), s.key("auth-session-index", "sessions")}).Err()
-		return account.AuthSession{}, repository.ErrNotFound
+		// Redis expires the key. Deleting it here could remove a newer session.
+		return account.AuthSession{}, nil, repository.ErrNotFound
 	}
-	return value, nil
+	return value, payload, nil
 }
 
 func (s *Store) Update(ctx context.Context, value account.AuthSession) error {
+	current, previous, err := s.readAuthSession(ctx, value.ID, time.Now())
+	if err != nil {
+		return err
+	}
+	if !current.SameBinding(value) {
+		return repository.ErrConflict
+	}
 	payload, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	ttl := time.Until(value.ExpiresAt)
-	if ttl <= 0 {
-		return repository.ErrNotFound
-	}
-	result, err := updateDeviceSessionScript.Run(ctx, s.client, []string{s.key("auth-session", value.ID), s.key("auth-session-index", "sessions")}, payload, ttl.Milliseconds(), value.ExpiresAt.UnixMilli()).Int()
+	result, err := updateDeviceSessionScript.Run(ctx, s.client, []string{s.key("auth-session", value.ID)}, previous, payload).Int()
 	if err != nil {
 		return err
 	}
-	if result != 1 {
+	switch result {
+	case 1:
+		return nil
+	case 0:
 		return repository.ErrNotFound
+	default:
+		return repository.ErrConflict
 	}
-	return nil
 }
 
 func (s *Store) Delete(ctx context.Context, id string) error {

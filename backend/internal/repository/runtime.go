@@ -69,7 +69,7 @@ type ObservedModelStateRepository interface {
 }
 
 // DeviceSessionRepository stores short-lived interactive auth sessions
-// (device and redirect); the name predates redirect logins.
+// (device, redirect and registration). Updates preserve ownership and expiry.
 type DeviceSessionRepository interface {
 	Create(ctx context.Context, value account.AuthSession) error
 	Get(ctx context.Context, id string, now time.Time) (account.AuthSession, error)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -66,11 +67,33 @@ type ProviderAdobeConfig struct {
 	Timeout         string
 }
 
+// ProviderMuseRegistrationConfig 是管理接口使用的 Muse 注册配置输入。
+type ProviderMuseRegistrationConfig struct {
+	EmailProvider              string
+	OmniMailBaseURL            string
+	OmniMailEmail              string
+	OmniMailPassword           string
+	OmniMailPasswordConfigured bool
+	ClearOmniMailPassword      bool
+	OmniMailDomain             string
+	ICloudForwardMailbox       string
+	ICloudAccountID            string
+	InviteCodes                string
+	DefaultLang                string
+	DefaultRegion              string
+	OTPTimeout                 string
+	SessionTTL                 string
+	MaxConcurrent              int
+	FalcoEnabled               bool
+	CaaEnabled                 bool
+}
+
 // ProviderMuseConfig 是管理接口使用的 Muse Provider 可编辑输入。
 type ProviderMuseConfig struct {
-	UseBrowser bool
-	BrowserURL string
-	MaxPages   int
+	UseBrowser   bool
+	BrowserURL   string
+	MaxPages     int
+	Registration ProviderMuseRegistrationConfig
 }
 
 // ProviderChatGPTConfig 是管理接口使用的 ChatGPT Provider 可编辑输入。
@@ -382,6 +405,20 @@ func applyDomainConfig(base config.Config, value settingsdomain.Config) config.C
 	base.Provider.Muse.UseBrowser = value.ProviderMuse.UseBrowser
 	base.Provider.Muse.BrowserURL = value.ProviderMuse.BrowserURL
 	base.Provider.Muse.MaxPages = value.ProviderMuse.MaxPages
+	// An absent section predates registration. Keep the deployment defaults,
+	// including its limits; an explicit zero concurrency limit is meaningful.
+	if reg := value.ProviderMuse.Registration; reg != nil {
+		base.Provider.Muse.Registration = config.MuseRegistrationConfig{
+			EmailProvider: reg.EmailProvider, OmniMailBaseURL: reg.OmniMailBaseURL,
+			OmniMailEmail: reg.OmniMailEmail, OmniMailPassword: reg.OmniMailPassword,
+			OmniMailDomain: reg.OmniMailDomain, ICloudForwardMailbox: reg.ICloudForwardMailbox,
+			ICloudAccountID: reg.ICloudAccountID, InviteCodes: slices.Clone(reg.InviteCodes),
+			DefaultLang: reg.DefaultLang, DefaultRegion: reg.DefaultRegion,
+			OTPTimeout: config.Duration(reg.OTPTimeout), SessionTTL: config.Duration(reg.SessionTTL),
+			MaxConcurrent: reg.MaxConcurrent,
+			FalcoEnabled:  reg.FalcoEnabled, CaaEnabled: reg.CaaEnabled,
+		}
+	}
 	randomDelay := time.Duration(-1)
 	if value.Batch.RandomDelay != nil {
 		randomDelay = *value.Batch.RandomDelay
@@ -441,6 +478,7 @@ func applyDomainConfig(base config.Config, value settingsdomain.Config) config.C
 
 func toDomainConfig(value config.Config) settingsdomain.Config {
 	randomDelay := value.Batch.RandomDelay.Value()
+	reg := value.Provider.Muse.Registration
 	return settingsdomain.Config{
 		Server: settingsdomain.ServerConfig{MaxConcurrentRequests: value.Server.MaxConcurrentRequests},
 		ProviderBuild: settingsdomain.ProviderBuildConfig{
@@ -467,7 +505,19 @@ func toDomainConfig(value config.Config) settingsdomain.Config {
 		},
 		ProviderChatGPT: settingsdomain.ProviderChatGPTConfig(value.Provider.ChatGPT),
 		ProviderAdobe:   settingsdomain.ProviderAdobeConfig{SherlockMintAPI: value.Provider.Adobe.SherlockMintAPI, Timeout: value.Provider.Adobe.Timeout.Value()},
-		ProviderMuse:    settingsdomain.ProviderMuseConfig{UseBrowser: value.Provider.Muse.UseBrowser, BrowserURL: value.Provider.Muse.BrowserURL, MaxPages: value.Provider.Muse.MaxPages},
+		ProviderMuse: settingsdomain.ProviderMuseConfig{
+			UseBrowser: value.Provider.Muse.UseBrowser, BrowserURL: value.Provider.Muse.BrowserURL, MaxPages: value.Provider.Muse.MaxPages,
+			Registration: &settingsdomain.ProviderMuseRegistrationConfig{
+				EmailProvider: reg.EmailProvider, OmniMailBaseURL: reg.OmniMailBaseURL,
+				OmniMailEmail: reg.OmniMailEmail, OmniMailPassword: reg.OmniMailPassword,
+				OmniMailDomain: reg.OmniMailDomain, ICloudForwardMailbox: reg.ICloudForwardMailbox,
+				ICloudAccountID: reg.ICloudAccountID, InviteCodes: slices.Clone(reg.InviteCodes),
+				DefaultLang: reg.DefaultLang, DefaultRegion: reg.DefaultRegion,
+				OTPTimeout: reg.OTPTimeout.Value(), SessionTTL: reg.SessionTTL.Value(),
+				MaxConcurrent: reg.MaxConcurrent,
+				FalcoEnabled:  reg.FalcoEnabled, CaaEnabled: reg.CaaEnabled,
+			},
+		},
 		Batch: settingsdomain.BatchConfig{
 			ImportConcurrency: value.Batch.ImportConcurrency, ConversionConcurrency: value.Batch.ConversionConcurrency,
 			SyncConcurrency: value.Batch.SyncConcurrency, RefreshConcurrency: value.Batch.RefreshConcurrency,
@@ -559,6 +609,36 @@ func mergeEditable(current config.Config, input EditableConfig) (config.Config, 
 	next.Provider.Muse.UseBrowser = input.ProviderMuse.UseBrowser
 	next.Provider.Muse.BrowserURL = strings.TrimSpace(input.ProviderMuse.BrowserURL)
 	next.Provider.Muse.MaxPages = input.ProviderMuse.MaxPages
+	if in := input.ProviderMuse.Registration; in != (ProviderMuseRegistrationConfig{}) {
+		reg := config.MuseRegistrationConfig{
+			EmailProvider: strings.ToLower(strings.TrimSpace(in.EmailProvider)), OmniMailBaseURL: strings.TrimSpace(in.OmniMailBaseURL),
+			OmniMailEmail: strings.TrimSpace(in.OmniMailEmail), OmniMailPassword: in.OmniMailPassword,
+			OmniMailDomain: strings.TrimSpace(in.OmniMailDomain), ICloudForwardMailbox: strings.TrimSpace(in.ICloudForwardMailbox),
+			ICloudAccountID: strings.TrimSpace(in.ICloudAccountID), DefaultLang: strings.TrimSpace(in.DefaultLang),
+			DefaultRegion: strings.TrimSpace(in.DefaultRegion), MaxConcurrent: in.MaxConcurrent,
+			FalcoEnabled: in.FalcoEnabled, CaaEnabled: in.CaaEnabled,
+		}
+		previous := current.Provider.Muse.Registration
+		switch {
+		case in.ClearOmniMailPassword && in.OmniMailPassword != "":
+			return config.Config{}, errors.New("不能同时清除并设置 OmniMail 密码")
+		case !in.ClearOmniMailPassword && in.OmniMailPassword == "" && previous.OmniMailPassword != "":
+			if strings.TrimRight(reg.OmniMailBaseURL, "/") != strings.TrimRight(strings.TrimSpace(previous.OmniMailBaseURL), "/") ||
+				reg.OmniMailEmail != strings.TrimSpace(previous.OmniMailEmail) {
+				return config.Config{}, errors.New("修改 OmniMail 地址或登录邮箱时，请重新输入密码或清除已保存的密码")
+			}
+			reg.OmniMailPassword = previous.OmniMailPassword
+		}
+		seen := map[string]bool{}
+		for _, line := range strings.FieldsFunc(in.InviteCodes, func(r rune) bool { return r == '\n' || r == '\r' || r == ',' || r == ';' || r == ' ' || r == '\t' }) {
+			code := strings.TrimSpace(line)
+			if code != "" && !seen[code] {
+				seen[code] = true
+				reg.InviteCodes = append(reg.InviteCodes, code)
+			}
+		}
+		next.Provider.Muse.Registration = reg
+	}
 	next.Batch = config.BatchConfig{
 		ImportConcurrency: input.Batch.ImportConcurrency, ConversionConcurrency: input.Batch.ConversionConcurrency,
 		SyncConcurrency: input.Batch.SyncConcurrency, RefreshConcurrency: input.Batch.RefreshConcurrency,
@@ -593,43 +673,49 @@ func mergeEditable(current config.Config, input EditableConfig) (config.Config, 
 	next.Accounts.AutoCleanIncludeDisabled = input.Accounts.AutoCleanIncludeDisabled
 
 	type durationInput struct {
-		path  string
-		value string
-		set   func(config.Duration)
+		path   string
+		value  string
+		target *config.Duration
 	}
 	durations := []durationInput{
-		{"routing.stickyTTL", input.Routing.StickyTTL, func(value config.Duration) { next.Routing.StickyTTL = value }},
-		{"routing.cooldownBase", input.Routing.CooldownBase, func(value config.Duration) { next.Routing.CooldownBase = value }},
-		{"routing.cooldownMax", input.Routing.CooldownMax, func(value config.Duration) { next.Routing.CooldownMax = value }},
-		{"routing.capacityWait", input.Routing.CapacityWait, func(value config.Duration) { next.Routing.CapacityWait = value }},
-		{"providerWeb.quotaTimeout", input.ProviderWeb.QuotaTimeout, func(value config.Duration) { next.Provider.Web.QuotaTimeout = value }},
-		{"providerWeb.chatTimeout", input.ProviderWeb.ChatTimeout, func(value config.Duration) { next.Provider.Web.ChatTimeout = value }},
-		{"providerWeb.imageTimeout", input.ProviderWeb.ImageTimeout, func(value config.Duration) { next.Provider.Web.ImageTimeout = value }},
-		{"providerWeb.videoTimeout", input.ProviderWeb.VideoTimeout, func(value config.Duration) { next.Provider.Web.VideoTimeout = value }},
-		{"providerWeb.recoveryBackoffBase", input.ProviderWeb.RecoveryBackoffBase, func(value config.Duration) { next.Provider.Web.RecoveryBackoffBase = value }},
-		{"providerWeb.recoveryBackoffMax", input.ProviderWeb.RecoveryBackoffMax, func(value config.Duration) { next.Provider.Web.RecoveryBackoffMax = value }},
-		{"providerConsole.chatTimeout", input.ProviderConsole.ChatTimeout, func(value config.Duration) { next.Provider.Console.ChatTimeout = value }},
-		{"providerAdobe.timeout", input.ProviderAdobe.Timeout, func(value config.Duration) { next.Provider.Adobe.Timeout = value }},
-		{"media.cleanupInterval", input.Media.CleanupInterval, func(value config.Duration) { next.Media.CleanupInterval = value }},
-		{"batch.randomDelay", input.Batch.RandomDelay, func(value config.Duration) { next.Batch.RandomDelay = value }},
-		{"providerBuild.responseHeaderTimeout", input.ProviderBuild.ResponseHeaderTimeout, func(value config.Duration) { next.Provider.Build.ResponseHeaderTimeout = value }},
-		{"providerBuild.streamIdleTimeout", input.ProviderBuild.StreamIdleTimeout, func(value config.Duration) { next.Provider.Build.StreamIdleTimeout = value }},
-		{"providerWeb.streamIdleTimeout", input.ProviderWeb.StreamIdleTimeout, func(value config.Duration) { next.Provider.Web.StreamIdleTimeout = value }},
-		{"providerConsole.streamIdleTimeout", input.ProviderConsole.StreamIdleTimeout, func(value config.Duration) { next.Provider.Console.StreamIdleTimeout = value }},
-		{"providerWeb.clearanceTimeout", input.ProviderWeb.ClearanceTimeout, func(value config.Duration) { next.Provider.Web.ClearanceTimeout = value }},
-		{"providerWeb.clearanceRefresh", input.ProviderWeb.ClearanceRefresh, func(value config.Duration) { next.Provider.Web.ClearanceRefresh = value }},
-		{"accounts.autoCleanReauthInterval", input.Accounts.AutoCleanReauthInterval, func(value config.Duration) { next.Accounts.AutoCleanReauthInterval = value }},
-		{"accounts.autoCleanReauthMinAge", input.Accounts.AutoCleanReauthMinAge, func(value config.Duration) { next.Accounts.AutoCleanReauthMinAge = value }},
+		{"routing.stickyTTL", input.Routing.StickyTTL, &next.Routing.StickyTTL},
+		{"routing.cooldownBase", input.Routing.CooldownBase, &next.Routing.CooldownBase},
+		{"routing.cooldownMax", input.Routing.CooldownMax, &next.Routing.CooldownMax},
+		{"routing.capacityWait", input.Routing.CapacityWait, &next.Routing.CapacityWait},
+		{"providerWeb.quotaTimeout", input.ProviderWeb.QuotaTimeout, &next.Provider.Web.QuotaTimeout},
+		{"providerWeb.chatTimeout", input.ProviderWeb.ChatTimeout, &next.Provider.Web.ChatTimeout},
+		{"providerWeb.imageTimeout", input.ProviderWeb.ImageTimeout, &next.Provider.Web.ImageTimeout},
+		{"providerWeb.videoTimeout", input.ProviderWeb.VideoTimeout, &next.Provider.Web.VideoTimeout},
+		{"providerWeb.recoveryBackoffBase", input.ProviderWeb.RecoveryBackoffBase, &next.Provider.Web.RecoveryBackoffBase},
+		{"providerWeb.recoveryBackoffMax", input.ProviderWeb.RecoveryBackoffMax, &next.Provider.Web.RecoveryBackoffMax},
+		{"providerConsole.chatTimeout", input.ProviderConsole.ChatTimeout, &next.Provider.Console.ChatTimeout},
+		{"providerAdobe.timeout", input.ProviderAdobe.Timeout, &next.Provider.Adobe.Timeout},
+		{"media.cleanupInterval", input.Media.CleanupInterval, &next.Media.CleanupInterval},
+		{"batch.randomDelay", input.Batch.RandomDelay, &next.Batch.RandomDelay},
+		{"providerBuild.responseHeaderTimeout", input.ProviderBuild.ResponseHeaderTimeout, &next.Provider.Build.ResponseHeaderTimeout},
+		{"providerBuild.streamIdleTimeout", input.ProviderBuild.StreamIdleTimeout, &next.Provider.Build.StreamIdleTimeout},
+		{"providerWeb.streamIdleTimeout", input.ProviderWeb.StreamIdleTimeout, &next.Provider.Web.StreamIdleTimeout},
+		{"providerConsole.streamIdleTimeout", input.ProviderConsole.StreamIdleTimeout, &next.Provider.Console.StreamIdleTimeout},
+		{"providerWeb.clearanceTimeout", input.ProviderWeb.ClearanceTimeout, &next.Provider.Web.ClearanceTimeout},
+		{"providerWeb.clearanceRefresh", input.ProviderWeb.ClearanceRefresh, &next.Provider.Web.ClearanceRefresh},
+		{"accounts.autoCleanReauthInterval", input.Accounts.AutoCleanReauthInterval, &next.Accounts.AutoCleanReauthInterval},
+		{"accounts.autoCleanReauthMinAge", input.Accounts.AutoCleanReauthMinAge, &next.Accounts.AutoCleanReauthMinAge},
 	}
 	if input.Routing.ImageCapacityWait != "" {
-		durations = append(durations, durationInput{"routing.imageCapacityWait", input.Routing.ImageCapacityWait, func(value config.Duration) { next.Routing.ImageCapacityWait = value }})
+		durations = append(durations, durationInput{"routing.imageCapacityWait", input.Routing.ImageCapacityWait, &next.Routing.ImageCapacityWait})
+	}
+	if v := strings.TrimSpace(input.ProviderMuse.Registration.OTPTimeout); v != "" {
+		durations = append(durations, durationInput{"providerMuse.registration.otpTimeout", v, &next.Provider.Muse.Registration.OTPTimeout})
+	}
+	if v := strings.TrimSpace(input.ProviderMuse.Registration.SessionTTL); v != "" {
+		durations = append(durations, durationInput{"providerMuse.registration.sessionTTL", v, &next.Provider.Muse.Registration.SessionTTL})
 	}
 	for _, item := range durations {
 		value, err := time.ParseDuration(strings.TrimSpace(item.value))
 		if err != nil {
 			return config.Config{}, fmt.Errorf("%s 必须是有效时长", item.path)
 		}
-		item.set(config.Duration(value))
+		*item.target = config.Duration(value)
 	}
 	// Enforce the relationship only for new writes. Persisted settings from an
 	// older version remain loadable during rolling upgrades, while an admin can
@@ -647,6 +733,17 @@ func mergeEditable(current config.Config, input EditableConfig) (config.Config, 
 }
 
 func toEditable(cfg config.Config) EditableConfig {
+	reg := cfg.Provider.Muse.Registration
+	if reg.OTPTimeout == 0 {
+		reg.OTPTimeout = config.Duration(settingsdomain.DefaultMuseOTPTimeout)
+	}
+	if reg.SessionTTL == 0 {
+		reg.SessionTTL = config.Duration(settingsdomain.DefaultMuseSessionTTL)
+	}
+	reg.EmailProvider = settingsdomain.NormalizeMuseEmailProvider(reg.EmailProvider)
+	if reg.EmailProvider == "" {
+		reg.EmailProvider = "manual"
+	}
 	return EditableConfig{
 		Server: ServerConfig{MaxConcurrentRequests: cfg.Server.MaxConcurrentRequests},
 		ProviderBuild: ProviderBuildConfig{
@@ -673,7 +770,19 @@ func toEditable(cfg config.Config) EditableConfig {
 		},
 		ProviderChatGPT: ProviderChatGPTConfig(cfg.Provider.ChatGPT),
 		ProviderAdobe:   ProviderAdobeConfig{SherlockMintAPI: cfg.Provider.Adobe.SherlockMintAPI, Timeout: cfg.Provider.Adobe.Timeout.String()},
-		ProviderMuse:    ProviderMuseConfig{UseBrowser: cfg.Provider.Muse.UseBrowser, BrowserURL: cfg.Provider.Muse.BrowserURL, MaxPages: cfg.Provider.Muse.MaxPages},
+		ProviderMuse: ProviderMuseConfig{
+			UseBrowser: cfg.Provider.Muse.UseBrowser, BrowserURL: cfg.Provider.Muse.BrowserURL, MaxPages: cfg.Provider.Muse.MaxPages,
+			Registration: ProviderMuseRegistrationConfig{
+				EmailProvider: reg.EmailProvider, OmniMailBaseURL: reg.OmniMailBaseURL,
+				OmniMailEmail: reg.OmniMailEmail, OmniMailPasswordConfigured: reg.OmniMailPassword != "",
+				OmniMailDomain: reg.OmniMailDomain, ICloudForwardMailbox: reg.ICloudForwardMailbox,
+				ICloudAccountID: reg.ICloudAccountID, InviteCodes: strings.Join(reg.InviteCodes, "\n"),
+				DefaultLang: reg.DefaultLang, DefaultRegion: reg.DefaultRegion,
+				OTPTimeout: reg.OTPTimeout.String(), SessionTTL: reg.SessionTTL.String(),
+				MaxConcurrent: reg.MaxConcurrent,
+				FalcoEnabled:  reg.FalcoEnabled, CaaEnabled: reg.CaaEnabled,
+			},
+		},
 		Batch: BatchConfig{
 			ImportConcurrency: cfg.Batch.ImportConcurrency, ConversionConcurrency: cfg.Batch.ConversionConcurrency,
 			SyncConcurrency: cfg.Batch.SyncConcurrency, RefreshConcurrency: cfg.Batch.RefreshConcurrency,

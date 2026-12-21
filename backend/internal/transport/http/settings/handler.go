@@ -112,10 +112,49 @@ type providerAdobeConfigDTO struct {
 	Timeout         string `json:"timeout"`
 }
 
+type providerMuseRegistrationConfigDTO struct {
+	EmailProvider              string `json:"emailProvider"`
+	OmniMailBaseURL            string `json:"omnimailBaseURL"`
+	OmniMailEmail              string `json:"omnimailEmail"`
+	OmniMailPassword           string `json:"omnimailPassword,omitempty"`
+	OmniMailPasswordConfigured bool   `json:"omnimailPasswordConfigured"`
+	ClearOmniMailPassword      bool   `json:"clearOmnimailPassword,omitempty"`
+	OmniMailDomain             string `json:"omnimailDomain"`
+	ICloudForwardMailbox       string `json:"icloudForwardMailbox"`
+	ICloudAccountID            string `json:"icloudAccountID"`
+	InviteCodes                string `json:"inviteCodes"`
+	DefaultLang                string `json:"defaultLang"`
+	DefaultRegion              string `json:"defaultRegion"`
+	OTPTimeout                 string `json:"otpTimeout"`
+	SessionTTL                 string `json:"sessionTTL"`
+	MaxConcurrent              int    `json:"maxConcurrent"`
+	FalcoEnabled               bool   `json:"falcoEnabled"`
+	CaaEnabled                 bool   `json:"caaEnabled"`
+}
+
 type providerMuseConfigDTO struct {
-	UseBrowser bool   `json:"useBrowser"`
-	BrowserURL string `json:"browserURL"`
-	MaxPages   int    `json:"maxPages"`
+	UseBrowser   bool                              `json:"useBrowser"`
+	BrowserURL   string                            `json:"browserURL"`
+	MaxPages     int                               `json:"maxPages"`
+	Registration providerMuseRegistrationConfigDTO `json:"registration"`
+}
+
+func museConfigToDTO(value settingsapp.ProviderMuseConfig) providerMuseConfigDTO {
+	reg := providerMuseRegistrationConfigDTO(value.Registration)
+	reg.OmniMailPasswordConfigured = reg.OmniMailPasswordConfigured || reg.OmniMailPassword != ""
+	reg.OmniMailPassword = ""
+	reg.ClearOmniMailPassword = false
+	return providerMuseConfigDTO{
+		UseBrowser: value.UseBrowser, BrowserURL: value.BrowserURL, MaxPages: value.MaxPages, Registration: reg,
+	}
+}
+
+func museDTOToApp(value providerMuseConfigDTO) settingsapp.ProviderMuseConfig {
+	reg := settingsapp.ProviderMuseRegistrationConfig(value.Registration)
+	reg.OmniMailPasswordConfigured = false // Derived from stored credentials, never trusted from the request.
+	return settingsapp.ProviderMuseConfig{
+		UseBrowser: value.UseBrowser, BrowserURL: value.BrowserURL, MaxPages: value.MaxPages, Registration: reg,
+	}
 }
 
 type mediaConfigDTO struct {
@@ -231,13 +270,15 @@ type updateRequest struct {
 }
 
 func (h *Handler) get(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	response.Success(c, http.StatusOK, newSettingsResponse(h.service.Get()))
 }
 
 func (h *Handler) update(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	var request updateRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
-		response.Error(c, http.StatusBadRequest, "invalidRequest", "请求参数无效: "+err.Error())
+		response.Error(c, http.StatusBadRequest, "invalidRequest", "请求参数无效")
 		return
 	}
 	result, err := h.service.Update(c.Request.Context(), request.Revision, request.Config.toApplication())
@@ -283,7 +324,7 @@ func (value settingsConfigDTO) toApplication() settingsapp.EditableConfig {
 		},
 		ProviderChatGPT: settingsapp.ProviderChatGPTConfig(value.ProviderChatGPT),
 		ProviderAdobe:   settingsapp.ProviderAdobeConfig(value.ProviderAdobe),
-		ProviderMuse:    settingsapp.ProviderMuseConfig(value.ProviderMuse),
+		ProviderMuse:    museDTOToApp(value.ProviderMuse),
 		Batch: settingsapp.BatchConfig{
 			ImportConcurrency: value.Batch.ImportConcurrency, ConversionConcurrency: value.Batch.ConversionConcurrency,
 			SyncConcurrency: value.Batch.SyncConcurrency, RefreshConcurrency: value.Batch.RefreshConcurrency,
@@ -362,7 +403,7 @@ func newSettingsResponse(value settingsapp.Snapshot) settingsResponse {
 				CloudflareClearance: config.ProviderChatGPT.CloudflareClearance,
 			},
 			ProviderAdobe: providerAdobeConfigDTO(config.ProviderAdobe),
-			ProviderMuse:  providerMuseConfigDTO(config.ProviderMuse),
+			ProviderMuse:  museConfigToDTO(config.ProviderMuse),
 			Batch: batchConfigDTO{
 				ImportConcurrency: config.Batch.ImportConcurrency, ConversionConcurrency: config.Batch.ConversionConcurrency,
 				SyncConcurrency: config.Batch.SyncConcurrency, RefreshConcurrency: config.Batch.RefreshConcurrency,

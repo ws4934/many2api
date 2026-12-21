@@ -43,12 +43,8 @@ type authStartResponse struct {
 	AuthorizeURL            string    `json:"authorizeUrl,omitempty"`
 }
 
-func (h *Handler) startAuthorization(c *gin.Context) {
+func (h *Handler) startAuthorization(c *gin.Context, adminID uint64) {
 	providerValue, ok := h.pathProvider(c)
-	if !ok {
-		return
-	}
-	adminID, ok := currentAdminID(c)
 	if !ok {
 		return
 	}
@@ -65,12 +61,8 @@ func (h *Handler) startAuthorization(c *gin.Context) {
 }
 
 // completeAuthorization polls a device login (empty body) or finishes a redirect login with {callbackUrl}.
-func (h *Handler) completeAuthorization(c *gin.Context) {
+func (h *Handler) completeAuthorization(c *gin.Context, adminID uint64) {
 	providerValue, ok := h.pathProvider(c)
-	if !ok {
-		return
-	}
-	adminID, ok := currentAdminID(c)
 	if !ok {
 		return
 	}

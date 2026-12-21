@@ -1,6 +1,9 @@
 package settings
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 const (
 	DefaultBuildResponseHeaderTimeout = 5 * time.Minute
@@ -15,6 +18,9 @@ const (
 	DefaultConsoleStreamIdleTimeout = 2 * time.Minute
 	MinProviderStreamIdleTimeout    = 30 * time.Second
 	MaxProviderStreamIdleTimeout    = 10 * time.Minute
+
+	DefaultMuseOTPTimeout = 3 * time.Minute
+	DefaultMuseSessionTTL = 20 * time.Minute
 
 	DefaultWebFreeVideoDurationCap = 6
 	MinWebFreeVideoDurationCap     = 1
@@ -68,11 +74,43 @@ type ProviderAdobeConfig struct {
 	Timeout         time.Duration
 }
 
+// NormalizeMuseEmailProvider resolves old names without replacing a missing override.
+func NormalizeMuseEmailProvider(value string) string {
+	switch name := strings.ToLower(strings.TrimSpace(value)); name {
+	case "custom", "gmail":
+		return "manual"
+	case "private":
+		return "icloud"
+	default:
+		return name
+	}
+}
+
+// ProviderMuseRegistrationConfig holds editable Muse registration settings.
+type ProviderMuseRegistrationConfig struct {
+	EmailProvider        string
+	OmniMailBaseURL      string
+	OmniMailEmail        string
+	OmniMailPassword     string `json:",omitempty"`
+	OmniMailDomain       string
+	ICloudForwardMailbox string
+	ICloudAccountID      string
+	InviteCodes          []string
+	DefaultLang          string
+	DefaultRegion        string
+	OTPTimeout           time.Duration
+	SessionTTL           time.Duration
+	MaxConcurrent        int
+	FalcoEnabled         bool
+	CaaEnabled           bool
+}
+
 // ProviderMuseConfig 仅包含可在线编辑的 Muse 参数，订阅接口 ID 由部署配置指定。
 type ProviderMuseConfig struct {
-	UseBrowser bool
-	BrowserURL string
-	MaxPages   int
+	UseBrowser   bool
+	BrowserURL   string
+	MaxPages     int
+	Registration *ProviderMuseRegistrationConfig
 }
 
 // ProviderChatGPTConfig 定义 ChatGPT Provider 的运行参数，字段与 config.ChatGPTProviderConfig 一一对应。

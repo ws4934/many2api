@@ -11,7 +11,6 @@ import (
 	accountapp "github.com/chenyme/grok2api/backend/internal/application/account"
 	accountsyncapp "github.com/chenyme/grok2api/backend/internal/application/accountsync"
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
-	admindomain "github.com/chenyme/grok2api/backend/internal/domain/admin"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 	"github.com/chenyme/grok2api/backend/internal/shared/response"
 	"github.com/chenyme/grok2api/backend/internal/transport/http/middleware"
@@ -58,8 +57,8 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 	router.POST("/accounts/chatgpt/:id/memory", h.memory)
 	// Provider-keyed routes live under the catalog resource; /accounts/:provider would clash with /accounts/:id.
 	router.POST("/providers/:provider/accounts/import", h.importAuth)
-	router.POST("/providers/:provider/accounts/auth/start", h.startAuthorization)
-	router.POST("/providers/:provider/accounts/auth/:sessionId/complete", h.completeAuthorization)
+	router.POST("/providers/:provider/accounts/auth/start", middleware.WithAdminID(h.startAuthorization))
+	router.POST("/providers/:provider/accounts/auth/:sessionId/complete", middleware.WithAdminID(h.completeAuthorization))
 	router.POST("/providers/:provider/accounts/refresh-quotas", h.refreshProviderQuotas)
 	router.POST("/accounts/web/convert-to-build", h.convertWebToBuild)
 	router.POST("/accounts/web/sync-to-console", h.syncWebToConsole)
@@ -140,16 +139,6 @@ func (h *Handler) registeredProvider(c *gin.Context, value accountdomain.Provide
 		return false
 	}
 	return true
-}
-
-func currentAdminID(c *gin.Context) (uint64, bool) {
-	value, _ := c.Get(middleware.AdminKey)
-	adminValue, ok := value.(admindomain.Admin)
-	if !ok || adminValue.ID == 0 {
-		response.Error(c, http.StatusUnauthorized, "adminUnauthorized", "管理员登录已失效")
-		return 0, false
-	}
-	return adminValue.ID, true
 }
 
 func (h *Handler) validateProviderIDs(c *gin.Context, ids []uint64, providerValue string) bool {

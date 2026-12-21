@@ -9,6 +9,7 @@ import (
 
 	"github.com/chenyme/grok2api/backend/internal/application/adminauth"
 	clientkeyapp "github.com/chenyme/grok2api/backend/internal/application/clientkey"
+	admindomain "github.com/chenyme/grok2api/backend/internal/domain/admin"
 	"github.com/chenyme/grok2api/backend/internal/shared/response"
 	"github.com/chenyme/grok2api/backend/internal/transport/http/adminsession"
 	"github.com/gin-gonic/gin"
@@ -38,6 +39,19 @@ func AdminAuth(service *adminauth.Service) gin.HandlerFunc {
 		}
 		c.Set(AdminKey, value)
 		c.Next()
+	}
+}
+
+// WithAdminID supplies the authenticated owner to session-scoped handlers.
+func WithAdminID(next func(*gin.Context, uint64)) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		value, _ := c.Get(AdminKey)
+		admin, _ := value.(admindomain.Admin)
+		if admin.ID == 0 {
+			response.Error(c, http.StatusUnauthorized, "adminUnauthorized", "管理员登录已失效")
+			return
+		}
+		next(c, admin.ID)
 	}
 }
 

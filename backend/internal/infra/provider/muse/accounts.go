@@ -155,12 +155,16 @@ func parseCookieHeader(header string) []cookie {
 	return jar
 }
 
+func outsideMuse(value cookie) bool {
+	domain := strings.ToLower(strings.TrimPrefix(value.Domain, "."))
+	return value.Name == "" || (value.Domain != "" && domain != "muse.ai" && !strings.HasSuffix(domain, ".muse.ai"))
+}
+
 // museCookies keeps only muse.ai cookies, last one wins per name and domain.
 func museCookies(jar []cookie) []cookie {
 	var out []cookie
 	for _, value := range jar {
-		domain := strings.ToLower(strings.TrimPrefix(value.Domain, "."))
-		if value.Name == "" || (domain != "" && domain != "muse.ai" && !strings.HasSuffix(domain, ".muse.ai")) {
+		if outsideMuse(value) {
 			continue
 		}
 		if value.Domain == "" {
@@ -192,13 +196,20 @@ func upsertCookie(jar []cookie, value cookie) []cookie {
 	return append(jar, value)
 }
 
-// MarshalCredentials exports one JSON line per account with its cookie jar.
+// A Muse download is not a backup of other providers' login sessions.
+// Keep the allowlist independent of future fields added to encrypted state.
+func (*Adapter) ExportableCredentialState(state map[string]string) map[string]string {
+	return map[string]string{stateBrowser: state[stateBrowser], "bound_email": state["bound_email"]}
+}
+
+// MarshalCredentials encodes one JSON line per account. Account downloads
+// must apply ExportableCredentialState before passing their seeds here.
 func (a *Adapter) MarshalCredentials(values []provider.CredentialSeed) ([]byte, error) {
 	var builder strings.Builder
 	for _, seed := range values {
-		var jar []cookie
-		if err := json.Unmarshal([]byte(seed.RefreshToken), &jar); err != nil {
-			return nil, fmt.Errorf("decode muse cookie jar: %w", err)
+		jar, err := decodeMuseJar(seed.RefreshToken)
+		if err != nil {
+			return nil, err
 		}
 		encoded, err := json.Marshal(importRecord{Cookies: jar, Name: seed.Name, Email: seed.Email, Browser: seed.State[stateBrowser]})
 		if err != nil {
@@ -215,8 +226,8 @@ func (a *Adapter) MarshalCredentials(values []provider.CredentialSeed) ([]byte, 
 // account's browser identity: the imported one, else the existing account's,
 // else a random one.
 func (a *Adapter) PrepareImportedCredential(ctx context.Context, seed provider.CredentialSeed) (provider.CredentialSeed, error) {
-	var jar []cookie
-	if err := json.Unmarshal([]byte(seed.RefreshToken), &jar); err != nil || cookieValue(jar, cookieSession) == "" {
+	jar, err := decodeMuseJar(seed.RefreshToken)
+	if err != nil || cookieValue(jar, cookieSession) == "" {
 		return seed, &provider.CredentialRefreshError{Status: http.StatusBadRequest, Code: "muse_cookie_invalid", Message: "缺少 Muse 登录 Cookie（hatch_sess）"}
 	}
 	pending := a.pendingCredential(ctx, seed.SourceKey)

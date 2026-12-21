@@ -161,6 +161,29 @@ type MuseProviderConfig struct {
 	BrowserURL string `yaml:"browserURL"`
 	// MaxPages caps concurrent browser pages (one per Muse request); 0 means 2.
 	MaxPages int `yaml:"maxPages"`
+	// Registration configures the pure-HTTP muse.ai account registration flow.
+	Registration MuseRegistrationConfig `yaml:"registration"`
+}
+
+// MuseRegistrationConfig configures email channels, invite codes and session
+// limits for Muse registration. OmniMail credentials are deployment secrets.
+type MuseRegistrationConfig struct {
+	EmailProvider        string   `yaml:"emailProvider"`
+	OmniMailBaseURL      string   `yaml:"omnimailBaseURL"`
+	OmniMailEmail        string   `yaml:"omnimailEmail"`
+	OmniMailPassword     string   `yaml:"omnimailPassword"`
+	OmniMailDomain       string   `yaml:"omnimailDomain"`
+	ICloudForwardMailbox string   `yaml:"icloudForwardMailbox"`
+	ICloudAccountID      string   `yaml:"icloudAccountID"`
+	InviteCodes          []string `yaml:"inviteCodes"`
+	DefaultLang          string   `yaml:"defaultLang"`
+	DefaultRegion        string   `yaml:"defaultRegion"`
+	OTPTimeout           Duration `yaml:"otpTimeout"`
+	SessionTTL           Duration `yaml:"sessionTTL"`
+	MaxConcurrent        int      `yaml:"maxConcurrent"`
+	// FalcoEnabled/CaaEnabled opt into the optional muse.ai behavior/funnel telemetry.
+	FalcoEnabled bool `yaml:"falcoEnabled"`
+	CaaEnabled   bool `yaml:"caaEnabled"`
 }
 
 // AdobeProviderConfig holds the Adobe Firefly provider runtime settings.
@@ -717,6 +740,9 @@ func (c Config) Validate() error {
 	if c.Provider.Muse.MaxPages < 0 || c.Provider.Muse.MaxPages > 16 {
 		return errors.New("provider.muse.maxPages 必须为 0（默认 2）或在 1 到 16 之间")
 	}
+	if err := validateMuseRegistration(c.Provider.Muse.Registration); err != nil {
+		return err
+	}
 	// 0 表示默认 60 秒。
 	if timeout := c.Provider.Adobe.Timeout.Value(); timeout != 0 && (timeout < 5*time.Second || timeout > 30*time.Minute) {
 		return errors.New("provider.adobe.timeout 必须为 0（默认 60 秒）或在 5 秒到 30 分钟之间")
@@ -802,6 +828,29 @@ func (c Config) Validate() error {
 	}
 	if len(c.Accounts.BuildForbiddenReauthCodes) == 0 {
 		return errors.New("accounts.buildForbiddenReauthCodes 至少需要一个错误码")
+	}
+	return nil
+}
+
+func validateMuseRegistration(reg MuseRegistrationConfig) error {
+	switch settingsdomain.NormalizeMuseEmailProvider(reg.EmailProvider) {
+	case "", "manual", "omnimail", "icloud":
+	default:
+		return errors.New("provider.muse.registration.emailProvider 必须为 manual、omnimail 或 icloud")
+	}
+	if strings.TrimSpace(reg.OmniMailBaseURL) != "" {
+		if err := ValidateServiceURL(reg.OmniMailBaseURL); err != nil {
+			return fmt.Errorf("provider.muse.registration.omnimailBaseURL 无效: %w", err)
+		}
+	}
+	if reg.MaxConcurrent < 0 || reg.MaxConcurrent > 16 {
+		return errors.New("provider.muse.registration.maxConcurrent 必须为 0 到 16")
+	}
+	if t := reg.OTPTimeout.Value(); t != 0 && (t < 30*time.Second || t > 15*time.Minute) {
+		return errors.New("provider.muse.registration.otpTimeout 必须为 0 或 30 秒到 15 分钟")
+	}
+	if t := reg.SessionTTL.Value(); t != 0 && (t < time.Minute || t > 2*time.Hour) {
+		return errors.New("provider.muse.registration.sessionTTL 必须为 0 或 1 分钟到 2 小时")
 	}
 	return nil
 }
@@ -990,7 +1039,10 @@ func defaultConfig() Config {
 			Console: ConsoleProviderConfig{BaseURL: "https://console.x.ai", ChatTimeout: Duration(5 * time.Minute), StreamIdleTimeout: Duration(settingsdomain.DefaultConsoleStreamIdleTimeout)},
 			ChatGPT: ChatGPTProviderConfig{OutputTokenLimit: DefaultChatGPTOutputTokenLimit, VisionTokens: DefaultChatGPTVisionTokens},
 			Adobe:   AdobeProviderConfig{SherlockMintAPI: "http://mint:8777", Timeout: Duration(60 * time.Second)},
-			Muse:    MuseProviderConfig{BrowserURL: "http://muse-browser:9222", MaxPages: 2},
+			Muse: MuseProviderConfig{BrowserURL: "http://muse-browser:9222", MaxPages: 2, Registration: MuseRegistrationConfig{
+				EmailProvider: "manual", DefaultLang: "en-SG", DefaultRegion: "SG",
+				OTPTimeout: Duration(settingsdomain.DefaultMuseOTPTimeout), SessionTTL: Duration(settingsdomain.DefaultMuseSessionTTL), MaxConcurrent: 2,
+			}},
 		},
 		Batch: BatchConfig{
 			ImportConcurrency: 25, ConversionConcurrency: 25, SyncConcurrency: 25,

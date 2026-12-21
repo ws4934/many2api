@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
 func TestRateAndConcurrencyLimits(t *testing.T) {
@@ -146,9 +147,11 @@ func TestDeviceSessionStoreCleansExpiredAndStaysBounded(t *testing.T) {
 	ctx := context.Background()
 	store := NewDeviceSessionStore()
 	now := time.Now().UTC()
-	if err := store.Create(ctx, account.AuthSession{ID: "expired", ExpiresAt: now.Add(-time.Minute)}); err != nil {
-		t.Fatal(err)
+	expired := account.AuthSession{ID: "expired", ExpiresAt: now.Add(-time.Minute)}
+	if err := store.Create(ctx, expired); err != repository.ErrNotFound {
+		t.Fatalf("creating expired session: %v", err)
 	}
+	store.sessions[expired.ID] = expired
 	for index := range maxDeviceSessions + 1 {
 		id := fmt.Sprintf("session-%d", index)
 		if err := store.Create(ctx, account.AuthSession{ID: id, ExpiresAt: now.Add(time.Duration(index+1) * time.Minute)}); err != nil {

@@ -347,12 +347,18 @@ func (s *DeviceSessionStore) Create(_ context.Context, value account.AuthSession
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
+	if !now.Before(value.ExpiresAt) {
+		return repository.ErrNotFound
+	}
 	for id, session := range s.sessions {
 		if !now.Before(session.ExpiresAt) {
 			delete(s.sessions, id)
 		}
 	}
-	if _, exists := s.sessions[value.ID]; !exists && len(s.sessions) >= maxDeviceSessions {
+	if _, exists := s.sessions[value.ID]; exists {
+		return repository.ErrConflict
+	}
+	if len(s.sessions) >= maxDeviceSessions {
 		var earliestID string
 		var earliestExpiry time.Time
 		for id, session := range s.sessions {
@@ -381,8 +387,13 @@ func (s *DeviceSessionStore) Get(_ context.Context, id string, now time.Time) (a
 func (s *DeviceSessionStore) Update(_ context.Context, value account.AuthSession) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.sessions[value.ID]; !ok {
+	current, ok := s.sessions[value.ID]
+	if !ok || !time.Now().Before(current.ExpiresAt) {
+		delete(s.sessions, value.ID)
 		return repository.ErrNotFound
+	}
+	if !current.SameBinding(value) {
+		return repository.ErrConflict
 	}
 	s.sessions[value.ID] = value
 	return nil

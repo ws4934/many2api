@@ -139,7 +139,7 @@ func TestProviderMuseSettingsWireShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), body[1:len(body)-1]) {
+	if !strings.Contains(string(data), `"providerMuse":{"useBrowser":true,"browserURL":"http://muse-browser:9222","maxPages":3,"registration":`) {
 		t.Fatalf("settings response providerMuse = %s", data)
 	}
 }
@@ -172,5 +172,20 @@ func TestImageWaitRoundTrip(t *testing.T) {
 	got := newSettingsResponse(settingsapp.Snapshot{Config: dto.toApplication()}).Config.Routing
 	if got.CapacityWait != "500ms" || got.ImageCapacityWait != "40s" {
 		t.Fatalf("wait settings: %+v", got)
+	}
+}
+
+func TestMusePasswordNeverReturned(t *testing.T) {
+	var dto settingsConfigDTO
+	if err := json.Unmarshal([]byte(`{"providerMuse":{"registration":{"omnimailPassword":"synthetic-marker","omnimailPasswordConfigured":true}}}`), &dto); err != nil {
+		t.Fatal(err)
+	}
+	input := dto.toApplication()
+	if reg := input.ProviderMuse.Registration; reg.OmniMailPassword != "synthetic-marker" || reg.OmniMailPasswordConfigured {
+		t.Fatal("lost password or trusted a client-supplied configured flag")
+	}
+	out, err := json.Marshal(newSettingsResponse(settingsapp.Snapshot{Config: input}))
+	if err != nil || strings.Contains(string(out), "synthetic-marker") || strings.Contains(string(out), `"omnimailPassword":`) || !strings.Contains(string(out), `"omnimailPasswordConfigured":true`) {
+		t.Fatal("password must be write-only", err)
 	}
 }

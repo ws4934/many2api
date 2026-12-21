@@ -647,25 +647,30 @@ func TestProviderMuseSettingsRoundTrip(t *testing.T) {
 	var applied config.Config
 	service := NewService(cfg, time.Time{}, 0, repository, nil, func(next config.Config) { applied = next })
 	input := service.Get().Config
-	if input.ProviderMuse != (ProviderMuseConfig{BrowserURL: "http://muse-browser:9222", MaxPages: 2}) {
+	defaultRegistration := ProviderMuseRegistrationConfig{
+		EmailProvider: "manual", DefaultLang: "en-SG", DefaultRegion: "SG",
+		OTPTimeout: "3m", SessionTTL: "20m", MaxConcurrent: 2,
+	}
+	wantDefault := ProviderMuseConfig{BrowserURL: "http://muse-browser:9222", MaxPages: 2, Registration: defaultRegistration}
+	if input.ProviderMuse != wantDefault {
 		t.Fatalf("default providerMuse = %#v", input.ProviderMuse)
 	}
 	input.ProviderMuse = ProviderMuseConfig{UseBrowser: true, BrowserURL: " http://127.0.0.1:9222 ", MaxPages: 4}
-	want := config.MuseProviderConfig{SubscriptionActionID: cfg.Provider.Muse.SubscriptionActionID, UseBrowser: true, BrowserURL: "http://127.0.0.1:9222", MaxPages: 4}
+	want := config.MuseProviderConfig{Registration: cfg.Provider.Muse.Registration, SubscriptionActionID: cfg.Provider.Muse.SubscriptionActionID, UseBrowser: true, BrowserURL: "http://127.0.0.1:9222", MaxPages: 4}
 	if _, err := service.Update(context.Background(), 0, input); err != nil {
 		t.Fatal(err)
 	}
-	if applied.Provider.Muse != want {
+	if !reflect.DeepEqual(applied.Provider.Muse, want) {
 		t.Fatalf("applied = %#v", applied.Provider.Muse)
 	}
 	reloaded, _, _, err := LoadPersisted(context.Background(), cfg, repository)
-	if err != nil || reloaded.Provider.Muse != want {
+	if err != nil || !reflect.DeepEqual(reloaded.Provider.Muse, want) {
 		t.Fatalf("reloaded = %#v, err = %v", reloaded.Provider.Muse, err)
 	}
 	// Settings saved before Muse existed hold a zero section; it must load
 	// (empty address and 0 pages mean the defaults).
 	repository.value.ProviderMuse = settingsdomain.ProviderMuseConfig{}
-	if reloaded, _, _, err = LoadPersisted(context.Background(), cfg, repository); err != nil || reloaded.Provider.Muse != (config.MuseProviderConfig{SubscriptionActionID: cfg.Provider.Muse.SubscriptionActionID}) {
+	if reloaded, _, _, err = LoadPersisted(context.Background(), cfg, repository); err != nil || !reflect.DeepEqual(reloaded.Provider.Muse, config.MuseProviderConfig{Registration: cfg.Provider.Muse.Registration, SubscriptionActionID: cfg.Provider.Muse.SubscriptionActionID}) {
 		t.Fatalf("zero section: reloaded = %#v, err = %v", reloaded.Provider.Muse, err)
 	}
 }
@@ -676,6 +681,9 @@ func TestUpdateRejectsInvalidProviderMuse(t *testing.T) {
 		{BrowserURL: "ftp://muse-browser:9222", MaxPages: 2},
 		{BrowserURL: "http://muse-browser:9222", MaxPages: 17},
 		{BrowserURL: "http://muse-browser:9222", MaxPages: -1},
+		{Registration: ProviderMuseRegistrationConfig{OTPTimeout: "invalid"}},
+		{Registration: ProviderMuseRegistrationConfig{SessionTTL: "59s"}},
+		{Registration: ProviderMuseRegistrationConfig{OmniMailBaseURL: "https://example.org/?token=test"}},
 	} {
 		repository := &runtimeSettingsRepositoryStub{}
 		service := NewService(testConfig(t), time.Time{}, 0, repository, nil, nil)
@@ -839,5 +847,41 @@ func TestLegacyAttemptDefaultsOnly(t *testing.T) {
 		if loaded.Routing.MaxAttempts != tc.wantGeneral || loaded.Routing.VideoMaxAttempts != tc.wantVideo {
 			t.Fatalf("case=%+v got=%+v", tc, loaded.Routing)
 		}
+	}
+}
+
+func TestMusePasswordEdits(t *testing.T) {
+	cfg := testConfig(t)
+	reg := &cfg.Provider.Muse.Registration
+	reg.OmniMailEmail = "admin@example.com"
+	reg.OmniMailBaseURL = "https://mail.example.com"
+	reg.OmniMailPassword = "test-original"
+	reg.SessionTTL, reg.OTPTimeout = 0, 0
+	input := toEditable(cfg)
+	edit := &input.ProviderMuse.Registration
+	if edit.OmniMailPassword != "" || !edit.OmniMailPasswordConfigured || edit.OTPTimeout != "3m" || edit.SessionTTL != "20m" {
+		t.Fatal("password or duration defaults not normalized")
+	}
+	next, err := mergeEditable(cfg, input)
+	if err != nil || next.Provider.Muse.Registration.OmniMailPassword != reg.OmniMailPassword {
+		t.Fatal("blank field overwrote password", err)
+	}
+	edit.OmniMailBaseURL = "https://other.example.com"
+	if _, err := mergeEditable(cfg, input); err == nil {
+		t.Fatal("retained password sent to new destination")
+	}
+	edit.OmniMailPassword = "test-next"
+	next, err = mergeEditable(cfg, input)
+	if err != nil || next.Provider.Muse.Registration.OmniMailPassword != edit.OmniMailPassword {
+		t.Fatal("password was not replaced", err)
+	}
+	edit.ClearOmniMailPassword = true
+	if _, err := mergeEditable(cfg, input); err == nil {
+		t.Fatal("ambiguous password update accepted")
+	}
+	edit.OmniMailPassword = ""
+	next, err = mergeEditable(cfg, input)
+	if err != nil || next.Provider.Muse.Registration.OmniMailPassword != "" {
+		t.Fatal("password was not cleared", err)
 	}
 }

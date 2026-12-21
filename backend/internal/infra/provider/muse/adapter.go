@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -204,11 +205,17 @@ func (a *Adapter) jar(encrypted string) ([]cookie, error) {
 	if err != nil {
 		return nil, err
 	}
+	return decodeMuseJar(raw)
+}
+
+// Old records can contain cookies from several sites. Restrict them before
+// any header rendering, browser use or export, not only at import time.
+func decodeMuseJar(raw string) ([]cookie, error) {
 	var jar []cookie
 	if err := json.Unmarshal([]byte(raw), &jar); err != nil {
 		return nil, fmt.Errorf("decode muse cookie jar: %w", err)
 	}
-	return jar, nil
+	return slices.DeleteFunc(jar, outsideMuse), nil
 }
 
 func encodeJar(jar []cookie) (string, error) {
