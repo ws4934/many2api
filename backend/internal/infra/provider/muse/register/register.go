@@ -345,11 +345,13 @@ func (r *Registrar) doOnce(ctx context.Context, reg *RegistrationState, method, 
 	}
 	request.Header.Set("Sec-Ch-Prefers-Color-Scheme", "light")
 	switch kind {
-	case "html", "html_same", "html_cross":
+	case "html", "html_same", "html_site", "html_cross":
 		request.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7")
 		site := "none"
 		if kind == "html_same" {
 			site = "same-origin"
+		} else if kind == "html_site" {
+			site = "same-site"
 		} else if kind == "html_cross" {
 			site = "cross-site"
 		}
@@ -403,15 +405,7 @@ func (r *Registrar) doOnce(ctx context.Context, reg *RegistrationState, method, 
 		request.Header.Set("Referer", r.siteURL+"/")
 		request.Header.Del("Accept-Language")
 	}
-	cookieHost := request.URL.Hostname()
-	if r.cookieHost != "" {
-		cookieHost = r.cookieHost
-	}
-	cookieHeader := registrationCookieHeader(reg.Cookies, cookieHost)
-	if strings.HasPrefix(kind, "accountscenter") {
-		cookieHeader = metaCookieHeader(reg.Cookies)
-	}
-	if cookieHeader != "" {
+	if cookieHeader := r.requestCookieHeader(reg.Cookies, request.URL, kind); cookieHeader != "" {
 		request.Header.Set("Cookie", cookieHeader)
 	}
 	for k, v := range extra {
@@ -440,11 +434,11 @@ func (r *Registrar) doOnce(ctx context.Context, reg *RegistrationState, method, 
 	if reg.TaskProxy == nil {
 		r.egress.FeedbackForScope(ctx, scope, lease.NodeID, response.StatusCode, nil)
 	}
-	reg.Cookies = applyRegistrationSetCookies(reg.Cookies, response.Header.Values("Set-Cookie"), cookieHost, time.Now())
+	reg.Cookies = applyRegistrationSetCookies(reg.Cookies, response.Header.Values("Set-Cookie"), cmp.Or(r.cookieHost, request.URL.Hostname()), time.Now())
 	if readErr != nil {
 		return response, nil, readErr
 	}
-	if kind == "html" || kind == "html_same" || kind == "html_cross" || kind == "accountscenter_html" {
+	if kind == "html" || kind == "html_same" || kind == "html_site" || kind == "html_cross" || kind == "accountscenter_html" {
 		if user := parseFalcoUser(string(data)); user != nil {
 			reg.FalcoUser = user
 		}

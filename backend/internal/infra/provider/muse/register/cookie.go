@@ -1,9 +1,11 @@
 package register
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -75,7 +77,7 @@ func upsertRegistrationCookie(jar []cookie, value cookie) []cookie {
 	dropSameSession := registrationSessionCookie(value.Name) && (value.Domain == "muse.ai" || value.Domain == ".muse.ai")
 	out := jar[:0]
 	for _, existing := range jar {
-		if dropSameSession && existing.Name == value.Name {
+		if dropSameSession && existing.Name == value.Name && strings.TrimPrefix(existing.Domain, ".") == "muse.ai" {
 			continue
 		}
 		if existing.Name == value.Name && existing.Domain == value.Domain && existing.HostOnly == value.HostOnly && existing.Path == value.Path {
@@ -94,7 +96,7 @@ func removeRegistrationCookie(jar []cookie, name, domain string, hostOnly bool) 
 		}
 		// Deletions of __Host-/auth cookies are domain-specific; also remove a
 		// host-only duplicate with the same name when the server clears it.
-		if existing.Name == name && registrationSessionCookie(name) {
+		if existing.Name == name && registrationSessionCookie(name) && strings.TrimPrefix(existing.Domain, ".") == strings.TrimPrefix(domain, ".") {
 			continue
 		}
 		out = append(out, existing)
@@ -120,6 +122,12 @@ func applyRegistrationSetCookies(jar []cookie, lines []string, requestHost strin
 			item.Path = "/"
 		}
 		domain := strings.ToLower(strings.TrimPrefix(c.Domain, "."))
+		// The authentication host can set a cookie for itself or explicitly
+		// share it with muse.ai, never for another site or a public suffix.
+		if requestHost == "auth.muse.ai" && c.Domain != "" &&
+			((domain != requestHost && domain != "muse.ai") || strings.HasPrefix(c.Name, "__Host-")) {
+			continue
+		}
 		if c.Domain == "" {
 			domain = requestHost
 			item.HostOnly = true
@@ -155,8 +163,12 @@ func applyRegistrationSetCookies(jar []cookie, lines []string, requestHost strin
 	return jar
 }
 
-func registrationCookieHeader(jar []cookie, host string) string {
-	host = strings.ToLower(strings.TrimSpace(host))
+func (r *Registrar) requestCookieHeader(jar []cookie, target *url.URL, kind string) string {
+	if strings.HasPrefix(kind, "accountscenter") {
+		return metaCookieHeader(jar)
+	}
+	host := strings.ToLower(cmp.Or(r.cookieHost, target.Hostname()))
+	path := cmp.Or(target.EscapedPath(), "/")
 	now := time.Now().Unix()
 	parts := make([]string, 0, len(jar))
 	for _, c := range jar {
@@ -170,11 +182,14 @@ func registrationCookieHeader(jar []cookie, host string) string {
 		if domain == "" {
 			continue
 		}
-		if c.HostOnly {
+		if c.HostOnly || strings.HasPrefix(c.Name, "__Host-") {
 			if host != domain {
 				continue
 			}
 		} else if host != domain && !strings.HasSuffix(host, "."+domain) {
+			continue
+		}
+		if c.Path != "" && path != c.Path && !strings.HasPrefix(path, strings.TrimSuffix(c.Path, "/")+"/") {
 			continue
 		}
 		parts = append(parts, c.Name+"="+c.Value)

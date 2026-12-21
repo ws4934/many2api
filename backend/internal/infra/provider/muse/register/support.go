@@ -20,11 +20,13 @@ func cookieValue(jar []cookie, name string) string {
 	return ""
 }
 
+// The saved credential is replayed against muse.ai as one Cookie header.
+// A subdomain-only cookie must never override or accompany a main-site one.
 func museCookies(jar []cookie) []cookie {
 	var out []cookie
 	for _, value := range jar {
 		domain := strings.ToLower(strings.TrimPrefix(value.Domain, "."))
-		if value.Name == "" || (domain != "" && domain != "muse.ai" && !strings.HasSuffix(domain, ".muse.ai")) {
+		if value.Name == "" || (domain != "" && domain != "muse.ai") {
 			continue
 		}
 		if value.Domain == "" {

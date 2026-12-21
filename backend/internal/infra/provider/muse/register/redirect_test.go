@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	egressdomain "github.com/chenyme/grok2api/backend/internal/domain/egress"
 	infraegress "github.com/chenyme/grok2api/backend/internal/infra/egress"
@@ -74,6 +75,96 @@ func TestHomeRedirectsForRegisterAndLogin(t *testing.T) {
 			var problem *RegistrationError
 			if !errors.As(err, &problem) || problem.Code != "muse_restart_failed" || problem.Upstream == nil || problem.Upstream.Location != "/other" || requests.Load() != 5 {
 				t.Fatalf("unexpected result %v after %d calls", err, requests.Load())
+			}
+		})
+	}
+}
+
+func TestMuseAuthHomeRedirect(t *testing.T) {
+	r := &Registrar{}
+	start, _ := url.Parse("https://muse.ai/")
+	reg := &RegistrationState{Cookies: applyRegistrationSetCookies(nil, []string{
+		"hatch_sess=main; Secure; Path=/",
+		"lang=en; Domain=.muse.ai; Secure; Path=/",
+		"limited=one; Domain=.muse.ai; Secure; Path=/api",
+	}, "muse.ai", time.Now())}
+	const auth = "https://auth.muse.ai/aymh/"
+	steps := []struct{ target, cookies, location string }{
+		{start.String(), "hatch_sess=main; lang=en", auth},
+		{auth, "lang=en", "/aymh/"},
+		{auth, "lang=en; hatch_sess=auth", "https://muse.ai/ready"},
+		{"https://muse.ai/ready", "hatch_sess=main; lang=en", ""},
+	}
+	calls := 0
+	get := func(target, kind string, headers map[string]string) (*http.Response, []byte, error) {
+		if calls >= len(steps) || target != steps[calls].target {
+			t.Fatalf("unexpected hop %d: %s", calls, target)
+		}
+		u, _ := url.Parse(target)
+		if calls > 0 && (kind != "html_site" || len(headers) != 0) {
+			t.Fatalf("incorrect cross-origin headers at hop %d", calls)
+		}
+		if got := r.requestCookieHeader(reg.Cookies, u, kind); got != steps[calls].cookies {
+			t.Fatalf("incorrect cookie scope at hop %d: %s", calls, got)
+		}
+		if calls == 1 {
+			reg.Cookies = applyRegistrationSetCookies(reg.Cookies, []string{
+				"hatch_sess=; Max-Age=0; Path=/",
+				"hatch_sess=auth; Secure; Path=/",
+				"bad=one; Domain=.ai",
+				"bad=two; Domain=.meta.com",
+			}, u.Hostname(), time.Now())
+		}
+		location := steps[calls].location
+		calls++
+		if location == "" {
+			return &http.Response{StatusCode: 200}, []byte("home"), nil
+		}
+		return &http.Response{StatusCode: 307, Header: http.Header{"Location": {location}}}, nil, nil
+	}
+	resp, body, err := r.followPage(reg, start, "html", map[string]string{"Authorization": "fixture"}, get)
+	if err != nil || calls != len(steps) || resp.StatusCode != 200 || string(body) != "home" {
+		t.Fatalf("failed after %d hops: %v", calls, err)
+	}
+	if saved := museCookies(reg.Cookies); len(saved) != 3 || cookieValue(saved, cookieSession) != "main" || cookieValue(reg.Cookies, "bad") != "" {
+		t.Fatal("authentication cookies contaminated the primary credential")
+	}
+}
+
+func TestMuseAuthRedirectBoundary(t *testing.T) {
+	const home = "https://muse.ai/"
+	const auth = "https://auth.muse.ai/aymh/"
+	for _, tc := range []struct {
+		start, kind, target, code string
+	}{
+		{home, "html", "https://AUTH.MUSE.AI:443/", ""},
+		{home, "html", "https://auth.muse.ai.attacker.invalid/", "muse_redirect_external"},
+		{home, "html", "https://other.muse.ai/", "muse_redirect_external"},
+		{home, "html", "http://auth.muse.ai/", "muse_redirect_external"},
+		{home, "html", "https://auth.muse.ai:444/", "muse_redirect_external"},
+		{home, "html", "https://user@auth.muse.ai/", "muse_redirect_invalid"},
+		{home + "access", "html_same", auth, "muse_redirect_external"},
+		{"https://accountscenter.meta.com/", "accountscenter_html", auth, "muse_redirect_external"},
+		{"https://custom.invalid/", "html", auth, "muse_redirect_external"},
+	} {
+		t.Run(tc.start+"->"+tc.target, func(t *testing.T) {
+			start, _ := url.Parse(tc.start)
+			calls := 0
+			get := func(target, kind string, headers map[string]string) (*http.Response, []byte, error) {
+				calls++
+				if calls == 1 {
+					return &http.Response{StatusCode: 307, Header: http.Header{"Location": {tc.target}}}, nil, nil
+				}
+				return &http.Response{StatusCode: 200}, nil, nil
+			}
+			_, _, err := (&Registrar{}).followPage(&RegistrationState{}, start, tc.kind, nil, get)
+			var problem *RegistrationError
+			if tc.code == "" {
+				if err != nil || calls != 2 {
+					t.Fatalf("trusted host not reached: %v", err)
+				}
+			} else if !errors.As(err, &problem) || problem.Code != tc.code || calls != 1 {
+				t.Fatalf("unexpected result %v after %d calls", err, calls)
 			}
 		})
 	}
