@@ -45,6 +45,8 @@ func TestUnverifiedRegistrationStopsBeforeSavingOrChangingEmail(t *testing.T) {
 		hit, status               int
 		body, code, forbiddenStep string
 	}{
+		{"contradictory confirmation", "/api/auth/native/confirm-otp", 1, 200, `{"success":false,"registration_state":"completion_required"}`, "muse_confirm_unexpected", "otp_verified"},
+		{"contradictory creation", "/api/auth/native/register-completion", 1, 200, `{"success":false,"auth_meta_session":{"frl_access_token":"fixture"}}`, "muse_register_completion_failed", "created"},
 		{"missing access", "/access", 1, 200, "<html>unknown</html>", "muse_access_failed", "terms"},
 		{"unreadable final access", "/access", 2, 200, "{}", "muse_access_failed", "access_rechecked"},
 		{"failed access read", "/access", 2, 503, "", "muse_access_failed", "access_rechecked"},
@@ -134,5 +136,102 @@ func TestOldFollowUpCannotAssumeVerifiedAccess(t *testing.T) {
 	view, err := s.Get(ctx, session.ID, 1)
 	if err != nil || view.ErrorCode != "followup_unverified" || view.NextSessionID != "" {
 		t.Fatal(view.State, view.ErrorCode, err)
+	}
+}
+
+func TestNoSentEventWithoutConfirmedDelivery(t *testing.T) {
+	for i, raw := range []string{"<html>error</html>", `{}`, `{"success":false,"flow":"register"}`, `{"registration_state":"error","flow":"register"}`, `{"flow":"login","has_muse_account":false}`} {
+		s, _ := registrationFixtureWithOverride(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/api/auth/native/send-otp" {
+				return false
+			}
+			io.WriteString(w, raw)
+			return true
+		})
+		ctx := t.Context()
+		if _, err := s.Start(ctx, 1, StartInput{}); err == nil {
+			t.Fatal("accepted invalid response", i)
+		}
+		page, err := s.Records(ctx, 1, "failed", 1, 1)
+		if err != nil || page.Total != 1 {
+			t.Fatal("failed record missing", i, err)
+		}
+		row, err := s.Record(ctx, 1, page.Items[0].ID)
+		if err != nil || row.ErrorMessage != errorMessages["muse_send_otp_failed"] {
+			t.Fatal("missing failure", i, err)
+		}
+		for _, ev := range row.Timeline {
+			if ev.Step == "otp_sent" || ev.Step == "waiting" {
+				t.Fatal("invalid progress", i)
+			}
+		}
+	}
+}
+
+func TestLoginRejectsUnconfirmedCredentialReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name, path  string
+		status      int
+		reply, want string
+	}{
+		{"control", "", 0, "", ""},
+		{"malformed confirmation", "/api/auth/native/confirm-otp", 200, "<html>error</html>", "muse_confirm_unexpected"},
+		{"invalid response", "/api/auth/native/confirm-otp", 200, `{"success":false,"auth_meta_session":{"frl_access_token":"fixture"}}`, "muse_confirm_unexpected"},
+		{"unknown account", "/api/auth/native/confirm-otp", 200, `{"registration_state":"completion_required"}`, "account_not_found"},
+		{"unknown access", "/access", 503, "", "muse_login_access_failed"},
+		{"waiting", "/access", 200, `{"resolvedDestination":"waitlist","status":{"hasHatchAccess":false}}`, "muse_login_access_failed"},
+		{"empty workspace", "/api/session", 200, "{}", "muse_login_session_failed"},
+		{"rejected workspace", "/api/session", 401, "", "muse_login_session_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var login atomic.Bool
+			s, _ := accountFlowFixture(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+				if !login.Load() {
+					return false
+				}
+				if r.URL.Path == tc.path {
+					w.WriteHeader(tc.status)
+					io.WriteString(w, tc.reply)
+					return true
+				}
+				switch r.URL.Path {
+				case "/api/auth/native/send-otp":
+					io.WriteString(w, `{"flow":"login","has_muse_account":true}`)
+				case "/api/auth/native/confirm-otp":
+					w.Header().Add("Set-Cookie", "hatch_sess=fixture-2; Domain=.muse.ai; Path=/; HttpOnly; Secure")
+					io.WriteString(w, `{"auth_meta_session":{"frl_access_token":"fixture","frl_account_id":"id"}}`)
+				case "/api/hatch/vm/wake", "/api/hatch/accept-tos", "/api/auth/native/register-completion":
+					t.Error("unexpected login side effect")
+				default:
+					return false
+				}
+				return true
+			}, false)
+			ctx := t.Context()
+			_, row := awaitRegistration(t, s, StartInput{})
+			before, _, err := s.accounts.GetCredentialState(ctx, row.AccountID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			login.Store(true)
+			start, err := s.StartLogin(ctx, 1, LoginInput{AccountID: row.AccountID, EmailProvider: "manual"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			v, err := s.SubmitOTP(ctx, start.SessionID, 1, "123456")
+			if err != nil || v.ErrorCode != tc.want || (v.State == "done") != (tc.want == "") {
+				t.Fatal(v.State, v.ErrorCode, err)
+			}
+			after, _, err := s.accounts.GetCredentialState(ctx, row.AccountID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want != "" && (before.EncryptedAccessToken != after.EncryptedAccessToken || before.EncryptedRefreshToken != after.EncryptedRefreshToken || before.EncryptedState != after.EncryptedState) {
+				t.Fatal("replaced unverified credentials")
+			}
+			if tc.want == "" && before.EncryptedAccessToken == after.EncryptedAccessToken {
+				t.Fatal("verified login not saved")
+			}
+		})
 	}
 }

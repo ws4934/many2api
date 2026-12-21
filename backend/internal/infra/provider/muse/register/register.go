@@ -484,7 +484,7 @@ func (r *Registrar) Start(ctx context.Context, reg *RegistrationState, email str
 	}
 	restartData := r.jsonBody(restartBody)
 	reg.CSRFToken = strField(restartData, "csrf_token")
-	if reg.CSRFToken == "" {
+	if !validResponse(restartData) || strings.TrimSpace(reg.CSRFToken) == "" {
 		return nil, regErr(http.StatusBadGateway, "muse_restart_invalid", "restart 未返回 csrf_token", false)
 	}
 	savedCount := len(asList(restartData["saved_accounts"]))
@@ -520,6 +520,9 @@ func (r *Registrar) sendOTP(ctx context.Context, reg *RegistrationState, log fun
 		return nil, regErr(resp.StatusCode, "muse_send_otp_failed", fmt.Sprintf("send-otp 返回 HTTP %d: %s", resp.StatusCode, truncate(string(data), 200)), false)
 	}
 	out := r.jsonBody(data)
+	if !validOTPDispatch(out) {
+		return nil, regErr(http.StatusBadGateway, "muse_send_otp_failed", "上游未确认验证码已发送", false)
+	}
 	result := &RegisterStartResult{
 		Flow: strField(out, "flow"), HasMuseAccount: boolField(out, "has_muse_account"),
 		RegistrationState: strField(out, "registration_state"),
@@ -573,14 +576,17 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	if resp.StatusCode != http.StatusOK {
 		confirmData := r.jsonBody(data)
 		codeName := strField(confirmData, "type")
-		if codeName == "invalidCode" || resp.StatusCode == http.StatusBadRequest {
+		if codeName == "invalidCode" {
 			return nil, regErr(resp.StatusCode, "otp_invalid", "验证码无效或已过期", false)
 		}
 		return nil, regErr(resp.StatusCode, "muse_confirm_otp_failed", fmt.Sprintf("confirm-otp 返回 HTTP %d: %s", resp.StatusCode, truncate(string(data), 160)), false)
 	}
 	confirmData := r.jsonBody(data)
+	if !validResponse(confirmData) {
+		return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "验证码确认响应无效", false)
+	}
 	session := asMap(confirmData["auth_meta_session"])
-	if len(session) > 0 || reg.HasMuseAccount || reg.Existing {
+	if len(session) > 0 || reg.HasMuseAccount || reg.Existing || reg.Flow == "login" {
 		return nil, regErr(http.StatusConflict, "already_registered", "此邮箱已有账号，已停止注册", true)
 	}
 	if state := strField(confirmData, "registration_state"); state != "completion_required" {
@@ -624,7 +630,10 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	}
 	completionData := r.jsonBody(data)
 	session = asMap(completionData["auth_meta_session"])
-	reg.FrlAccessToken = strField(session, "frl_access_token")
+	if !validResponse(completionData) || !validResponse(session) {
+		return nil, regErr(http.StatusBadGateway, "muse_register_completion_failed", "上游未确认账号创建结果", false)
+	}
+	reg.FrlAccessToken = strings.TrimSpace(strField(session, "frl_access_token"))
 	reg.FrlAccountID = strField(session, "frl_account_id")
 	if reg.FrlAccessToken == "" {
 		return nil, regErr(http.StatusBadGateway, "muse_register_no_frl", "register-completion 未返回 frl_access_token", false)

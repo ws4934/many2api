@@ -22,6 +22,11 @@ import (
 
 func registrationTestService(t *testing.T, site string) *Service {
 	t.Helper()
+	return newMuseTestService(t, site, true)
+}
+
+func newMuseTestService(t *testing.T, site string, guardRegistrationRoute bool) *Service {
+	t.Helper()
 	ctx := t.Context()
 	scopes := egress.ExtensionScopes()
 	scope := egress.Scope(account.ProviderMuse)
@@ -37,17 +42,19 @@ func registrationTestService(t *testing.T, site string) *Service {
 	}
 	cipher := sessionTestCipher(t)
 	repo := relational.NewEgressRepository(db)
-	public := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		t.Error("registration used a public egress node")
-		w.WriteHeader(http.StatusBadGateway)
-	}))
-	t.Cleanup(public.Close)
-	encrypted, err := cipher.Encrypt(public.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := repo.CreateEgressNode(ctx, egress.Node{Name: "public", Scope: scope, Enabled: true, EncryptedProxyURL: encrypted}); err != nil {
-		t.Fatal(err)
+	if guardRegistrationRoute {
+		public := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			t.Error("registration used a public egress node")
+			w.WriteHeader(http.StatusBadGateway)
+		}))
+		t.Cleanup(public.Close)
+		encrypted, err := cipher.Encrypt(public.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.CreateEgressNode(ctx, egress.Node{Name: "public", Scope: scope, Enabled: true, EncryptedProxyURL: encrypted}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	registrar := museregister.NewRegistrar(infraegress.NewManager(repo, cipher), museregister.RegisterConfig{SiteURL: site, BootstrapURL: site + "/bootstrap", AccountsCenterURL: site + "/ac"})
 	accounts := accountapp.NewService(relational.NewAccountRepository(db), nil, nil, nil, nil, cipher, nil)

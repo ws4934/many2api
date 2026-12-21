@@ -79,20 +79,39 @@ func validAccessSnapshot(dest string, status map[string]any) bool {
 	}
 }
 
+func (r *Registrar) readWorkspace(ctx context.Context, reg *RegistrationState) (map[string]any, error) {
+	invalid := regErr(http.StatusBadGateway, "muse_session_failed", "未能确认工作区会话", false)
+
+	resp, data, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/api/session?vm_state=live", "get_json", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	info := r.jsonBody(data)
+	if resp.StatusCode != http.StatusOK || !validResponse(info) || strField(info, "status") != "assigned" || strings.TrimSpace(strField(info, "vm_id")) == "" || strings.EqualFold(strField(info, "vm_state"), "disabled") {
+		return nil, invalid
+	}
+	return info, nil
+}
+
+func (r *Registrar) verifiedWorkspace(ctx context.Context, reg *RegistrationState, expectedID string) error {
+	info, err := r.readWorkspace(ctx, reg)
+	if err != nil {
+		return err
+	}
+	id := strField(info, "vm_id")
+	name := strings.TrimSpace(strField(info, "vm_name"))
+	endpoint := strings.TrimSpace(strField(info, "endpoint_url"))
+	address, err := url.Parse(endpoint)
+	if err != nil || address.Scheme != "wss" || address.Hostname() == "" || address.User != nil || name == "" || (expectedID != "" && expectedID != id) || strings.TrimSpace(cookieValue(museCookies(reg.Cookies), cookieSession)) == "" {
+		return regErr(http.StatusBadGateway, "muse_session_failed", "工作区会话不完整或不一致", false)
+	}
+	reg.VMID, reg.VMName, reg.VMEndpoint = id, name, endpoint
+	return nil
+}
+
 func (r *Registrar) wakeAndReadSession(ctx context.Context, reg *RegistrationState, log func(string)) error {
 	invalid := regErr(http.StatusBadGateway, "muse_session_failed", "未能确认工作区会话", false)
-	read := func() (map[string]any, error) {
-		resp, data, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/api/session?vm_state=live", "get_json", nil, nil)
-		if err != nil {
-			return nil, err
-		}
-		info := r.jsonBody(data)
-		if resp.StatusCode != http.StatusOK || !validResponse(info) || strField(info, "status") != "assigned" || strings.TrimSpace(strField(info, "vm_id")) == "" || strings.EqualFold(strField(info, "vm_state"), "disabled") {
-			return nil, invalid
-		}
-		return info, nil
-	}
-	initial, err := read()
+	initial, err := r.readWorkspace(ctx, reg)
 	if err != nil {
 		return err
 	}
@@ -110,17 +129,10 @@ func (r *Registrar) wakeAndReadSession(ctx context.Context, reg *RegistrationSta
 	}
 	// Take all fields from one fresh response. Never fill a missing field
 	// from a stale snapshot, or accept an identity change during confirmation.
-	info, err := read()
-	if err != nil {
+	if err := r.verifiedWorkspace(ctx, reg, id); err != nil {
 		return err
 	}
-	name := strings.TrimSpace(strField(info, "vm_name"))
-	endpoint := strings.TrimSpace(strField(info, "endpoint_url"))
-	address, err := url.Parse(endpoint)
-	if err != nil || address.Scheme != "wss" || address.Hostname() == "" || address.User != nil || name == "" || strField(info, "vm_id") != id {
-		return invalid
-	}
-	tokenBody, _ := json.Marshal(map[string]any{"vmAddress": endpoint, "vmName": name, "force_refresh": true})
+	tokenBody, _ := json.Marshal(map[string]any{"vmAddress": reg.VMEndpoint, "vmName": reg.VMName, "force_refresh": true})
 	resp, body, err = r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/hatch/token", "json", tokenBody, nil)
 	if err != nil {
 		return err
@@ -132,7 +144,6 @@ func (r *Registrar) wakeAndReadSession(ctx context.Context, reg *RegistrationSta
 	if strings.TrimSpace(cookieValue(museCookies(reg.Cookies), cookieSession)) == "" {
 		return invalid
 	}
-	reg.VMID, reg.VMName, reg.VMEndpoint = id, name, endpoint
 	reg.step("session_ready")
 	log("session OK")
 	return nil
@@ -140,9 +151,36 @@ func (r *Registrar) wakeAndReadSession(ctx context.Context, reg *RegistrationSta
 
 // Some Muse APIs return business errors in HTTP 200 JSON objects.
 func validResponse(data map[string]any) bool {
-	if len(data) == 0 || data["error"] != nil || data["errors"] != nil {
+	if errs := data["errors"]; errs != nil {
+		if list, ok := errs.([]any); !ok || len(list) > 0 {
+			return false
+		}
+	}
+	if len(data) == 0 || data["error"] != nil {
 		return false
 	}
 	success, present := data["success"]
 	return !present || success == true
+}
+
+// Some responses have only a flow; others report otp_sent with a null flow.
+// An explicit negative or conflicting state always wins.
+func validOTPDispatch(out map[string]any) bool {
+	if !validResponse(out) {
+		return false
+	}
+	state, flow := out["registration_state"], out["flow"]
+	if state != nil && state != "otp_sent" {
+		return false
+	}
+	if flow != nil && flow != "register" && flow != "login" {
+		return false
+	}
+	if existing, present := out["has_muse_account"]; present {
+		yes, ok := existing.(bool)
+		if !ok || (flow == "login" && !yes) || (flow == "register" && yes) {
+			return false
+		}
+	}
+	return state == "otp_sent" || flow != nil
 }

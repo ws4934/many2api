@@ -32,19 +32,25 @@ var eventLabels = map[string]string{
 }
 
 var errorMessages = map[string]string{
-	"mailbox_unavailable":          "无法读取 Gmail 收件箱，邮箱暂时冷却",
-	"invalid_credentials":          "邮箱凭据无效，请重新导入",
-	"oauth_config":                 "请检查 Gmail 授权应用设置",
-	"authorization_failed":         "Gmail 授权已失效，请核对邮箱绑定状态后重新授权",
-	"identity_mismatch":            "登录结果与原账号身份不一致，未替换凭据",
-	"contact_mismatch":             "未能确认目标邮箱，请检查 Accounts Center 的实际绑定状态",
-	"accountscenter_add_failed":    "未能添加新邮箱",
-	"accountscenter_verify_failed": "新邮箱验证失败",
-	"accountscenter_delete_failed": "未能移除原邮箱，请核对绑定状态",
-	"already_registered":           "邮箱已有 Muse 账号，已停止注册和自动换绑，请使用重新登录",
-	"followup_failed":              "账号已保存，自动换绑未完成，请核对邮箱后单独换绑",
-	"interrupted":                  "操作被中断，结果尚未确认，请先核对账号和邮箱状态",
-	"pool_conflict":                "邮箱占用已变化，请核对实际绑定状态",
+	"muse_send_otp_failed":            "未能确认验证码已发送，请核对邮箱",
+	"muse_confirm_unexpected":         "验证码确认响应异常，请核对账号状态",
+	"muse_confirm_otp_failed":         "未能确认验证码，请核对账号状态",
+	"muse_register_completion_failed": "上游未确认账号创建结果，请先核对，不要重复提交",
+	"muse_login_access_failed":        "无法确认产品访问权限，已保留原登录凭据",
+	"muse_login_session_failed":       "无法验证工作区会话，已保留原登录凭据",
+	"mailbox_unavailable":             "无法读取 Gmail 收件箱，邮箱暂时冷却",
+	"invalid_credentials":             "邮箱凭据无效，请重新导入",
+	"oauth_config":                    "请检查 Gmail 授权应用设置",
+	"authorization_failed":            "Gmail 授权已失效，请核对邮箱绑定状态后重新授权",
+	"identity_mismatch":               "登录结果与原账号身份不一致，未替换凭据",
+	"contact_mismatch":                "未能确认目标邮箱，请检查 Accounts Center 的实际绑定状态",
+	"accountscenter_add_failed":       "未能添加新邮箱",
+	"accountscenter_verify_failed":    "新邮箱验证失败",
+	"accountscenter_delete_failed":    "未能移除原邮箱，请核对绑定状态",
+	"already_registered":              "邮箱已有 Muse 账号，已停止注册和自动换绑，请使用重新登录",
+	"followup_failed":                 "账号已保存，自动换绑未完成，请核对邮箱后单独换绑",
+	"interrupted":                     "操作被中断，结果尚未确认，请先核对账号和邮箱状态",
+	"pool_conflict":                   "邮箱占用已变化，请核对实际绑定状态",
 
 	ErrTaskProxy.Code:          ErrTaskProxy.Message,
 	"otp_invalid":              "验证码无效或已过期",
@@ -83,8 +89,11 @@ func (p *sessionPayload) stripPrivateData() {
 		p.ErrorCode = ""
 	} else if errorMessages[p.ErrorCode] == "" && (p.ErrorCode != "" || p.Status == "failed" || p.Status == "blocked") {
 		p.ErrorCode = "muse_registration_failed"
-		if p.Kind == "rebind" {
+		switch p.Kind {
+		case "rebind":
 			p.ErrorCode = "muse_rebind_failed"
+		case "login":
+			p.ErrorCode = "muse_login_failed"
 		}
 	}
 	if !terminal(p.Status) {

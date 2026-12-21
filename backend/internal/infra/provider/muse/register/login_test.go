@@ -58,7 +58,7 @@ func TestExistingAccountLoginDoesNotRunRegistrationFlow(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/access":
 			_, _ = io.WriteString(w, `{"resolvedDestination":"main_app","status":{"ccvStatus":"not_required","isGeoGated":false,"hasHatchAccess":true}}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session":
-			_, _ = io.WriteString(w, `{"vm_id":"vm-existing","vm_name":"vm-existing","endpoint_url":"wss://vm-existing.example"}`)
+			_, _ = io.WriteString(w, `{"status":"assigned","vm_id":"vm-existing","vm_name":"vm-existing","endpoint_url":"wss://vm-existing.example"}`)
 		default:
 			t.Errorf("unexpected registration call during login: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)

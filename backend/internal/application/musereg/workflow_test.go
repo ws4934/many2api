@@ -284,6 +284,11 @@ func registrationFlowFixture(t *testing.T, destination string) (*Service, *atomi
 
 func registrationFixtureWithOverride(t *testing.T, destination string, override func(http.ResponseWriter, *http.Request) bool) (*Service, *atomic.Int32) {
 	t.Helper()
+	return accountFlowFixture(t, destination, override, true)
+}
+
+func accountFlowFixture(t *testing.T, destination string, override func(http.ResponseWriter, *http.Request) bool, guardRegistrationRoute bool) (*Service, *atomic.Int32) {
+	t.Helper()
 	ctx := t.Context()
 	var verified, deleted atomic.Bool
 	var additions atomic.Int32
@@ -360,7 +365,7 @@ func registrationFixtureWithOverride(t *testing.T, destination string, override 
 	}))
 	t.Cleanup(site.Close)
 	mockGmail(t, 200, true)
-	s := registrationTestService(t, site.URL)
+	s := newMuseTestService(t, site.URL, guardRegistrationRoute)
 	s.cfg.MaxConcurrent = 1
 	if _, err := s.ImportEmailPoolLines(ctx, []string{"selected@gmail.com----ya29.fixture"}); err != nil {
 		t.Fatal(err)
