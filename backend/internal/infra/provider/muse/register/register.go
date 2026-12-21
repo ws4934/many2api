@@ -325,7 +325,7 @@ func (r *Registrar) acquire(ctx context.Context, reg *RegistrationState) (*infra
 	return lease, err
 }
 
-func (r *Registrar) doOnce(ctx context.Context, reg *RegistrationState, method, target, kind string, body []byte, extra map[string]string) (*http.Response, []byte, error) {
+func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, target, kind string, body []byte, extra map[string]string) (*http.Response, []byte, error) {
 	identity := r.identity(reg)
 	version := r.chromeVersion()
 	ua := identity.userAgent(version)
@@ -344,26 +344,19 @@ func (r *Registrar) doOnce(ctx context.Context, reg *RegistrationState, method, 
 	if err != nil {
 		return nil, nil, err
 	}
-	if request.Header.Get("User-Agent") == "" {
-		request.Header.Set("User-Agent", ua)
-	}
-	if lease.UserAgent != "" {
-		request.Header.Set("User-Agent", lease.UserAgent)
-	}
+	request.Header.Set("User-Agent", cmp.Or(lease.UserAgent, ua))
 	request.Header.Set("Accept-Language", acceptLanguage(r.lang(reg)))
 	for name, value := range identity.clientHints(version) {
 		request.Header.Set(name, value)
 	}
 	request.Header.Set("Sec-Ch-Prefers-Color-Scheme", "light")
 	switch kind {
-	case "html", "html_same", "html_site", "html_cross", "html_external":
+	case "html", "html_same", "html_cross":
 		request.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7")
 		site := "none"
 		if kind == "html_same" {
 			site = "same-origin"
-		} else if kind == "html_site" {
-			site = "same-site"
-		} else if kind == "html_cross" || kind == "html_external" {
+		} else if kind == "html_cross" {
 			site = "cross-site"
 		}
 		request.Header.Set("Sec-Fetch-Site", site)
@@ -416,64 +409,64 @@ func (r *Registrar) doOnce(ctx context.Context, reg *RegistrationState, method, 
 		request.Header.Set("Referer", r.siteURL+"/")
 		request.Header.Del("Accept-Language")
 	}
-	external := kind == "html_external"
-	if external {
-		if cookies := extra["Cookie"]; cookies != "" {
-			request.Header.Set("Cookie", cookies)
-		}
-	} else {
-		if cookieHeader := r.requestCookieHeader(reg.Cookies, request.URL, kind); cookieHeader != "" {
-			request.Header.Set("Cookie", cookieHeader)
-		}
-		for k, v := range extra {
-			request.Header.Set(k, v)
-		}
-	}
-	request, trace := infraegress.TraceConnection(request, lease.ProxyURL)
+	var trace *infraegress.ConnectionTrace
 	failure := func(err error) error {
 		if reg.TaskProxy != nil && lease.ProxyURL != "" && ctx.Err() != context.Canceled {
 			err = taskProxyFailure(err)
 		}
 		return &ConnectionFailure{error: err, Phases: trace.Finish()}
 	}
-	var response *http.Response
-	if external && !proxyResolvesSignInRelay(request, lease.ProxyURL) {
-		host, resolveErr := pinPublicPage(request, net.DefaultResolver.LookupNetIP)
-		if errors.Is(resolveErr, errNonPublicPage) {
-			resolveErr = regErr(http.StatusBadGateway, "muse_redirect_nonpublic", "跳转域名解析到非公网地址", false)
-		}
-		if resolveErr != nil {
-			return nil, nil, &ConnectionFailure{error: resolveErr, Phases: trace.Finish()}
-		}
-		response, err = lease.DoPinnedHTTPS(request, host)
-	} else {
-		response, err = lease.Do(request)
-	}
-	if err != nil {
-		// The HTTP client may reject malformed Location before returning
-		// a response, even when its automatic redirect policy is off.
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) && strings.HasPrefix(urlErr.Err.Error(), "failed to parse Location header") {
-			return nil, nil, regErr(http.StatusBadGateway, "muse_redirect_invalid", "跳转地址无效", false)
+	send := func(req *http.Request, external bool) (*http.Response, error) {
+		req, trace = infraegress.TraceConnection(req, lease.ProxyURL)
+		var resp *http.Response
+		var sendErr error
+		if external && !proxyResolvesSignInRelay(req, lease.ProxyURL) {
+			host, resolveErr := pinPublicPage(req, net.DefaultResolver.LookupNetIP)
+			if errors.Is(resolveErr, errNonPublicPage) {
+				resolveErr = regErr(http.StatusBadGateway, "muse_redirect_nonpublic", "跳转域名解析到非公网地址", false)
+			}
+			if resolveErr != nil {
+				return nil, &ConnectionFailure{error: resolveErr, Phases: trace.Finish()}
+			}
+			resp, sendErr = lease.DoPinnedHTTPS(req, host)
+		} else {
+			resp, sendErr = lease.Do(req)
 		}
 		if reg.TaskProxy == nil && !external {
-			r.egress.FeedbackForScope(ctx, scope, lease.NodeID, 0, err)
+			status := 0
+			if resp != nil {
+				status = resp.StatusCode
+			}
+			r.egress.FeedbackForScope(ctx, scope, lease.NodeID, status, sendErr)
 		}
-		return nil, nil, failure(err)
+		if sendErr != nil {
+			var urlErr *url.Error
+			if errors.As(sendErr, &urlErr) && strings.HasPrefix(urlErr.Err.Error(), "failed to parse Location header") {
+				return nil, regErr(http.StatusBadGateway, "muse_redirect_invalid", "跳转地址无效", false)
+			}
+			return nil, failure(sendErr)
+		}
+		resp.Request = req
+		return resp, nil
+	}
+
+	page := method == http.MethodGet && len(body) == 0 && request.Header.Get("Sec-Fetch-Mode") == "navigate"
+	var response *http.Response
+	if page {
+		response, err = r.navigate(reg, request, kind, extra, send)
+	} else {
+		response, err = r.sendWithCookies(reg, request, kind, extra, send)
+	}
+	if err != nil {
+		return nil, nil, err
 	}
 	trace.ReadingBody()
 	data, readErr := io.ReadAll(io.LimitReader(response.Body, 8<<20))
 	_ = response.Body.Close()
-	if reg.TaskProxy == nil && !external {
-		r.egress.FeedbackForScope(ctx, scope, lease.NodeID, response.StatusCode, nil)
-	}
-	if !external {
-		reg.Cookies = applyRegistrationSetCookies(reg.Cookies, response.Header.Values("Set-Cookie"), cmp.Or(r.cookieHost, request.URL.Hostname()), time.Now())
-	}
 	if readErr != nil {
 		return response, nil, failure(readErr)
 	}
-	if kind == "html" || kind == "html_same" || kind == "html_site" || kind == "html_cross" || kind == "accountscenter_html" {
+	if page {
 		if user := parseFalcoUser(string(data)); user != nil {
 			reg.FalcoUser = user
 		}
@@ -819,41 +812,23 @@ func (r *Registrar) bootstrapSession(ctx context.Context, reg *RegistrationState
 	if err != nil {
 		return err
 	}
-	currentURL := r.bootstrapURL
-	for hop := 0; hop < 12; hop++ {
-		if text, version := parseDisclosure(string(body)); text != "" {
-			reg.DisclosureText, reg.DisclosureVersion = text, version
+	// As in the reference client, do not redirect the token-bearing POST.
+	// Open its Location as a fresh GET, including for 307 and 308.
+	if pageRedirect(resp.StatusCode) && resp.Header.Get("Location") != "" {
+		next, err := resp.Location()
+		if err != nil || ambiguousLocation(resp) {
+			return startHTTPError(resp, body, "muse_bootstrap_redirect")
 		}
-		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-			location := resp.Header.Get("Location")
-			if location == "" {
-				break
-			}
-			base, _ := url.Parse(currentURL)
-			next, err := base.Parse(location)
-			if err != nil {
-				return regErr(http.StatusBadGateway, "muse_bootstrap_redirect", "上游请求未成功", false).withResponse(resp, body)
-			}
-			prevHost := strings.ToLower(base.Hostname())
-			nextHost := strings.ToLower(next.Hostname())
-			currentURL = next.String()
-			kind := "html_cross"
-			if nextHost == prevHost {
-				kind = "html_same"
-			}
-			// Bootstrap owns its redirect chain and must inspect each disclosure.
-			resp, body, err = r.doOnce(ctx, reg, http.MethodGet, currentURL, kind, nil, map[string]string{"Referer": r.siteURL + "/"})
-			if err != nil {
-				return err
-			}
-			continue
+		resp, body, err = r.do(ctx, reg, http.MethodGet, next.String(), "html_cross", nil, map[string]string{"Referer": r.siteURL + "/"})
+		if err != nil {
+			return err
 		}
-		break
 	}
 	if resp.StatusCode != http.StatusOK {
 		return regErr(resp.StatusCode, "muse_bootstrap_failed", "上游请求未成功", false).withResponse(resp, body)
 	}
-	log(fmt.Sprintf("bootstrap OK landing=%s", currentURL))
+	reg.DisclosureText, reg.DisclosureVersion = parseDisclosure(string(body))
+	log("bootstrap OK")
 	return nil
 }
 

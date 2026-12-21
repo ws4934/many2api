@@ -10,125 +10,138 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/pkg/netguard"
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 )
 
-// A complete Meta sign-in round trip can involve six redirects before
-// returning to Muse. The entire navigation still shares one deadline.
-const maxPageRedirects = 10
+type sendRequest func(req *http.Request, external bool) (*http.Response, error)
 
-// Only page navigation follows redirects by default. JSON calls must observe
-// their original status, and a redirect must never replay a submitted form.
-func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, target, kind string, body []byte, extra map[string]string) (*http.Response, []byte, error) {
-	if method != http.MethodGet || len(body) != 0 || (kind != "html" && kind != "html_same" && kind != "accountscenter_html") {
-		return r.doOnce(ctx, reg, method, target, kind, body, extra)
+// Apply the session jar on every first-party exchange, including intermediate
+// redirect responses. Extra headers belong only to the original request.
+func (r *Registrar) sendWithCookies(reg *RegistrationState, req *http.Request, kind string, extra map[string]string, send sendRequest) (*http.Response, error) {
+	if cookies := r.requestCookieHeader(reg.Cookies, req.URL, kind); cookies != "" {
+		req.Header.Set("Cookie", cookies)
 	}
-	current, err := url.Parse(target)
-	if err != nil {
-		return nil, nil, err
+	if req.Response == nil {
+		for k, v := range extra {
+			req.Header.Set(k, v)
+		}
 	}
-	if r.cfg.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, r.cfg.Timeout)
-		defer cancel()
+	resp, err := send(req, false)
+	if err == nil {
+		reg.Cookies = applyRegistrationSetCookies(reg.Cookies, resp.Header.Values("Set-Cookie"), cmp.Or(r.cookieHost, req.URL.Hostname()), time.Now())
 	}
-	return r.followPage(reg, current, kind, extra, func(target, kind string, headers map[string]string) (*http.Response, []byte, error) {
-		return r.doOnce(ctx, reg, http.MethodGet, target, kind, nil, headers)
-	})
+	return resp, err
 }
 
-type pageGetter func(target, kind string, headers map[string]string) (*http.Response, []byte, error)
+func ambiguousLocation(resp *http.Response) bool {
+	return len(resp.Header.Values("Location")) > 1 || strings.Contains(resp.Header.Get("Location"), "\\")
+}
 
-func (r *Registrar) followPage(reg *RegistrationState, current *url.URL, kind string, extra map[string]string, get pageGetter) (*http.Response, []byte, error) {
-	// The initial site owns the authenticated request. Cross-site hops
-	// have a short-lived jar, never the stored account or Accounts Center jar.
-	origin, initialKind := current, kind
-	var external *cookiejar.Jar
-	// A redirect to the same URI after Set-Cookie is not necessarily a loop.
-	// This state is local to this navigation and never included in diagnostics.
-	type visit struct{ host, uri, cookies string }
-	key := func(u *url.URL) visit {
-		cookies := extra["Cookie"]
-		if kind != "html_external" {
-			cookies = r.requestCookieHeader(reg.Cookies, u, kind)
-		}
-		return visit{strings.ToLower(u.Hostname()), u.RequestURI(), cookies}
-	}
-	seen := make(map[visit]bool)
-	for hop := 0; ; hop++ {
-		seen[key(current)] = true
-		resp, data, err := get(current.String(), kind, extra)
+type pageTransport func(*http.Request) (*http.Response, error)
+
+func (send pageTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return send(req)
+}
+
+// net/http owns redirect resolution, response cleanup and the redirect limit.
+// The transport scopes cookies and headers per destination on the same lease.
+// Only document GETs enter this client; a redirect cannot replay a submission.
+func (r *Registrar) navigate(reg *RegistrationState, initial *http.Request, kind string, extra map[string]string, send sendRequest) (*http.Response, error) {
+	origin := initial.URL
+	var bootstrap *url.URL
+	if kind == "html_cross" {
+		// The first URL following a bootstrap POST is itself a Location.
+		var err error
+		origin, err = url.Parse(r.siteURL)
 		if err != nil {
-			return resp, data, err
+			return nil, err
 		}
-		if kind == "html_external" {
-			external.SetCookies(current, resp.Cookies())
-			// Never interpret a third-party document as a Muse access decision,
-			// disclosure or Accounts Center token source.
-			if resp.StatusCode == http.StatusOK {
-				return resp, nil, nil
-			}
+		bootstrap, err = url.Parse(r.bootstrapURL)
+		if err != nil {
+			return nil, err
 		}
-		if !pageRedirect(resp.StatusCode) {
-			return resp, data, nil
-		}
-		locations := resp.Header.Values("Location")
-		if len(locations) == 0 || strings.TrimSpace(locations[0]) == "" {
-			return nil, nil, startHTTPError(resp, data, "muse_redirect_missing")
-		}
-		location := strings.TrimSpace(locations[0])
-		next, err := current.Parse(location)
-		if len(locations) != 1 || err != nil || next.Opaque != "" || next.User != nil || strings.Contains(location, "\\") {
-			return nil, nil, startHTTPError(resp, data, "muse_redirect_invalid")
-		}
-		next.Fragment, next.RawFragment = "", ""
-		if !samePageOrigin(current, next) {
-			if publicPageHost(next) == "" {
-				return nil, nil, startHTTPError(resp, data, "muse_redirect_unsafe")
-			}
-			// Rebuild headers for the destination. Never forward caller-supplied
-			// headers, even when the redirect chain returns to the original host.
-			extra = nil
-			switch {
-			case initialKind == "accountscenter_html" && samePageOrigin(origin, next):
-				kind = initialKind
-			case samePageOrigin(origin, next) || (initialKind != "accountscenter_html" && museCookieSite(origin) && museCookieSite(next)):
-				if kind == "html_external" {
-					kind = "html_cross"
-				} else {
-					kind = "html_site"
-				}
-			default:
-				kind = "html_external"
-				if external == nil {
-					external, _ = cookiejar.New(&cookiejar.Options{PublicSuffixList: publicsuffix.List})
-				}
-			}
-		} else if kind == "html" {
-			kind = "html_same"
-		}
-		if kind == "html_external" {
-			// Recompute even on relative redirects: Cookie Path can change.
-			headers := &http.Request{Header: make(http.Header)}
-			for _, c := range external.Cookies(next) {
-				headers.AddCookie(c)
-			}
-			extra = nil
-			if cookies := headers.Header.Get("Cookie"); cookies != "" {
-				extra = map[string]string{"Cookie": cookies}
-			}
-		}
-		if seen[key(next)] {
-			return nil, nil, startHTTPError(resp, data, "muse_redirect_loop")
-		}
-		if hop >= maxPageRedirects {
-			return nil, nil, startHTTPError(resp, data, "muse_redirect_limit")
-		}
-		current = next
 	}
+	var jar *cookiejar.Jar
+	client := http.Client{Transport: pageTransport(func(req *http.Request) (*http.Response, error) {
+		u := req.URL
+		sameOrigin := samePageOrigin(origin, u)
+		sameSite := kind != "accountscenter_html" && museCookieSite(origin) && museCookieSite(u)
+		external := !sameOrigin && !sameSite && !(bootstrap != nil && samePageOrigin(bootstrap, u))
+		if u.User != nil || u.Opaque != "" || (!sameOrigin && publicPageHost(u) == "") {
+			code := "muse_redirect_unsafe"
+			if u.User != nil || u.Opaque != "" {
+				code = "muse_redirect_invalid"
+			}
+			if req.Response != nil {
+				return nil, startHTTPError(req.Response, nil, code)
+			}
+			return nil, regErr(http.StatusBadGateway, code, "跳转地址无效", false)
+		}
+
+		// Never let a copied Cookie, Authorization or a signed Referer survive
+		// into the next hop. The initial headers contain browser defaults only.
+		wire := req.Clone(req.Context())
+		wire.Header = initial.Header.Clone()
+		if req.Response != nil {
+			site := "cross-site"
+			if samePageOrigin(req.Response.Request.URL, u) {
+				site = "same-origin"
+			} else if sameSite && museCookieSite(req.Response.Request.URL) {
+				site = "same-site"
+			}
+			wire.Header.Set("Sec-Fetch-Site", site)
+		}
+		var resp *http.Response
+		var err error
+		if external {
+			if jar == nil {
+				jar, _ = cookiejar.New(&cookiejar.Options{PublicSuffixList: publicsuffix.List})
+			}
+			for _, c := range jar.Cookies(u) {
+				wire.AddCookie(c)
+			}
+			resp, err = send(wire, true)
+		} else {
+			resp, err = r.sendWithCookies(reg, wire, kind, extra, send)
+		}
+		if err != nil {
+			return nil, err
+		}
+		resp.Request = req
+		if external {
+			jar.SetCookies(u, resp.Cookies())
+			// A relay document is never an account or product access decision.
+			if resp.StatusCode == http.StatusOK {
+				_ = resp.Body.Close()
+				resp.Body, resp.ContentLength = http.NoBody, 0
+			}
+		}
+		if pageRedirect(resp.StatusCode) && ambiguousLocation(resp) {
+			_ = resp.Body.Close()
+			return nil, startHTTPError(resp, nil, "muse_redirect_invalid")
+		}
+		return resp, nil
+	})}
+	resp, err := client.Do(initial)
+	if err != nil {
+		if resp != nil {
+			return nil, startHTTPError(resp, nil, "muse_redirect_limit")
+		}
+		// Do not expose the URL that Client.Do adds to transport errors.
+		if cause, ok := err.(*url.Error); ok {
+			return nil, cause.Err
+		}
+		return nil, err
+	}
+	if pageRedirect(resp.StatusCode) {
+		_ = resp.Body.Close()
+		return nil, startHTTPError(resp, nil, "muse_redirect_missing")
+	}
+	return resp, nil
 }
 
 // Cookie scope, not a redirect allowlist.

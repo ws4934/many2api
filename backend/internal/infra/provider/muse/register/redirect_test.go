@@ -83,9 +83,33 @@ func TestHomeRedirectsForRegisterAndLogin(t *testing.T) {
 	}
 }
 
+func navigateForTest(t *testing.T, reg *RegistrationState, start, kind string, get func(*http.Request, bool) *http.Response) (*http.Response, string, error) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, start, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers := map[string]string{"Authorization": "never-forward", "Referer": "private"}
+	resp, err := (&Registrar{}).navigate(reg, req, kind, headers, func(req *http.Request, external bool) (*http.Response, error) {
+		if req.Response != nil && (req.Header.Get("Authorization") != "" || req.Header.Get("Referer") != "") {
+			t.Fatal("forwarded initial headers")
+		}
+		result := get(req, external)
+		if result.Body == nil {
+			result.Body = http.NoBody
+		}
+		return result, nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	return resp, string(body), err
+}
+
 func TestMuseAuthHomeRedirect(t *testing.T) {
-	r := &Registrar{}
-	start, _ := url.Parse("https://muse.ai/")
+	const start = "https://muse.ai/"
 	reg := &RegistrationState{Cookies: applyRegistrationSetCookies(nil, []string{
 		"hatch_sess=main; Secure; Path=/",
 		"lang=en; Domain=.muse.ai; Secure; Path=/",
@@ -94,7 +118,7 @@ func TestMuseAuthHomeRedirect(t *testing.T) {
 	const auth = "https://auth.muse.ai/aymh/"
 	const relay = "https://login.region.muse.ai/continue"
 	steps := []struct{ target, cookies, location string }{
-		{start.String(), "hatch_sess=main; lang=en", auth},
+		{start, "hatch_sess=main; lang=en", auth},
 		{auth, "lang=en", "/aymh/"},
 		{auth, "lang=en; hatch_sess=auth", relay},
 		{relay, "", "/continue"},
@@ -102,42 +126,44 @@ func TestMuseAuthHomeRedirect(t *testing.T) {
 		{"https://muse.ai/ready", "hatch_sess=main; lang=en", ""},
 	}
 	calls := 0
-	get := func(target, kind string, headers map[string]string) (*http.Response, []byte, error) {
+	get := func(req *http.Request, external bool) *http.Response {
+		target := req.URL.String()
 		if calls >= len(steps) || target != steps[calls].target {
 			t.Fatalf("unexpected hop %d: %s", calls, target)
 		}
-		u, _ := url.Parse(target)
-		if calls > 0 && (kind != "html_site" || len(headers) != 0) {
+		if external || (calls > 0 && req.Header.Get("Sec-Fetch-Site") != "same-site" && req.Header.Get("Sec-Fetch-Site") != "same-origin") {
 			t.Fatalf("incorrect cross-origin headers at hop %d", calls)
 		}
-		if got := r.requestCookieHeader(reg.Cookies, u, kind); got != steps[calls].cookies {
+		if got := req.Header.Get("Cookie"); got != steps[calls].cookies {
 			t.Fatalf("incorrect cookie scope at hop %d: %s", calls, got)
 		}
+		h := make(http.Header)
 		if calls == 1 {
-			reg.Cookies = applyRegistrationSetCookies(reg.Cookies, []string{
+			h["Set-Cookie"] = []string{
 				"hatch_sess=; Max-Age=0; Path=/",
 				"hatch_sess=auth; Secure; Path=/",
 				"bad=one; Domain=.ai",
 				"bad=two; Domain=.meta.com",
-			}, u.Hostname(), time.Now())
+			}
 		}
 		if calls == 3 {
-			reg.Cookies = applyRegistrationSetCookies(reg.Cookies, []string{
+			h["Set-Cookie"] = []string{
 				"step=1; Path=/; Secure",
 				"hatch_sess=overwritten; Domain=.muse.ai; Secure; Path=/",
 				"lang=; Domain=.muse.ai; Max-Age=0",
 				"bad=three; Domain=auth.muse.ai",
-			}, u.Hostname(), time.Now())
+			}
 		}
 		location := steps[calls].location
 		calls++
 		if location == "" {
-			return &http.Response{StatusCode: 200}, []byte("home"), nil
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("home"))}
 		}
-		return &http.Response{StatusCode: 307, Header: http.Header{"Location": {location}}}, nil, nil
+		h.Set("Location", location)
+		return &http.Response{StatusCode: 307, Header: h}
 	}
-	resp, body, err := r.followPage(reg, start, "html", map[string]string{"Authorization": "fixture"}, get)
-	if err != nil || calls != len(steps) || resp.StatusCode != 200 || string(body) != "home" {
+	resp, body, err := navigateForTest(t, reg, start, "html", get)
+	if err != nil || calls != len(steps) || resp.StatusCode != 200 || body != "home" {
 		t.Fatalf("failed after %d hops: %v", calls, err)
 	}
 	if saved := museCookies(reg.Cookies); len(saved) != 3 || cookieValue(saved, cookieSession) != "main" || cookieValue(reg.Cookies, "bad") != "" {
@@ -169,16 +195,15 @@ func TestMusePageRedirectBoundary(t *testing.T) {
 		{"https://custom.invalid/", "html", auth, ""},
 	} {
 		t.Run(tc.start+"->"+tc.target, func(t *testing.T) {
-			start, _ := url.Parse(tc.start)
 			calls := 0
-			get := func(target, kind string, headers map[string]string) (*http.Response, []byte, error) {
+			get := func(req *http.Request, external bool) *http.Response {
 				calls++
 				if calls == 1 {
-					return &http.Response{StatusCode: 307, Header: http.Header{"Location": {tc.target}}}, nil, nil
+					return &http.Response{StatusCode: 307, Header: http.Header{"Location": {tc.target}}}
 				}
-				return &http.Response{StatusCode: 200}, nil, nil
+				return &http.Response{StatusCode: 200}
 			}
-			_, _, err := (&Registrar{}).followPage(&RegistrationState{}, start, tc.kind, nil, get)
+			_, _, err := navigateForTest(t, &RegistrationState{}, tc.start, tc.kind, get)
 			var problem *RegistrationError
 			if tc.code == "" {
 				if err != nil || calls != 2 {
@@ -198,13 +223,12 @@ func TestCrossSitePageRedirects(t *testing.T) {
 	const instagram = "https://www.instagram.com/aymh/redirect-cycle/?test=1"
 	const meta = "https://auth.meta.com/aymh/redirect-cycle/"
 	const callback = "https://another.example.org/callback?lang=en"
-	start, _ := url.Parse(home)
 	reg := &RegistrationState{Cookies: []cookie{
 		{Name: "hatch_sess", Value: "original", Domain: "muse.ai", HostOnly: true, Path: "/"},
 		{Name: "saved", Value: "never-forward", Domain: ".facebook.com", Path: "/"},
 	}}
 	steps := []struct{ target, location, cookie string }{
-		{home, auth, ""},
+		{home, auth, "hatch_sess=original"},
 		{auth, relay, ""},
 		{relay, "/aymh/redirect-cycle/", ""},
 		{relay, instagram, "relay=one"},
@@ -212,55 +236,54 @@ func TestCrossSitePageRedirects(t *testing.T) {
 		{meta, callback, ""},
 		{callback, auth + "?complete=1", ""},
 		{auth + "?complete=1", home + "ready", ""},
-		{home + "ready", "", ""},
+		{home + "ready", "", "hatch_sess=original"},
 	}
 	calls := 0
-	get := func(target, kind string, headers map[string]string) (*http.Response, []byte, error) {
+	get := func(req *http.Request, external bool) *http.Response {
+		target := req.URL.String()
 		if calls >= len(steps) {
 			t.Fatal("unexpected extra request")
 		}
 		step := steps[calls]
-		if target != step.target || (calls > 0 && (headers["Cookie"] != step.cookie || headers["Authorization"] != "" || headers["Referer"] != "")) {
+		if target != step.target || req.Header.Get("Cookie") != step.cookie {
 			t.Fatalf("unexpected navigation or leaked headers at hop %d", calls)
 		}
-		if (kind == "html_external") != (target == relay || target == instagram || target == meta || target == callback) {
+		if external != (target == relay || target == instagram || target == meta || target == callback) {
 			t.Fatalf("wrong isolation at hop %d", calls)
 		}
-		req, _ := http.NewRequest(http.MethodGet, target, nil)
 		if proxyResolvesSignInRelay(req, "socks5h://proxy.test:1080") != (target == relay || target == instagram || target == meta) {
 			t.Fatalf("wrong name resolution at hop %d", calls)
 		}
 		calls++
 		if step.location == "" {
-			return &http.Response{StatusCode: 200}, []byte("ready"), nil
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ready"))}
 		}
 		h := http.Header{"Location": {step.location}}
 		if target == relay {
 			h.Add("Set-Cookie", "relay=one; Secure; Path=/aymh/")
 			h.Add("Set-Cookie", "hatch_sess=wrong; Domain=.muse.ai; Path=/")
 		}
-		return &http.Response{StatusCode: 302, Header: h}, nil, nil
+		return &http.Response{StatusCode: 302, Header: h}
 	}
-	headers := map[string]string{"Authorization": "never-forward", "Referer": "private", "Cookie": "private"}
-	_, body, err := (&Registrar{}).followPage(reg, start, "html", headers, get)
-	if err != nil || calls != len(steps) || string(body) != "ready" || len(reg.Cookies) != 2 || reg.Cookies[0].Value != "original" {
+	_, body, err := navigateForTest(t, reg, home, "html", get)
+	if err != nil || calls != len(steps) || body != "ready" || len(reg.Cookies) != 2 || reg.Cookies[0].Value != "original" {
 		t.Fatalf("wrong result after %d hops: %v", calls, err)
 	}
 }
 
 func TestExternalLandingIsNotAnAccountDocument(t *testing.T) {
-	start, _ := url.Parse("https://accountscenter.meta.com/")
+	const start = "https://accountscenter.meta.com/"
 	reg := &RegistrationState{Cookies: []cookie{{Name: "state", Value: "private", Domain: ".meta.com", Path: "/"}}}
-	get := func(target, kind string, extra map[string]string) (*http.Response, []byte, error) {
-		if target == start.String() {
-			return &http.Response{StatusCode: 302, Header: http.Header{"Location": {"https://relay.example.org/"}}}, nil, nil
+	get := func(req *http.Request, external bool) *http.Response {
+		if req.URL.String() == start {
+			return &http.Response{StatusCode: 302, Header: http.Header{"Location": {"https://relay.example.org/"}}}
 		}
-		if kind != "html_external" || len(extra) != 0 {
+		if !external || req.Header.Get("Cookie") != "" {
 			t.Fatal("did not isolate the landing page")
 		}
-		return &http.Response{StatusCode: 200}, []byte("not an account document"), nil
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("not an account document"))}
 	}
-	resp, body, err := (&Registrar{}).followPage(reg, start, "accountscenter_html", nil, get)
+	resp, body, err := navigateForTest(t, reg, start, "accountscenter_html", get)
 	if err != nil || resp.StatusCode != 200 || len(body) != 0 {
 		t.Fatalf("third-party page was trusted: %v", err)
 	}
@@ -354,7 +377,7 @@ func TestSignInRelaySendsHostnameToSOCKS(t *testing.T) {
 	reg := r.NewRegistration("fixture", "", "en", "", TaskProxy{EncryptedProxyURL: encrypted})
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
-	_, _, err = r.doOnce(ctx, reg, http.MethodGet, "https://www.facebook.com/aymh/redirect-cycle/?test=1", "html_external", nil, nil)
+	_, _, err = r.do(ctx, reg, http.MethodGet, "https://www.facebook.com/aymh/redirect-cycle/?test=1", "html_cross", nil, nil)
 	if err == nil {
 		t.Fatal("test proxy unexpectedly connected")
 	}
@@ -424,6 +447,40 @@ func TestExternalPageUsesSelectedProxy(t *testing.T) {
 	}
 }
 
+func TestBootstrapRedirectsOpenLocationAsGET(t *testing.T) {
+	var submissions, visits atomic.Int32
+	r := pageTestRegistrar(t, func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/bootstrap":
+			if req.Method != http.MethodPost || submissions.Add(1) != 1 {
+				t.Error("unexpected bootstrap submission")
+			}
+			w.Header().Set("Location", "/landing")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		case "/landing":
+			body, _ := io.ReadAll(req.Body)
+			if req.Method != http.MethodGet || len(body) != 0 || req.Header.Get("Content-Type") != "" {
+				t.Error("bootstrap credentials replayed")
+			}
+			// An unchanged URL and cookie set do not prove a server-side loop.
+			if visits.Add(1) == 1 {
+				w.Header().Set("Location", "/landing")
+				w.WriteHeader(http.StatusPermanentRedirect)
+				return
+			}
+			io.WriteString(w, `{"disclosureText":"test terms","disclosureVersion":"v2"}`)
+		default:
+			t.Error("unexpected request")
+		}
+	})
+	r.bootstrapURL = r.siteURL + "/bootstrap"
+	reg := r.NewRegistration("test", "", "", "", TaskProxy{})
+	reg.FrlAccessToken = "fixture"
+	if err := r.bootstrapSession(t.Context(), reg, func(string) {}); err != nil || visits.Load() != 2 || submissions.Load() != 1 || reg.DisclosureVersion != "v2" {
+		t.Fatal("bootstrap did not land on the expected document", err)
+	}
+}
+
 func TestNavigationRedirectGuards(t *testing.T) {
 	var foreignCalls atomic.Int32
 	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { foreignCalls.Add(1) }))
@@ -436,8 +493,8 @@ func TestNavigationRedirectGuards(t *testing.T) {
 		{"cross-host", "//example.invalid/", "muse_redirect_unsafe", 1},
 		{"missing", "", "muse_redirect_missing", 1},
 		{"invalid", "/%zz", "muse_redirect_invalid", 1},
-		{"loop", "/#fragment", "muse_redirect_loop", 1},
-		{"limit", "/next", "muse_redirect_limit", maxPageRedirects + 1},
+		{"loop", "/#fragment", "muse_redirect_limit", 10},
+		{"limit", "/next", "muse_redirect_limit", 10},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
