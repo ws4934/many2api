@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -58,7 +59,13 @@ func newPinnedHTTPSClient(proxyURL, serverName string, tlsConfig *tls.Config) (*
 	}
 	tlsConfig.ServerName = serverName
 	transport := &http.Transport{
-		Proxy:                 nil,
+		Proxy: nil,
+		OnProxyConnectResponse: func(_ context.Context, _ *url.URL, _ *http.Request, resp *http.Response) error {
+			if resp.StatusCode != http.StatusOK {
+				return &ProxyConnectError{StatusCode: resp.StatusCode}
+			}
+			return nil
+		},
 		DialContext:           direct.DialContext,
 		ForceAttemptHTTP2:     true,
 		DisableKeepAlives:     true,

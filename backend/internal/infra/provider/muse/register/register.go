@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -355,14 +356,14 @@ func (r *Registrar) doOnce(ctx context.Context, reg *RegistrationState, method, 
 	}
 	request.Header.Set("Sec-Ch-Prefers-Color-Scheme", "light")
 	switch kind {
-	case "html", "html_same", "html_site", "html_cross":
+	case "html", "html_same", "html_site", "html_cross", "html_external":
 		request.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7")
 		site := "none"
 		if kind == "html_same" {
 			site = "same-origin"
 		} else if kind == "html_site" {
 			site = "same-site"
-		} else if kind == "html_cross" {
+		} else if kind == "html_cross" || kind == "html_external" {
 			site = "cross-site"
 		}
 		request.Header.Set("Sec-Fetch-Site", site)
@@ -415,11 +416,18 @@ func (r *Registrar) doOnce(ctx context.Context, reg *RegistrationState, method, 
 		request.Header.Set("Referer", r.siteURL+"/")
 		request.Header.Del("Accept-Language")
 	}
-	if cookieHeader := r.requestCookieHeader(reg.Cookies, request.URL, kind); cookieHeader != "" {
-		request.Header.Set("Cookie", cookieHeader)
-	}
-	for k, v := range extra {
-		request.Header.Set(k, v)
+	external := kind == "html_external"
+	if external {
+		if cookies := extra["Cookie"]; cookies != "" {
+			request.Header.Set("Cookie", cookies)
+		}
+	} else {
+		if cookieHeader := r.requestCookieHeader(reg.Cookies, request.URL, kind); cookieHeader != "" {
+			request.Header.Set("Cookie", cookieHeader)
+		}
+		for k, v := range extra {
+			request.Header.Set(k, v)
+		}
 	}
 	request, trace := infraegress.TraceConnection(request, lease.ProxyURL)
 	failure := func(err error) error {
@@ -428,7 +436,19 @@ func (r *Registrar) doOnce(ctx context.Context, reg *RegistrationState, method, 
 		}
 		return &ConnectionFailure{error: err, Phases: trace.Finish()}
 	}
-	response, err := lease.Do(request)
+	var response *http.Response
+	if external {
+		host, resolveErr := pinPublicPage(request, net.DefaultResolver.LookupNetIP)
+		if errors.Is(resolveErr, errNonPublicPage) {
+			return nil, nil, regErr(http.StatusBadGateway, "muse_redirect_unsafe", "跳转地址不可用", false)
+		}
+		if resolveErr != nil {
+			return nil, nil, &ConnectionFailure{error: resolveErr, Phases: trace.Finish()}
+		}
+		response, err = lease.DoPinnedHTTPS(request, host)
+	} else {
+		response, err = lease.Do(request)
+	}
 	if err != nil {
 		// The HTTP client may reject malformed Location before returning
 		// a response, even when its automatic redirect policy is off.
@@ -436,7 +456,7 @@ func (r *Registrar) doOnce(ctx context.Context, reg *RegistrationState, method, 
 		if errors.As(err, &urlErr) && strings.HasPrefix(urlErr.Err.Error(), "failed to parse Location header") {
 			return nil, nil, regErr(http.StatusBadGateway, "muse_redirect_invalid", "跳转地址无效", false)
 		}
-		if reg.TaskProxy == nil {
+		if reg.TaskProxy == nil && !external {
 			r.egress.FeedbackForScope(ctx, scope, lease.NodeID, 0, err)
 		}
 		return nil, nil, failure(err)
@@ -444,10 +464,12 @@ func (r *Registrar) doOnce(ctx context.Context, reg *RegistrationState, method, 
 	trace.ReadingBody()
 	data, readErr := io.ReadAll(io.LimitReader(response.Body, 8<<20))
 	_ = response.Body.Close()
-	if reg.TaskProxy == nil {
+	if reg.TaskProxy == nil && !external {
 		r.egress.FeedbackForScope(ctx, scope, lease.NodeID, response.StatusCode, nil)
 	}
-	reg.Cookies = applyRegistrationSetCookies(reg.Cookies, response.Header.Values("Set-Cookie"), cmp.Or(r.cookieHost, request.URL.Hostname()), time.Now())
+	if !external {
+		reg.Cookies = applyRegistrationSetCookies(reg.Cookies, response.Header.Values("Set-Cookie"), cmp.Or(r.cookieHost, request.URL.Hostname()), time.Now())
+	}
 	if readErr != nil {
 		return response, nil, failure(readErr)
 	}

@@ -2,11 +2,13 @@ package egress
 
 import (
 	"context"
+	"crypto/tls"
 	"net"
 	"net/http"
 	"net/http/httptrace"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	ftrace "github.com/bogdanfinn/fhttp/httptrace"
@@ -44,7 +46,18 @@ func TraceConnection(req *http.Request, proxyURL string) (*http.Request, *Connec
 		afterTCP = "proxy"
 	}
 	ctx := context.WithValue(req.Context(), connectionTraceKey{}, t)
-	// net.Dialer and the browser transport use different trace keys.
+	// Pinned HTTPS uses net/http; the browser transport uses fhttp. Both
+	// dial through net.Dialer, but their HTTP trace keys are distinct.
+	wrote := func(err error) {
+		if err == nil {
+			t.advance("first_byte")
+		}
+	}
+	firstByte := func() { t.advance("headers") }
+	// With an HTTPS proxy, net/http negotiates TLS twice: first with
+	// the proxy, then with the destination after CONNECT succeeds.
+	var proxyHandshake atomic.Bool
+	proxyHandshake.Store(scheme == "https")
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		DNSStart:     func(httptrace.DNSStartInfo) { t.advance("dns") },
 		ConnectStart: func(_, _ string) { t.advance("tcp") },
@@ -53,15 +66,28 @@ func TraceConnection(req *http.Request, proxyURL string) (*http.Request, *Connec
 				t.advance(afterTCP)
 			}
 		},
-	})
-	ctx = ftrace.WithClientTrace(ctx, &ftrace.ClientTrace{
-		GotConn: func(ftrace.GotConnInfo) { t.advance("write") },
-		WroteRequest: func(info ftrace.WroteRequestInfo) {
-			if info.Err == nil {
-				t.advance("first_byte")
+		TLSHandshakeStart: func() {
+			if !proxyHandshake.Load() {
+				t.advance("tls")
 			}
 		},
-		GotFirstResponseByte: func() { t.advance("headers") },
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			if err == nil {
+				if proxyHandshake.Swap(false) {
+					t.advance("tunnel")
+				} else {
+					t.advance("write")
+				}
+			}
+		},
+		GotConn:              func(httptrace.GotConnInfo) { t.advance("write") },
+		WroteRequest:         func(info httptrace.WroteRequestInfo) { wrote(info.Err) },
+		GotFirstResponseByte: firstByte,
+	})
+	ctx = ftrace.WithClientTrace(ctx, &ftrace.ClientTrace{
+		GotConn:              func(ftrace.GotConnInfo) { t.advance("write") },
+		WroteRequest:         func(info ftrace.WroteRequestInfo) { wrote(info.Err) },
+		GotFirstResponseByte: firstByte,
 	})
 	return req.WithContext(ctx), t
 }

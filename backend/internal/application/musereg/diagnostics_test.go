@@ -63,7 +63,7 @@ func TestProviderErrorCoverage(t *testing.T) {
 
 func TestBlockedRedirectPreservesOnlyPublicLocation(t *testing.T) {
 	ctx := t.Context()
-	const want = "https://elsewhere.invalid/en/welcome?lang=en"
+	const want = "https://127.0.0.1/en/welcome?lang=en"
 	s, _ := registrationFixtureWithOverride(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
 		if r.URL.Path != "/" {
 			t.Error("unexpected request after redirect")
@@ -74,7 +74,7 @@ func TestBlockedRedirectPreservesOnlyPublicLocation(t *testing.T) {
 	})
 	_, err := s.Start(ctx, 1, StartInput{})
 	var failure *StartFailure
-	if !errors.As(err, &failure) || failure.code != "muse_redirect_external" || failure.Details().Upstream.HTTPStatus() != 307 || failure.Details().Upstream.Location != want {
+	if !errors.As(err, &failure) || failure.code != "muse_redirect_unsafe" || failure.Details().Upstream.HTTPStatus() != 307 || failure.Details().Upstream.Location != want {
 		t.Fatal("missing or unsafe redirect details")
 	}
 	page, err := s.Records(ctx, 1, "failed", 1, 10)

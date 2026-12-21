@@ -1,11 +1,13 @@
 package register
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -153,14 +155,17 @@ func TestMusePageRedirectBoundary(t *testing.T) {
 		{home + "access", "html_same", auth, ""},
 		{home + "access/disclosure", "html_same", "//eu-1.pages.muse.ai/terms", ""},
 		{auth, "html_same", home, ""},
-		{auth, "html_same", "https://notmuse.ai/", "muse_redirect_external"},
-		{home, "html", "https://auth.muse.ai.attacker.invalid/", "muse_redirect_external"},
-		{home, "html", "https://login..muse.ai/", "muse_redirect_external"},
-		{home, "html", "http://auth.muse.ai/", "muse_redirect_external"},
-		{home, "html", "https://auth.muse.ai:444/", "muse_redirect_external"},
+		{auth, "html_same", "https://notmuse.ai/", ""},
+		{home, "html", "https://auth.muse.ai.attacker.invalid/", ""},
+		{home, "html", "https://127.0.0.1/", "muse_redirect_unsafe"},
+		{home, "html", "https://[::1]/", "muse_redirect_unsafe"},
+		{home, "html", "https://169.254.169.254/", "muse_redirect_unsafe"},
+		{home, "html", "https://login..muse.ai/", "muse_redirect_unsafe"},
+		{home, "html", "http://auth.muse.ai/", "muse_redirect_unsafe"},
+		{home, "html", "https://auth.muse.ai:444/", "muse_redirect_unsafe"},
 		{home, "html", "https://user@auth.muse.ai/", "muse_redirect_invalid"},
-		{"https://accountscenter.meta.com/", "accountscenter_html", auth, "muse_redirect_external"},
-		{"https://custom.invalid/", "html", auth, "muse_redirect_external"},
+		{"https://accountscenter.meta.com/", "accountscenter_html", auth, ""},
+		{"https://custom.invalid/", "html", auth, ""},
 	} {
 		t.Run(tc.start+"->"+tc.target, func(t *testing.T) {
 			start, _ := url.Parse(tc.start)
@@ -176,12 +181,159 @@ func TestMusePageRedirectBoundary(t *testing.T) {
 			var problem *RegistrationError
 			if tc.code == "" {
 				if err != nil || calls != 2 {
-					t.Fatalf("trusted host not reached: %v", err)
+					t.Fatalf("redirect target not reached: %v", err)
 				}
 			} else if !errors.As(err, &problem) || problem.Code != tc.code || calls != 1 {
 				t.Fatalf("unexpected result %v after %d calls", err, calls)
 			}
 		})
+	}
+}
+
+func TestCrossSitePageRedirects(t *testing.T) {
+	const home = "https://muse.ai/"
+	const auth = "https://auth.muse.ai/aymh/"
+	const relay = "https://www.facebook.com/aymh/redirect-cycle/"
+	const callback = "https://another.example.org/callback?lang=en"
+	start, _ := url.Parse(home)
+	reg := &RegistrationState{Cookies: []cookie{
+		{Name: "hatch_sess", Value: "original", Domain: "muse.ai", HostOnly: true, Path: "/"},
+		{Name: "saved", Value: "never-forward", Domain: ".facebook.com", Path: "/"},
+	}}
+	steps := []struct{ target, location, cookie string }{
+		{home, auth, ""},
+		{auth, relay, ""},
+		{relay, "/aymh/redirect-cycle/", ""},
+		{relay, callback, "relay=one"},
+		{callback, home + "ready", ""},
+		{home + "ready", "", ""},
+	}
+	calls := 0
+	get := func(target, kind string, headers map[string]string) (*http.Response, []byte, error) {
+		if calls >= len(steps) {
+			t.Fatal("unexpected extra request")
+		}
+		step := steps[calls]
+		if target != step.target || (calls > 0 && (headers["Cookie"] != step.cookie || headers["Authorization"] != "" || headers["Referer"] != "")) {
+			t.Fatalf("unexpected navigation or leaked headers at hop %d", calls)
+		}
+		if (kind == "html_external") != (target == relay || target == callback) {
+			t.Fatalf("wrong isolation at hop %d", calls)
+		}
+		calls++
+		if step.location == "" {
+			return &http.Response{StatusCode: 200}, []byte("ready"), nil
+		}
+		h := http.Header{"Location": {step.location}}
+		if target == relay {
+			h.Add("Set-Cookie", "relay=one; Secure; Path=/aymh/")
+			h.Add("Set-Cookie", "hatch_sess=wrong; Domain=.muse.ai; Path=/")
+		}
+		return &http.Response{StatusCode: 302, Header: h}, nil, nil
+	}
+	headers := map[string]string{"Authorization": "never-forward", "Referer": "private", "Cookie": "private"}
+	_, body, err := (&Registrar{}).followPage(reg, start, "html", headers, get)
+	if err != nil || calls != len(steps) || string(body) != "ready" || len(reg.Cookies) != 2 || reg.Cookies[0].Value != "original" {
+		t.Fatalf("wrong result after %d hops: %v", calls, err)
+	}
+}
+
+func TestExternalLandingIsNotAnAccountDocument(t *testing.T) {
+	start, _ := url.Parse("https://accountscenter.meta.com/")
+	reg := &RegistrationState{Cookies: []cookie{{Name: "state", Value: "private", Domain: ".meta.com", Path: "/"}}}
+	get := func(target, kind string, extra map[string]string) (*http.Response, []byte, error) {
+		if target == start.String() {
+			return &http.Response{StatusCode: 302, Header: http.Header{"Location": {"https://relay.example.org/"}}}, nil, nil
+		}
+		if kind != "html_external" || len(extra) != 0 {
+			t.Fatal("did not isolate the landing page")
+		}
+		return &http.Response{StatusCode: 200}, []byte("not an account document"), nil
+	}
+	resp, body, err := (&Registrar{}).followPage(reg, start, "accountscenter_html", nil, get)
+	if err != nil || resp.StatusCode != 200 || len(body) != 0 {
+		t.Fatalf("third-party page was trusted: %v", err)
+	}
+}
+
+func TestPublicRedirectPinsOnlyPublicDNSAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		answer  string
+		allowed bool
+	}{
+		{"1.1.1.1", true}, {"127.0.0.1", false}, {"10.0.0.1", false}, {"::ffff:169.254.169.254", false},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, "https://relay.example.org/next?lang=en", nil)
+		lookup := func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+			if host != "relay.example.org" {
+				t.Fatal("incorrect DNS target")
+			}
+			return []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr(tc.answer)}, nil
+		}
+		name, err := pinPublicPage(req, lookup)
+		if !tc.allowed {
+			if !errors.Is(err, errNonPublicPage) {
+				t.Fatalf("accepted mixed DNS answer %s", tc.answer)
+			}
+		} else if err != nil || name != "relay.example.org" || req.Host != name || req.URL.Host != "8.8.8.8:443" || req.URL.RequestURI() != "/next?lang=en" {
+			t.Fatalf("wrong HTTPS identity or pinned destination: %v", err)
+		}
+	}
+}
+
+func TestExternalPageUsesSelectedProxy(t *testing.T) {
+	// The local proxy handles both hops itself, never dialing the target.
+	var calls atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodConnect || req.Header.Get("Cookie") != "" || req.Header.Get("Authorization") != "" {
+			t.Error("unexpected proxy headers or method")
+		}
+		switch calls.Add(1) {
+		case 1:
+			conn, rw, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+			_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n")
+			in, err := http.ReadRequest(rw.Reader)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = in.Body.Close()
+			_, _ = io.WriteString(conn, "HTTP/1.1 302 Found\r\nLocation: https://1.1.1.1/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		case 2:
+			if req.Host != "1.1.1.1:443" {
+				t.Errorf("unexpected target %s", req.Host)
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		default:
+			t.Error("unexpected retry")
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	}))
+	defer proxy.Close()
+	r := pageTestRegistrar(t, func(http.ResponseWriter, *http.Request) { t.Error("bypassed proxy") })
+	cipher, err := security.NewCipher(base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted, err := cipher.Encrypt(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := r.NewRegistration("fixture", "", "en", "", TaskProxy{EncryptedProxyURL: encrypted})
+	_, _, err = r.do(t.Context(), reg, http.MethodGet, r.siteURL+"/", "html", nil, nil)
+	var wire *ConnectionFailure
+	if calls.Load() != 2 || !errors.As(err, &wire) || len(wire.Phases) == 0 || wire.Phases[len(wire.Phases)-1].Stage != "tunnel" {
+		t.Fatalf("expected failure at second CONNECT, calls=%d err=%v", calls.Load(), err)
+	}
+	var cause *RegistrationError
+	if !errors.As(err, &cause) || cause.Code != "muse_proxy_connect_502" || cause.Upstream != nil {
+		t.Fatal("tunnel rejection was lost or reported as a Muse response")
 	}
 }
 
@@ -193,8 +345,8 @@ func TestNavigationRedirectGuards(t *testing.T) {
 		name, location, code string
 		calls                int32
 	}{
-		{"cross-port", other.URL + "/welcome?lang=fr&token=private-marker", "muse_redirect_external", 1},
-		{"cross-host", "//example.invalid/", "muse_redirect_external", 1},
+		{"cross-port", other.URL + "/welcome?lang=fr&token=private-marker", "muse_redirect_unsafe", 1},
+		{"cross-host", "//example.invalid/", "muse_redirect_unsafe", 1},
 		{"missing", "", "muse_redirect_missing", 1},
 		{"invalid", "/%zz", "muse_redirect_invalid", 1},
 		{"loop", "/#fragment", "muse_redirect_loop", 1},
