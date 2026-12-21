@@ -72,6 +72,7 @@ type MuseRegistrationRecord struct {
 	AccountID       uint64
 	LastStep        string
 	ErrorCode       string
+	UpstreamStatus  int
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 	ExpiresAt       time.Time
@@ -104,6 +105,7 @@ type MuseRecordUpdate struct {
 	AccountID       uint64
 	EncryptedTarget string
 	ErrorCode       string
+	UpstreamStatus  int
 	ExpiresAt       time.Time
 	Finish          bool
 }

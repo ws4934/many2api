@@ -3,8 +3,11 @@ package musereg
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -18,6 +21,46 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/infra/security"
 	"github.com/chenyme/grok2api/backend/internal/repository"
 )
+
+// StartFailure deliberately contains no provider text, URL or response body.
+type StartFailure struct {
+	code   string
+	status int
+}
+
+func (e *StartFailure) Error() string {
+	return failureMessage(e.code, e.status)
+}
+
+func failureMessage(code string, status int) string {
+	message := errorMessages[code]
+	if message != "" && status >= 100 && status <= 599 {
+		return fmt.Sprintf("%s（HTTP %d）", message, status)
+	}
+	return message
+}
+
+func classifyStartFailure(err error, sendAttempted bool) *StartFailure {
+	var upstream *museregister.RegistrationError
+	if errors.As(err, &upstream) && upstream != nil && errorMessages[upstream.Code] != "" {
+		return &StartFailure{code: upstream.Code, status: upstream.UpstreamStatus}
+	}
+	var dns *net.DNSError
+	var cert *tls.CertificateVerificationError
+	var network net.Error
+	switch {
+	case sendAttempted:
+		return &StartFailure{code: "muse_send_otp_failed"}
+	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network) && network.Timeout():
+		return &StartFailure{code: "muse_connection_timeout"}
+	case errors.As(err, &dns):
+		return &StartFailure{code: "muse_dns_failed"}
+	case errors.As(err, &cert):
+		return &StartFailure{code: "muse_tls_failed"}
+	default:
+		return &StartFailure{code: "muse_connection_failed"}
+	}
+}
 
 // Start creates a registration session, resolves the email address and sends the OTP.
 func (s *Service) Start(ctx context.Context, adminID uint64, input StartInput) (SessionView, error) {
@@ -87,11 +130,12 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 	s.progress(adminID, sessionID)("claimed")
 	started, attempted := false, false
 	failure, reason := emailpool.Available, ""
+	var upstreamStatus int
 	defer func() {
 		if started {
 			return
 		}
-		code := reason
+		code := cmp.Or(reason, "start_failed")
 		if reg != nil && reg.OTPSendAttempted {
 			failure, reason = emailpool.Review, "delivery_uncertain"
 		}
@@ -99,8 +143,9 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 		step, result := "start_failed", "failed"
 		if errors.Is(ctx.Err(), context.Canceled) {
 			step, result = "cancelled", "cancelled"
+			code, upstreamStatus = "", 0
 		}
-		s.trace(adminID, sessionID, step, accountdomain.MuseRecordUpdate{Result: result, Finish: true, ErrorCode: code, Attempted: attempted, GroupID: proxy.GroupID})
+		s.trace(adminID, sessionID, step, accountdomain.MuseRecordUpdate{Result: result, Finish: true, ErrorCode: code, UpstreamStatus: upstreamStatus, Attempted: attempted, GroupID: proxy.GroupID})
 	}()
 	credential, err := s.mailboxCredential(entry, cfg)
 	if err != nil {
@@ -120,7 +165,8 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 	prepared, err := emailProv.Prepare(ctx, email, "", usedFor)
 	if err != nil {
 		_ = emailProv.Close()
-		return SessionView{}, err
+		reason = "muse_mailbox_prepare_failed"
+		return SessionView{}, &StartFailure{code: reason}
 	}
 	since := time.Now().Add(-5 * time.Second)
 	baseline, err := emailProv.Baseline(ctx, prepared.Email, prepared.Mailbox)
@@ -158,7 +204,8 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 	if err := s.pool.ProtectReservation(ctx, usedFor, s.now().Add(cfg.SessionTTL+preflightTTLBuffer)); err != nil {
 		progress.flush()
 		_ = emailProv.Close()
-		return SessionView{}, err
+		reason = "muse_reservation_failed"
+		return SessionView{}, &StartFailure{code: reason}
 	}
 	// From here on the selected route is actually being used. Include
 	// connection/start failures even if no interactive session can be created.
@@ -167,15 +214,14 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 	startResult, err := registrar.Start(ctx, reg, prepared.Email, discardProviderLog)
 	progress.flush()
 	if err != nil {
-		var re *museregister.RegistrationError
-		if errors.As(err, &re) {
-			reason = re.Code
-		}
+		_ = emailProv.Close()
 		if errors.Is(err, ErrTaskProxy) {
 			reason = ErrTaskProxy.Code
+			return SessionView{}, ErrTaskProxy
 		}
-		_ = emailProv.Close()
-		return SessionView{}, err
+		cause := classifyStartFailure(err, reg.OTPSendAttempted)
+		reason, upstreamStatus = cause.code, cause.status
+		return SessionView{}, cause
 	}
 	payload.Status = "auto_waiting"
 	if startResult != nil && (startResult.HasMuseAccount || strings.EqualFold(startResult.Flow, "login")) {
@@ -193,6 +239,7 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 		Interval: 2 * time.Second, NextPollAt: now.Add(2 * time.Second), ExpiresAt: now.Add(cfg.SessionTTL).Truncate(time.Microsecond),
 	}
 	if err := s.createSession(ctx, session, payload); err != nil {
+		reason = "muse_new_session_storage"
 		_ = emailProv.Close()
 		return SessionView{}, err
 	}

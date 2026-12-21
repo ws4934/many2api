@@ -88,7 +88,15 @@ function RecordDetails({ id }: { id: string }) {
             <dt>{t(ns + ".start")}</dt><dd>{date(record.createdAt)}</dd>
             {record.finishedAt && <><dt>{t(ns + ".end")}</dt><dd>{date(record.finishedAt)}</dd></>}
           </dl>
-          {record.errorMessage && <p className="mt-3 flex gap-2 text-sm text-destructive"><CircleAlert className="size-4 shrink-0" />{record.errorMessage}</p>}
+          {record.errorMessage && (
+            <div role="alert" className="mt-3 flex items-start gap-2 rounded-lg border border-destructive/25 bg-destructive/5 p-3 text-sm text-destructive">
+              <CircleAlert className="mt-0.5 size-4 shrink-0" />
+              <div className="min-w-0">
+                <p className="font-medium">{t(ns + ".failureReason")}</p>
+                <p className="mt-1 break-words leading-5">{record.errorMessage}</p>
+              </div>
+            </div>
+          )}
           {record.accountId && record.finishedAt && (
             <div className="mt-3"><CheckBindingButton accountId={record.accountId} /></div>
           )}
@@ -102,6 +110,9 @@ function RecordDetails({ id }: { id: string }) {
                   event.step.includes("failed") ? "bg-red-500" : !record.finishedAt && "group-last:bg-primary")} />
                 <div className="min-w-0 flex-1">
                   <p className="text-sm leading-5">{t(`${ns}.step.${event.step}`)}</p>
+                  {record.errorCode && record.finishedAt && index === (record.timeline?.length ?? 0) - 1 && (
+                    <code className="block break-all text-xs text-destructive">{record.errorCode}</code>
+                  )}
                   <time dateTime={event.at} className="text-xs tabular-nums text-muted-foreground">{date(event.at)}</time>
                 </div>
                 <span className="text-xs leading-5 tabular-nums text-muted-foreground">+{duration(record.createdAt, event.at)}</span>

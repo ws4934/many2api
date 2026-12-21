@@ -190,10 +190,12 @@ func MetaCookiesJSON(reg *RegistrationState) string {
 
 // RegistrationError is a stable registration failure classification.
 type RegistrationError struct {
-	Status    int
-	Code      string
-	Message   string
-	Permanent bool
+	Status int
+	// Only set for an actual HTTP response. Status can be a local classification.
+	UpstreamStatus int
+	Code           string
+	Message        string
+	Permanent      bool
 }
 
 func (e *RegistrationError) Error() string {
@@ -205,6 +207,10 @@ func (e *RegistrationError) Error() string {
 
 func regErr(status int, code, message string, permanent bool) *RegistrationError {
 	return &RegistrationError{Status: status, Code: code, Message: message, Permanent: permanent}
+}
+
+func startHTTPError(status int, code string) *RegistrationError {
+	return &RegistrationError{Status: status, UpstreamStatus: status, Code: code, Message: fmt.Sprintf("HTTP %d", status)}
 }
 
 func (r *Registrar) chromeVersion() string {
@@ -472,7 +478,7 @@ func (r *Registrar) Start(ctx context.Context, reg *RegistrationState, email str
 		return nil, err
 	}
 	if homeResp.StatusCode != http.StatusOK {
-		return nil, regErr(homeResp.StatusCode, "muse_home_failed", fmt.Sprintf("muse.ai 首页返回 HTTP %d", homeResp.StatusCode), false)
+		return nil, startHTTPError(homeResp.StatusCode, "muse_home_failed")
 	}
 	reg.Cookies = seedRegistrationCookies(reg.Cookies)
 	reg.step("home")
@@ -486,7 +492,7 @@ func (r *Registrar) Start(ctx context.Context, reg *RegistrationState, email str
 		return nil, err
 	}
 	if restartResp.StatusCode != http.StatusCreated {
-		return nil, regErr(restartResp.StatusCode, "muse_restart_failed", fmt.Sprintf("restart 返回 HTTP %d: %s", restartResp.StatusCode, truncate(string(restartBody), 160)), false)
+		return nil, startHTTPError(restartResp.StatusCode, "muse_restart_failed")
 	}
 	restartData := r.jsonBody(restartBody)
 	reg.CSRFToken = strField(restartData, "csrf_token")
@@ -527,7 +533,7 @@ func (r *Registrar) sendOTP(ctx context.Context, reg *RegistrationState, log fun
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return nil, regErr(resp.StatusCode, "muse_send_otp_failed", fmt.Sprintf("send-otp 返回 HTTP %d: %s", resp.StatusCode, truncate(string(data), 200)), false)
+		return nil, startHTTPError(resp.StatusCode, "muse_send_otp_failed")
 	}
 	out := r.jsonBody(data)
 	if !validOTPDispatch(out) || (reg.SavedLoginID != "" && out["flow"] == "register") {

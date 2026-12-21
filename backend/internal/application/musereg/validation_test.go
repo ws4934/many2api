@@ -1,9 +1,13 @@
 package musereg
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -139,6 +143,92 @@ func TestOldFollowUpCannotAssumeVerifiedAccess(t *testing.T) {
 	view, err := s.Get(ctx, session.ID, 1)
 	if err != nil || view.ErrorCode != "followup_unverified" || view.NextSessionID != "" {
 		t.Fatal(view.State, view.ErrorCode, err)
+	}
+}
+
+func TestStartFailureDetailsStaySafe(t *testing.T) {
+	for _, tc := range []struct {
+		path, code, statusText string
+		status                 int
+		batch                  bool
+	}{
+		{"/", "muse_home_failed", "HTTP 403", 403, false},
+		{"/api/auth/native/restart", "muse_restart_failed", "HTTP 503", 503, true},
+		{"/api/auth/native/restart", "muse_restart_invalid", "", 201, false},
+		{"/api/auth/native/send-otp", "muse_send_otp_failed", "HTTP 429", 429, false},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			s, _ := registrationFixtureWithOverride(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != tc.path {
+					return false
+				}
+				w.WriteHeader(tc.status)
+				io.WriteString(w, `{"error":"private-marker","cookie":"private-marker"}`)
+				return true
+			})
+			var output bytes.Buffer
+			s.logger = slog.New(slog.NewTextHandler(&output, nil))
+			ctx := t.Context()
+			var message string
+			if tc.batch {
+				batch, err := s.StartBatch(ctx, 1, BatchInput{UsePool: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				item := waitBatch(t, s, batch.ID).Items[0]
+				if item.ErrorCode != tc.code {
+					t.Fatal(item.ErrorCode)
+				}
+				message = item.ErrorMessage
+			} else {
+				_, err := s.Start(ctx, 1, StartInput{})
+				var failure *StartFailure
+				if !errors.As(err, &failure) || failure.code != tc.code {
+					t.Fatal("missing classified startup error")
+				}
+				message = err.Error()
+			}
+			if !strings.Contains(message, errorMessages[tc.code]) || !strings.Contains(message, tc.statusText) || tc.statusText == "" && strings.Contains(message, "HTTP") {
+				t.Fatal("missing or synthetic HTTP status")
+			}
+			page, err := s.Records(ctx, 1, "failed", 1, 10)
+			if err != nil || len(page.Items) != 1 || page.Items[0].ErrorMessage != message {
+				t.Fatal("list lost the cause", err)
+			}
+			row, err := s.Record(ctx, 1, page.Items[0].ID)
+			if err != nil || row.LastStep != "start_failed" || row.ErrorCode != tc.code || row.ErrorMessage != message {
+				t.Fatal("detail lost the cause", err)
+			}
+			raw, _ := json.Marshal(row)
+			if !strings.Contains(output.String(), tc.code) || !strings.Contains(output.String(), row.ID) ||
+				strings.Contains(output.String(), "private-marker") || strings.Contains(output.String(), "@gmail.com") || bytes.Contains(raw, []byte("private-marker")) {
+				t.Fatal("unsafe startup diagnostics")
+			}
+		})
+	}
+}
+
+func TestSafeStartClassificationAndLegacyFailure(t *testing.T) {
+	for err, code := range map[error]string{
+		&net.DNSError{Name: "private-marker"}: "muse_dns_failed",
+		context.DeadlineExceeded:              "muse_connection_timeout",
+		errors.New("private-marker"):          "muse_connection_failed",
+	} {
+		got := classifyStartFailure(err, false)
+		if got.code != code || strings.Contains(got.Error(), "private-marker") || got.status != 0 {
+			t.Fatal("unexpected network diagnostic")
+		}
+	}
+	s := registrationTestService(t, "")
+	email, err := s.cipher.Encrypt("fixture@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, code := range []string{"", "private-marker"} {
+		row, err := s.recordView(account.MuseRegistrationRecord{EncryptedEmail: email, Status: "failed", LastStep: "start_failed", ErrorCode: code})
+		if err != nil || row.ErrorCode != "" || !strings.Contains(row.ErrorMessage, "未保存") {
+			t.Fatal("unexpected legacy cause", err)
+		}
 	}
 }
 

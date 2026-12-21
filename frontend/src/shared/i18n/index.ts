@@ -1170,7 +1170,7 @@ const resources = {
         providers: { gmail: "Gmail", manual: "手动输入验证码", omnimail: "OmniMail · 自建域名", icloud: "OmniMail · iCloud 转发" },
         records: {
           tab: "注册记录", title: "注册记录", hint: "仅显示你的任务。全选和导出仅针对当前页。",
-          all: "全部", detail: "详情", detailTitle: "注册详情", timeline: "时间线", empty: "暂无符合条件的注册记录",
+          all: "全部", detail: "详情", detailTitle: "注册详情", timeline: "时间线", failureReason: "失败原因", empty: "暂无符合条件的注册记录",
           clear: "清空所有已结束记录", clearTitle: "清空已结束的注册记录？", clearHelp: "将永久删除你在所有页面中已结束的记录及时间线，不影响正在执行的任务、账号和累计统计。", cleared: "已清空 {{count}} 条记录",
           selectPage: "全选本页", deselect: "取消全选", export: "导出本页", exportSelected: "导出选中（{{count}}）", total: "共 {{count}} 条",
           start: "开始时间", end: "结束时间", duration: "用时", result: "注册结果", target: "换绑目标", task: "任务编号", batch: "批量", single: "单个", mode: "注册方式",
@@ -2094,7 +2094,7 @@ const resources = {
         providers: { gmail: "Gmail", manual: "Enter code manually", omnimail: "OmniMail · Custom domain", icloud: "OmniMail · Forwarded iCloud alias" },
         records: {
           tab: "Records", title: "Registration records", hint: "Your tasks only. Selection and export apply to the current page.",
-          all: "All", detail: "Details", detailTitle: "Registration details", timeline: "Timeline", empty: "No matching registration records",
+          all: "All", detail: "Details", detailTitle: "Registration details", timeline: "Timeline", failureReason: "Failure reason", empty: "No matching registration records",
           clear: "Clear finished records", clearTitle: "Clear finished registration records?", clearHelp: "Permanently delete your finished records and timelines across all pages. Active tasks, accounts and totals are unaffected.", cleared: "Removed {{count}} records",
           selectPage: "Select page", deselect: "Deselect page", export: "Export page", exportSelected: "Export selected ({{count}})", total: "{{count}} records",
           start: "Started", end: "Ended", duration: "Duration", result: "Registration result", target: "New email", task: "Task ID", batch: "Batch", single: "Single", mode: "Mode",

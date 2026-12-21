@@ -34,6 +34,7 @@ type RecordView struct {
 	Result       string                    `json:"result,omitempty"`
 	AccountID    uint64                    `json:"accountId,string,omitempty"`
 	LastStep     string                    `json:"lastStep"`
+	ErrorCode    string                    `json:"errorCode,omitempty"`
 	ErrorMessage string                    `json:"errorMessage,omitempty"`
 	CreatedAt    time.Time                 `json:"createdAt"`
 	FinishedAt   *time.Time                `json:"finishedAt,omitempty"`
@@ -87,6 +88,11 @@ func (s *Service) writeTrace(admin uint64, id string, change account.MuseRecordU
 	}
 	if errorMessages[change.ErrorCode] == "" {
 		change.ErrorCode = ""
+		change.UpstreamStatus = 0
+	}
+	if change.Event.Step == "start_failed" {
+		s.logger.Warn("muse_registration_start_failed", "task_id", id, "error_code", change.ErrorCode,
+			"reason", failureMessage(change.ErrorCode, change.UpstreamStatus))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -213,7 +219,12 @@ func (s *Service) recordView(row account.MuseRegistrationRecord) (RecordView, er
 		return RecordView{}, err
 	}
 	v := RecordView{ID: row.ID, Email: email, Batch: row.Batch, Proxy: row.GroupName, Status: row.Status, Result: row.Result, AccountID: row.AccountID,
-		CreatedAt: row.CreatedAt, FinishedAt: row.FinishedAt, LastStep: row.LastStep, ErrorMessage: errorMessages[row.ErrorCode]}
+		CreatedAt: row.CreatedAt, FinishedAt: row.FinishedAt, LastStep: row.LastStep, ErrorMessage: failureMessage(row.ErrorCode, row.UpstreamStatus)}
+	if v.ErrorMessage != "" {
+		v.ErrorCode = row.ErrorCode
+	} else if row.Status == "failed" || row.LastStep == "rebind_failed" {
+		v.ErrorMessage = "此记录未保存具体失败原因"
+	}
 	if row.EncryptedTarget != "" {
 		v.Target, err = s.cipher.Decrypt(row.EncryptedTarget)
 		if err != nil {

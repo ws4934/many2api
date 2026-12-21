@@ -33,6 +33,17 @@ var eventLabels = map[string]string{
 }
 
 var errorMessages = map[string]string{
+	"start_failed":                    "无法启动注册会话，请先核对邮箱和账号状态",
+	"muse_home_failed":                "无法打开 Muse 首页",
+	"muse_restart_failed":             "Muse 未能建立注册会话",
+	"muse_restart_invalid":            "Muse 返回的注册会话信息不完整",
+	"muse_connection_failed":          "连接 Muse 失败，未收到完整响应",
+	"muse_connection_timeout":         "连接 Muse 超时，未收到完整响应",
+	"muse_dns_failed":                 "连接 Muse 时域名解析失败",
+	"muse_tls_failed":                 "连接 Muse 时证书验证失败",
+	"muse_mailbox_prepare_failed":     "Gmail 邮箱初始化失败",
+	"muse_reservation_failed":         "未能确认邮箱占用状态，注册已停止",
+	"muse_new_session_storage":        ErrNewSessionStorage.Error(),
 	"accountscenter_incomplete":       "账号中心返回的数据不完整，未释放原邮箱，请核对绑定状态",
 	"accountscenter_graphql_failed":   "无法读取账号中心结果，未释放原邮箱，请核对绑定状态",
 	"rebind_session_invalid":          "无法确认换绑后的会话，已保留原凭据和邮箱占用，请核对绑定状态",

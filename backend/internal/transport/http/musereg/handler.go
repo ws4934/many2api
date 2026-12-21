@@ -78,7 +78,10 @@ func (h *Handler) writeSession(c *gin.Context, status int, view museregapp.Sessi
 		return
 	}
 	var input museregapp.InputError
+	var startErr *museregapp.StartFailure
 	switch {
+	case errors.As(err, &startErr):
+		response.Error(c, http.StatusBadGateway, "museRegistrationStartFailed", startErr.Error())
 	case errors.Is(err, museregapp.ErrTaskProxy):
 		response.Error(c, http.StatusBadGateway, "museProxyFailed", museregapp.ErrTaskProxy.Message)
 	case errors.Is(err, museregapp.ErrNewSessionStorage):

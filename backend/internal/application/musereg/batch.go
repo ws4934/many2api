@@ -436,9 +436,12 @@ func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomai
 		if err != nil {
 			current.State, current.ErrorCode, current.ErrorMessage = "failed", "start_failed", "未能启动该邮箱的注册会话"
 			var inputErr InputError
+			var startErr *StartFailure
 			switch {
 			case ctx.Err() != nil:
 				current.State, current.ErrorCode, current.ErrorMessage = "cancelled", "", ""
+			case errors.As(err, &startErr):
+				current.ErrorCode, current.ErrorMessage = startErr.code, startErr.Error()
 			case errors.As(err, &inputErr):
 				current.ErrorMessage = inputErr.Error()
 			case errors.Is(err, ErrTaskProxy):

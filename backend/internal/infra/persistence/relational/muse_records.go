@@ -118,6 +118,9 @@ func updateMuseRecord(tx *gorm.DB, admin uint64, id string, patch account.MuseRe
 			row.Status = "failed"
 		}
 		row.ErrorCode = patch.ErrorCode
+		if patch.ErrorCode != "" {
+			row.UpstreamStatus = patch.UpstreamStatus
+		}
 	}
 	return tx.Model(&museRegistrationRecordModel{}).Where("admin_id=? AND id=? AND finished_at IS NULL", admin, id).Updates(&row).Error
 }

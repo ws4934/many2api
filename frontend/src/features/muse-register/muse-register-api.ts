@@ -409,6 +409,7 @@ export type RegistrationRecord = {
   status: RecordStatus;
   result?: RegistrationResult;
   lastStep: string;
+  errorCode?: string;
   errorMessage?: string;
   createdAt: string;
   finishedAt?: string;
@@ -417,7 +418,7 @@ export type RegistrationRecord = {
 
 const validRecord = hasShape({
   id: isString, email: isString, proxy: isString, batch: isBoolean, target: isOptional(isString), accountId: isOptional(isString),
-  status: isOneOf(...recordStates), result: registrationResult, lastStep: isString, errorMessage: isOptional(isString),
+  status: isOneOf(...recordStates), result: registrationResult, lastStep: isString, errorCode: isOptional(isString), errorMessage: isOptional(isString),
   createdAt: isString, finishedAt: isOptional(isString), timeline: isOptional(isArrayOf(hasShape({ step: isString, at: isString }))),
 });
 const decodeRecords = createPaginatedDecoder<RegistrationRecord>(validRecord);

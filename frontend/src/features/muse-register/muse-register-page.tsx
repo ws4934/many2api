@@ -155,7 +155,7 @@ export function MuseRegisterPage() {
       setStartError("");
     },
     onError: (error: Error) => {
-      setStartError(error instanceof ApiError && ["museNewSessionStorage", "museRegistrationInvalid", "museProxyFailed", "adminUnauthorized", "invalidRequest"].includes(error.code)
+      setStartError(error instanceof ApiError && ["museNewSessionStorage", "museRegistrationInvalid", "museRegistrationStartFailed", "museProxyFailed", "adminUnauthorized", "invalidRequest"].includes(error.code)
         ? error.message : t("apiErrors.museRegistrationFailed"));
     },
   };
