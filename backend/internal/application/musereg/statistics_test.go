@@ -5,11 +5,48 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
 )
+
+func TestProgressBatchCheckpointsAndDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var writes []account.MuseRecordUpdate
+		b := &progressBatch{now: time.Now, write: func(change account.MuseRecordUpdate) {
+			writes = append(writes, change)
+		}}
+		start := time.Now()
+		b.step("home")
+		time.Sleep(50 * time.Millisecond)
+		b.step("auth_ready")
+		if len(writes) != 0 {
+			t.Fatal("ordinary steps wrote separately")
+		}
+		b.step("otp_sent")
+		if len(writes) != 1 || writes[0].Event.Step != "otp_sent" || len(writes[0].Earlier) != 2 ||
+			writes[0].Earlier[0].Step != "home" || writes[0].Earlier[1].Step != "auth_ready" ||
+			!writes[0].Earlier[0].At.Equal(start) || !writes[0].Earlier[1].At.Equal(time.Now()) {
+			t.Fatal("checkpoint did not preserve ordered timestamps", writes)
+		}
+		b.step("access")
+		time.Sleep(351 * time.Millisecond)
+		synctest.Wait()
+		if len(writes) != 2 || writes[1].Event.Step != "access" {
+			t.Fatal("delayed progress missing")
+		}
+		b.step("contacts_ready")
+		b.flush() // early return from the provider
+		b.flush()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if len(writes) != 3 || writes[2].Event.Step != "contacts_ready" {
+			t.Fatal("dropped or duplicated trailing step")
+		}
+	})
+}
 
 func TestRegistrationStatsWindowAndPrivacy(t *testing.T) {
 	s := registrationTestService(t, "")

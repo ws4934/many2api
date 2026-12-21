@@ -84,8 +84,7 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 			return SessionView{}, err
 		}
 	}
-	progress := s.progress(adminID, sessionID)
-	progress("claimed")
+	s.progress(adminID, sessionID)("claimed")
 	started, attempted := false, false
 	failure, reason := emailpool.Available, ""
 	defer func() {
@@ -143,8 +142,9 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 		region = cfg.DefaultRegion
 	}
 	reg = registrar.NewRegistration(sessionID, input.IdentityKey, lang, region, proxy)
-	progress("inbox_ready")
-	reg.Progress = progress
+	progress := s.batchProgress(adminID, sessionID)
+	progress.step("inbox_ready")
+	reg.Progress = progress.step
 	reg.Email = prepared.Email
 	reg.Mailbox = prepared.Mailbox
 	reg.EmailProvider = emailProv.Name()
@@ -156,14 +156,16 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 		InviteCodes: inviteCodes, CreatedAt: s.now(),
 	}
 	if err := s.pool.ProtectReservation(ctx, usedFor, s.now().Add(cfg.SessionTTL+preflightTTLBuffer)); err != nil {
+		progress.flush()
 		_ = emailProv.Close()
 		return SessionView{}, err
 	}
 	// From here on the selected route is actually being used. Include
 	// connection/start failures even if no interactive session can be created.
 	attempted = true
-	progress("connecting")
+	progress.step("connecting")
 	startResult, err := registrar.Start(ctx, reg, prepared.Email, discardProviderLog)
+	progress.flush()
 	if err != nil {
 		var re *museregister.RegistrationError
 		if errors.As(err, &re) {
@@ -205,7 +207,10 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 }
 
 func (s *Service) confirmRegistration(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload, registrar *museregister.Registrar, code string) (SessionView, error) {
+	progress := s.batchProgress(session.AdminID, payload.RecordID)
+	payload.Reg.Progress = progress.step
 	result, err := registrar.ConfirmAndComplete(ctx, payload.Reg, code, payload.Profile, payload.InviteCodes, discardProviderLog)
+	progress.flush()
 	if err != nil {
 		var regError *museregister.RegistrationError
 		if errors.As(err, &regError) {

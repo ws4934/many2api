@@ -63,12 +63,22 @@ func updateMuseRecord(tx *gorm.DB, admin uint64, id string, patch account.MuseRe
 		patch.Event.Step = "finished"
 		patch.ErrorCode = ""
 	}
-	var events []account.MuseRecordEvent
-	if err := json.Unmarshal([]byte(row.Timeline), &events); err != nil {
-		return err
-	}
-	if row.LastStep != patch.Event.Step {
-		events = append(events, patch.Event)
+	if len(patch.Earlier) != 0 || row.LastStep != patch.Event.Step {
+		var events []account.MuseRecordEvent
+		if err := json.Unmarshal([]byte(row.Timeline), &events); err != nil {
+			return err
+		}
+		last := row.LastStep
+		add := func(event account.MuseRecordEvent) {
+			if event.Step != last {
+				events = append(events, event)
+				last = event.Step
+			}
+		}
+		for _, event := range patch.Earlier {
+			add(event)
+		}
+		add(patch.Event)
 		if len(events) > 256 {
 			events = append(events[:1], events[len(events)-255:]...)
 		}

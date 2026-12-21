@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
@@ -72,6 +73,11 @@ func (s *Service) openRecords(ctx context.Context, admin uint64, proxy museregis
 // Only fixed local codes cross this boundary. In particular, provider logs
 // (which may contain tokens, URLs or upstream error bodies) are not timeline data.
 func (s *Service) trace(admin uint64, id, step string, change account.MuseRecordUpdate) {
+	change.Event = account.MuseRecordEvent{Step: step, At: s.now()}
+	s.writeTrace(admin, id, change)
+}
+
+func (s *Service) writeTrace(admin uint64, id string, change account.MuseRecordUpdate) {
 	if id == "" {
 		return
 	}
@@ -79,14 +85,73 @@ func (s *Service) trace(admin uint64, id, step string, change account.MuseRecord
 	if !ok {
 		return
 	}
-	change.Event = account.MuseRecordEvent{Step: step, At: s.now()}
 	if errorMessages[change.ErrorCode] == "" {
 		change.ErrorCode = ""
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := store.UpdateRecord(ctx, admin, id, change); err != nil {
-		s.logger.Error("muse_record_update_failed", "step", step)
+		s.logger.Error("muse_record_update_failed", "step", change.Event.Step)
+	}
+}
+
+// A batch lives for a single provider call. Only informational steps may wait;
+// sending, verification and other checkpoints drain the queue synchronously.
+// The timer bounds visibility delay if the next network operation stalls.
+type progressBatch struct {
+	mu      sync.Mutex
+	now     func() time.Time
+	write   func(account.MuseRecordUpdate)
+	pending []account.MuseRecordEvent
+	timer   *time.Timer
+}
+
+func (s *Service) batchProgress(admin uint64, id string) *progressBatch {
+	if id == "" {
+		return nil
+	}
+	return &progressBatch{now: s.now, write: func(change account.MuseRecordUpdate) {
+		s.writeTrace(admin, id, change)
+	}}
+}
+
+func (b *progressBatch) step(step string) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pending = append(b.pending, account.MuseRecordEvent{Step: step, At: b.now()})
+	switch step {
+	case "inbox_ready", "home", "auth_ready", "access", "access_rechecked", "contacts_ready":
+		if len(b.pending) < 5 {
+			if b.timer == nil {
+				b.timer = time.AfterFunc(350*time.Millisecond, b.flush)
+			}
+			return
+		}
+	}
+	b.flushLocked()
+}
+
+func (b *progressBatch) flush() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.flushLocked()
+}
+
+func (b *progressBatch) flushLocked() {
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+	if n := len(b.pending); n != 0 {
+		// Serialize with the timer so a later checkpoint cannot overtake a write.
+		b.write(account.MuseRecordUpdate{Earlier: b.pending[:n-1], Event: b.pending[n-1]})
+		b.pending = nil
 	}
 }
 

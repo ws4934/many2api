@@ -94,8 +94,11 @@ type MuseRegistrationCommit struct {
 }
 
 type MuseRecordUpdate struct {
-	GroupID         string
-	Attempted       bool
+	GroupID   string
+	Attempted bool
+	// Earlier contains only display events immediately preceding Event.
+	// Only Event may change the durable task state.
+	Earlier         []MuseRecordEvent
 	Event           MuseRecordEvent
 	Result          string
 	AccountID       uint64

@@ -100,15 +100,16 @@ func (s *Service) completeSession(ctx context.Context, sessionID string, adminID
 		return SessionView{}, err
 	}
 	if payload.RecordID != "" {
-		payload.Reg.Progress = s.progress(adminID, payload.RecordID)
+		var change accountdomain.MuseRecordUpdate
 		if automatic {
-			payload.Reg.Progress("code_received")
+			change.Earlier = []accountdomain.MuseRecordEvent{{Step: "code_received", At: s.now()}}
 		}
+		step := "confirming"
 		if payload.Kind == "rebind" {
-			payload.Reg.Progress("rebind_confirming")
-		} else {
-			payload.Reg.Progress("confirming")
+			step = "rebind_confirming"
+			payload.Reg.Progress = s.progress(adminID, payload.RecordID)
 		}
+		s.trace(adminID, payload.RecordID, step, change)
 	}
 	switch payload.Kind {
 	case "login":

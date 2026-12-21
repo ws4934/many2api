@@ -172,7 +172,6 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 			_ = emailProv.Close()
 			return SessionView{}, err
 		}
-		reg.Progress = s.progress(adminID, input.recordID)
 		s.trace(adminID, input.recordID, "target_ready", accountdomain.MuseRecordUpdate{EncryptedTarget: target})
 	}
 	reg.TaskProxy = taskProxy
@@ -195,7 +194,11 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 			return SessionView{}, err
 		}
 	}
-	if err := registrar.StartRebind(ctx, reg, oldEmail, prepared.Email, country, discardProviderLog); err != nil {
+	progress := s.batchProgress(adminID, input.recordID)
+	reg.Progress = progress.step
+	err = registrar.StartRebind(ctx, reg, oldEmail, prepared.Email, country, discardProviderLog)
+	progress.flush()
+	if err != nil {
 		_ = emailProv.Close()
 		return SessionView{}, err
 	}

@@ -417,7 +417,10 @@ func TestMuseRecordIsolationAndRetention(t *testing.T) {
 		if err := store.CreateRecords(ctx, rows); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.UpdateRecord(ctx, 42, first, account.MuseRecordUpdate{Event: account.MuseRecordEvent{Step: "saved", At: now}, Result: "success", AccountID: 203}); err != nil {
+		if err := store.UpdateRecord(ctx, 42, first, account.MuseRecordUpdate{
+			Earlier: []account.MuseRecordEvent{{Step: "home", At: now}, {Step: "home", At: now}, {Step: "auth_ready", At: now}},
+			Event:   account.MuseRecordEvent{Step: "saved", At: now}, Result: "success", AccountID: 203,
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.UpdateRecord(ctx, 42, first, account.MuseRecordUpdate{Event: account.MuseRecordEvent{Step: "rebind_failed", At: now.Add(time.Second)}, Finish: true, ErrorCode: "followup_failed"}); err != nil {
@@ -427,6 +430,9 @@ func TestMuseRecordIsolationAndRetention(t *testing.T) {
 		got, err := s.GetRecord(ctx, 42, first)
 		if err != nil || got.Status != "success" || got.AccountID != 203 || got.FinishedAt == nil || !strings.Contains(got.Timeline, "rebind_failed") {
 			t.Fatal(got, err)
+		}
+		if strings.Count(got.Timeline, `"home"`) != 1 || !strings.Contains(got.Timeline, `"auth_ready"`) {
+			t.Fatal("ordinary steps lost or duplicated")
 		}
 		if n, err := s.ClearFinishedRecords(ctx, 42); err != nil || n != 1 {
 			t.Fatal(n, err)
