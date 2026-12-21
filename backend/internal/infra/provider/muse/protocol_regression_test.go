@@ -233,3 +233,14 @@ func TestProtocolPendingArtifactDoesNotResubmit(t *testing.T) {
 		t.Fatalf("result %+v polls %d sends %d err %v", result, polls.Load(), sends.Load(), err)
 	}
 }
+
+func TestFailedTurnCannotReturnPartialSuccess(t *testing.T) {
+	for _, event := range []string{"turn.failed", "turn.cancelled", "turn.canceled"} {
+		for _, text := range []string{"", "partial"} {
+			data := fmt.Appendf(nil, `{"events":[{"event":"message.user","message_id":"m"},{"event":"message.assistant","text":%q},{"event":%q}]}`, text, event)
+			if _, seen, err := readReply(data, "m", ""); !seen || err == nil || !provider.IsRequestScopedError(err) {
+				t.Fatalf("event=%q err=%v", event, err)
+			}
+		}
+	}
+}

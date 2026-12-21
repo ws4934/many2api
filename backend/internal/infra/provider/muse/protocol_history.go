@@ -101,7 +101,23 @@ func readReply(data []byte, messageID string, kind mediaKind) (protocolReply, bo
 			reply.text = eventText(ev)
 			reply.active, reply.done = mediaLifecycle(payload)
 			reply.completed = false
-		case "turn.completed", "turn.failed", "turn.cancelled", "turn.canceled":
+		case "turn.failed", "turn.cancelled", "turn.canceled":
+			if nested {
+				continue
+			}
+			if reply.denial != nil {
+				return reply, true, reply.denial
+			}
+			failure := &museError{status: http.StatusBadGateway, code: "turn_failed", message: "Muse 生成失败，回复不完整", requestScoped: true}
+			if name != "turn.failed" {
+				failure.code = "turn_cancelled"
+				failure.message = "Muse 已取消本次生成"
+			}
+			return reply, true, failure
+		case "turn.completed":
+			if nested {
+				continue
+			}
 			clear(running)
 			reply.active, reply.done, reply.completed = false, true, true
 		case "message.done", "delta.message_done":
