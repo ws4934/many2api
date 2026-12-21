@@ -48,6 +48,7 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 	router.PUT("/egress-proxy-profiles/:id", h.updateProxyProfile)
 	router.DELETE("/egress-proxy-profiles/:id", h.deleteProxyProfile)
 	router.POST("/egress-proxy-profiles/:id/proxy-url/reveal", h.proxyProfileURL)
+	router.POST("/egress-proxy-profiles/:id/test", h.testProxyProfile)
 	router.GET("/egress-nodes", h.list)
 	router.POST("/egress-nodes", h.create)
 	router.PATCH("/egress-nodes/batch", h.updateMany)

@@ -88,6 +88,7 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 	started, attempted := false, false
 	failure, reason := emailpool.Available, ""
 	var upstream *museregister.UpstreamResponse
+	var event accountdomain.MuseRecordEvent
 	defer func() {
 		if started {
 			return
@@ -101,8 +102,9 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 		if errors.Is(ctx.Err(), context.Canceled) {
 			step, result = "cancelled", "cancelled"
 			code, upstream = "", nil
+			event.Phases = nil
 		}
-		s.trace(adminID, sessionID, step, accountdomain.MuseRecordUpdate{Result: result, Finish: true, ErrorCode: code, UpstreamStatus: upstream.HTTPStatus(), EncryptedUpstream: s.sealUpstream(upstream), Attempted: attempted, GroupID: proxy.GroupID})
+		s.trace(adminID, sessionID, step, accountdomain.MuseRecordUpdate{Event: event, Result: result, Finish: true, ErrorCode: code, UpstreamStatus: upstream.HTTPStatus(), EncryptedUpstream: s.sealUpstream(upstream), Attempted: attempted, GroupID: proxy.GroupID})
 	}()
 	credential, err := s.mailboxCredential(entry, cfg)
 	if err != nil {
@@ -172,11 +174,8 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 	progress.flush()
 	if err != nil {
 		_ = emailProv.Close()
-		if errors.Is(err, ErrTaskProxy) {
-			reason = ErrTaskProxy.Code
-			return SessionView{}, ErrTaskProxy
-		}
 		cause := classifyStartFailure(err, reg.OTPSendAttempted)
+		event.Phases = cause.phases
 		reason, upstream = cause.code, cause.upstream
 		return SessionView{}, cause
 	}

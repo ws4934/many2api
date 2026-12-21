@@ -149,7 +149,7 @@ func (s *Service) StartLogin(ctx context.Context, adminID uint64, input LoginInp
 			return SessionView{}, InputError("未能唯一匹配已保存账号，请改用邮箱登录")
 		}
 		failure := classifyStartFailure(err, reg.OTPSendAttempted)
-		s.logger.Warn("muse_login_start_failed", "task_id", sessionID, "error_code", failure.code, "reason", failure.Error())
+		s.logger.Warn("muse_login_start_failed", "task_id", sessionID, "error_code", failure.code, "reason", failure.Error(), "phases", failure.phases)
 		return SessionView{}, failure
 	}
 	status := "awaiting_otp"

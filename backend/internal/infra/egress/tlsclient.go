@@ -87,10 +87,11 @@ func newBrowserClient(proxyURL, userAgent string) (*browserClient, error) {
 	switch {
 	case err != nil:
 		return nil, fmt.Errorf("浏览器出口代理: %w", err)
-	case dial != nil:
-		options = append(options, tlsclient.WithDialContext(dial))
 	case connect != nil:
-		options = append(options, tlsclient.WithDialContext(ConnectDialContext(connect, direct)))
+		dial = ConnectDialContext(connect, direct)
+	}
+	if dial != nil {
+		options = append(options, tlsclient.WithDialContext(traceProxyDial(dial)))
 	}
 	client, err := tlsclient.NewHttpClient(tlsclient.NewNoopLogger(), options...)
 	if err != nil {
@@ -138,6 +139,9 @@ func ConnectDialContext(proxy *url.URL, direct *net.Dialer) func(context.Context
 			secure := tls.Client(conn, &tls.Config{MinVersion: tls.VersionTLS12, ServerName: proxy.Hostname(), NextProtos: []string{"h2", "http/1.1"}})
 			err = secure.HandshakeContext(ctx)
 			conn = secure
+			if trace, _ := ctx.Value(connectionTraceKey{}).(*ConnectionTrace); trace != nil && err == nil {
+				trace.advance("tunnel")
+			}
 		}
 		request := &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: address}, Host: address, Header: make(http.Header)}
 		if authorization != "" {

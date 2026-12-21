@@ -2,18 +2,13 @@ package register
 
 import (
 	"bytes"
-	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
-	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -208,60 +203,16 @@ func taskProxyFailure(err error) error {
 	return ErrTaskProxy
 }
 
-// Return only fixed classifications. Network errors can embed proxy URLs,
-// certificates, addresses, request parameters and credentials.
 func ConnectionErrorCode(err error, proxy bool) string {
-	var dns *net.DNSError
-	var cert *tls.CertificateVerificationError
-	var network net.Error
-	switch {
-	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network) && network.Timeout():
-		if proxy {
-			return "muse_proxy_timeout"
-		}
+	code := infraegress.ConnectionErrorCode(err)
+	if proxy && code != "" {
+		return "muse_proxy_" + code
+	}
+	switch code {
+	case "timeout":
 		return "muse_connection_timeout"
-	case errors.As(err, &dns):
-		if proxy {
-			return "muse_proxy_dns_failed"
-		}
-		return "muse_dns_failed"
-	case errors.As(err, &cert):
-		if proxy {
-			return "muse_proxy_tls_failed"
-		}
-		return "muse_tls_failed"
-	}
-	if !proxy {
-		return ""
-	}
-	var connect *infraegress.ProxyConnectError
-	var op *net.OpError
-	var record tls.RecordHeaderError
-	switch {
-	case errors.As(err, &connect):
-		return proxyConnectPrefix + strconv.Itoa(connect.StatusCode)
-	case errors.Is(err, syscall.ECONNREFUSED):
-		return "muse_proxy_refused"
-	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH):
-		return "muse_proxy_unreachable"
-	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
-		return "muse_proxy_reset"
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		return "muse_proxy_eof"
-	case errors.As(err, &record):
-		return "muse_proxy_tls_protocol"
-	case errors.As(err, &op) && op.Op == "socks connect" && op.Err != nil:
-		// x/net/socks exposes these as plain errors inside net.OpError.
-		switch op.Err.Error() {
-		case "username/password authentication failed", "invalid username/password":
-			return "muse_proxy_socks_auth"
-		case "no acceptable authentication methods":
-			return "muse_proxy_socks_method"
-		}
-		if strings.HasPrefix(op.Err.Error(), "unexpected protocol version ") {
-			return "muse_proxy_socks_protocol"
-		}
-		return "muse_proxy_socks_failed"
+	case "dns_failed", "tls_failed":
+		return "muse_" + code
 	}
 	return ""
 }

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
+import { ConnectionPhases } from "@/shared/components/connection-phases";
 import { ApiError } from "@/shared/api/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -441,6 +442,7 @@ export function MuseRegisterPage() {
               <AlertCircle className="mt-0.5 size-4 shrink-0" />
               <div className="min-w-0 space-y-2">
                 <p className="break-words leading-5">{startError?.message || statusError}</p>
+                <ConnectionPhases phases={startError?.diagnostic?.phases} failed />
                 <UpstreamButton diagnostic={startError?.diagnostic} />
                 {sessionQuery.isError && !expired ? (
                   <Button variant="outline" size="sm" disabled={sessionQuery.isFetching} onClick={() => void sessionQuery.refetch()}>

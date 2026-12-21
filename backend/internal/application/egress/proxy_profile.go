@@ -17,6 +17,28 @@ type ProxyProfileInput struct {
 	ProxyURL *string
 }
 
+type profileProber interface {
+	ProbeProxyProfile(context.Context, domain.ProxyProfile) domain.ProfileProbe
+}
+
+func (s *Service) TestProxyProfile(ctx context.Context, id uint64) (domain.ProfileProbe, error) {
+	if s.proxyProfiles == nil {
+		return domain.ProfileProbe{}, ErrProxyProfileUnavailable
+	}
+	prober, ok := s.nodeProber().(profileProber)
+	if !ok {
+		return domain.ProfileProbe{}, ErrOperationsUnavailable
+	}
+	profile, err := s.proxyProfiles.GetEgressProxyProfile(ctx, id)
+	if errors.Is(err, repository.ErrNotFound) {
+		return domain.ProfileProbe{}, ErrProxyProfileNotFound
+	}
+	if err != nil {
+		return domain.ProfileProbe{}, err
+	}
+	return prober.ProbeProxyProfile(ctx, profile), nil
+}
+
 func (s *Service) ListProxyProfiles(ctx context.Context, page, pageSize int, search string) ([]domain.PublicProxyProfile, int64, error) {
 	if s.proxyProfiles == nil {
 		return nil, 0, ErrProxyProfileUnavailable

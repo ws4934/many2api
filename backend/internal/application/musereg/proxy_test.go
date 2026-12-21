@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -205,6 +206,11 @@ func TestProxyConnectFailureIsNotAMuseResponse(t *testing.T) {
 	record, err := s.Record(ctx, 1, page.Items[0].ID)
 	if err != nil || record.ErrorCode != failure.code || record.Upstream != nil || record.ErrorMessage != failure.Error() {
 		t.Fatal("wrong proxy failure in registration history", err)
+	}
+	phases := failure.Details().Phases
+	if len(phases) == 0 || phases[len(phases)-1].Stage != "tunnel" || len(record.Timeline) == 0 ||
+		!slices.Equal(phases, record.Timeline[len(record.Timeline)-1].Phases) || len(page.Items[0].Timeline) != 0 {
+		t.Fatalf("missing or inconsistent CONNECT timings: %+v", phases)
 	}
 }
 

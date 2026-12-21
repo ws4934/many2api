@@ -15,6 +15,7 @@ import (
 	accountapp "github.com/chenyme/grok2api/backend/internal/application/account"
 	egressapp "github.com/chenyme/grok2api/backend/internal/application/egress"
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/domain/egress"
 	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 	settingsdomain "github.com/chenyme/grok2api/backend/internal/domain/settings"
 	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
@@ -174,6 +175,7 @@ func snapshotCredential(c accountdomain.Credential) credentialSnapshot {
 }
 
 type sessionPayload struct {
+	failedPhases       []egress.ConnectionPhase       // copied into the terminal timeline before redaction
 	Upstream           *museregister.UpstreamResponse `json:"upstream,omitempty"`
 	ManualReason       string                         `json:"manualReason,omitempty"`
 	ManualFallback     bool                           `json:"manualFallback,omitempty"`

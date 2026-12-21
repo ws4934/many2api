@@ -1,3 +1,4 @@
+import { isConnectionPhases, type ConnectionPhase } from "@/shared/api/connection";
 import { apiRequest } from "@/shared/api/client";
 import { createObjectDecoder, createValidatedDecoder, decodeBooleanResult, hasShape, isArrayOf, isBoolean, isNumber, isOneOf, isOptional, isRecordOf, isString } from "@/shared/api/decoder";
 import type { SortOrder } from "@/shared/lib/table-sort";
@@ -85,6 +86,16 @@ export type EgressNodeInput = {
 export type EgressProxyProfileDTO = {
 	id: string; name: string; proxyDisplay?: string; proxyFingerprint?: string;
 	boundNodeCount: number; createdAt: string; updatedAt: string;
+};
+
+export type ProfileProbe = {
+  latencyMs: number;
+  testedAt: string;
+  phases?: ConnectionPhase[];
+  httpStatus?: number;
+  exitIp?: string;
+  country?: string;
+  errorCode?: string;
 };
 
 export type EgressProxyProfileInput = { name: string; proxyURL?: string };
@@ -228,6 +239,12 @@ const egressProxyProfileValidator = hasShape({
   id: isString, name: isString, proxyDisplay: isOptional(isString), proxyFingerprint: isOptional(isString),
   boundNodeCount: isNumber, createdAt: isString, updatedAt: isString,
 });
+const probeShape = hasShape({
+  latencyMs: isNumber, testedAt: isString, httpStatus: isOptional(isNumber), phases: isOptional(isConnectionPhases),
+  exitIp: isOptional(isString), country: isOptional(isString), errorCode: isOptional(isString),
+});
+const decodeProfileProbe = createValidatedDecoder<ProfileProbe>("profile probe", (value) =>
+  probeShape(value) && Boolean((value as ProfileProbe).errorCode || (value as ProfileProbe).exitIp));
 const decodeEgressProxyProfile = createValidatedDecoder<EgressProxyProfileDTO>("egress proxy profile", egressProxyProfileValidator);
 const decodeEgressProxyProfiles = createObjectDecoder<EgressProxyProfileListDTO>("egress proxy profiles", { items: isArrayOf(egressProxyProfileValidator), page: isNumber, pageSize: isNumber, total: isNumber });
 const decodeEgressNodeList = createObjectDecoder<EgressNodeListDTO>("egress node list", {
@@ -370,6 +387,10 @@ export function listEgressProxyProfiles(input: { page?: number; pageSize?: numbe
 	const query = new URLSearchParams({ page: String(input.page ?? 1), pageSize: String(input.pageSize ?? 20) });
 	if (input.search) query.set("search", input.search);
 	return apiRequest(`/api/admin/v1/egress-proxy-profiles?${query}`, {}, decodeEgressProxyProfiles);
+}
+
+export function testEgressProxyProfile(id: string): Promise<ProfileProbe> {
+  return apiRequest(`/api/admin/v1/egress-proxy-profiles/${encodeURIComponent(id)}/test`, { method: "POST" }, decodeProfileProbe);
 }
 
 export function createEgressProxyProfile(input: EgressProxyProfileInput): Promise<EgressProxyProfileDTO> {

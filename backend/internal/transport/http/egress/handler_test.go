@@ -116,6 +116,56 @@ func TestProxyURLRevealIsExplicitAndNeverCacheable(t *testing.T) {
 	}
 }
 
+type profileOnlyProbe struct {
+	t     *testing.T
+	calls int
+}
+
+func (p *profileOnlyProbe) ProbeEgressNode(context.Context, egressdomain.Node) (egressdomain.ProbeResult, error) {
+	p.t.Fatal("profile probe touched a routing node")
+	return egressdomain.ProbeResult{}, nil
+}
+
+func (p *profileOnlyProbe) ProbeProxyProfile(_ context.Context, profile egressdomain.ProxyProfile) egressdomain.ProfileProbe {
+	p.calls++
+	if profile.ID != 9 || profile.EncryptedProxyURL != "opaque-fixture" {
+		p.t.Fatal("wrong profile")
+	}
+	return egressdomain.ProfileProbe{TestedAt: time.Now(), LatencyMS: 520, ExitIP: "203.0.113.6", Country: "SG"}
+}
+
+func TestProxyProfileTestIsStandaloneAndAdminOnly(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	service := egressapp.NewService(&proxyRevealRepository{profile: egressdomain.ProxyProfile{ID: 9, EncryptedProxyURL: "opaque-fixture"}}, nil, "")
+	prober := &profileOnlyProbe{t: t}
+	service.SetNodeProber(prober)
+	handler := NewHandler(service)
+	admin, sidecar := gin.New(), gin.New()
+	handler.Register(admin.Group(""))
+	handler.RegisterQualityGuard(sidecar.Group(""))
+	path := "/egress-proxy-profiles/9/test"
+	for _, tt := range []struct {
+		router *gin.Engine
+		path   string
+		status int
+	}{
+		{admin, path, 200}, {admin, "/egress-proxy-profiles/42/test", 404}, {sidecar, path, 404},
+	} {
+		w := httptest.NewRecorder()
+		tt.router.ServeHTTP(w, httptest.NewRequest("POST", tt.path, nil))
+		body := w.Body.String()
+		if w.Code != tt.status || strings.Contains(body, "opaque-fixture") {
+			t.Fatalf("unexpected response %d", w.Code)
+		}
+		if w.Code == 200 && (!strings.Contains(w.Header().Get("Cache-Control"), "no-store") || !strings.Contains(body, "203.0.113.6")) {
+			t.Fatal("missing probe response or cache controls")
+		}
+	}
+	if prober.calls != 1 {
+		t.Fatalf("expected one probe, got %d", prober.calls)
+	}
+}
+
 func TestProxyProfileURLRevealIsExplicitAndNeverCacheable(t *testing.T) {
 	cipher, err := security.NewCipher("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 	if err != nil {

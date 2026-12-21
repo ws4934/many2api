@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/chenyme/grok2api/backend/internal/domain/egress"
 	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
 )
 
@@ -18,6 +19,7 @@ var manualReasons = map[string]string{
 // The summary is safe for logs. The projected reply is only for the
 // administrator who owns the task, never a list, log or CSV field.
 type StartFailure struct {
+	phases   []egress.ConnectionPhase
 	code     string
 	upstream *museregister.UpstreamResponse
 }
@@ -27,12 +29,13 @@ func (e *StartFailure) Error() string {
 }
 
 type FailureDetails struct {
+	Phases    []egress.ConnectionPhase       `json:"phases,omitempty"`
 	ErrorCode string                         `json:"errorCode"`
 	Upstream  *museregister.UpstreamResponse `json:"upstream,omitempty"`
 }
 
 func (e *StartFailure) Details() FailureDetails {
-	return FailureDetails{ErrorCode: e.code, Upstream: e.upstream.Safe()}
+	return FailureDetails{ErrorCode: e.code, Phases: e.phases, Upstream: e.upstream.Safe()}
 }
 
 func knownFailure(code string) bool {
@@ -79,6 +82,11 @@ func classifyProviderFailure(err error, fallback string) *StartFailure {
 	if errors.Is(err, ErrNewSessionStorage) {
 		return &StartFailure{code: "muse_new_session_storage"}
 	}
+	var wire *museregister.ConnectionFailure
+	var phases []egress.ConnectionPhase
+	if errors.As(err, &wire) {
+		phases = wire.Phases
+	}
 	var upstream *museregister.RegistrationError
 	if errors.As(err, &upstream) && upstream != nil {
 		code := upstream.Code
@@ -86,18 +94,19 @@ func classifyProviderFailure(err error, fallback string) *StartFailure {
 			code = "account_not_found"
 		}
 		if knownFailure(code) {
-			return &StartFailure{code: code, upstream: upstream.Upstream.Safe()}
+			return &StartFailure{code: code, phases: phases, upstream: upstream.Upstream.Safe()}
 		}
 	}
 	if code := museregister.ConnectionErrorCode(err, false); code != "" {
-		return &StartFailure{code: code}
+		return &StartFailure{code: code, phases: phases}
 	}
-	return &StartFailure{code: fallback}
+	return &StartFailure{code: fallback, phases: phases}
 }
 
 func (p *sessionPayload) failProvider(err error, fallback string) {
 	cause := classifyProviderFailure(err, fallback)
 	p.Status, p.ErrorCode, p.Upstream = "failed", cause.code, cause.upstream
+	p.failedPhases = cause.phases
 }
 
 // Diagnostic storage is best effort: an unavailable preview must never undo

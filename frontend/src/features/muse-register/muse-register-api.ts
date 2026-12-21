@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 
+import { isConnectionPhases, type ConnectionPhase } from "@/shared/api/connection";
 import { ApiError, apiRequest } from "@/shared/api/client";
 import { createPaginatedDecoder, createObjectDecoder, createValidatedDecoder, hasShape, isArrayOf, isBoolean, isNumber, isOneOf, isOptional, isString } from "@/shared/api/decoder";
 
@@ -18,10 +19,12 @@ const registrationResult = isOptional(isOneOf(...registrationResults));
 
 const responseFormats = ["json", "html", "text", "empty", "large", "other"] as const;
 export type MuseDiagnostic = {
+  phases?: ConnectionPhase[];
   errorCode?: string;
   upstream?: { status: number; format: typeof responseFormats[number]; code?: string; message?: string; location?: string };
 };
 const diagnosticFields = {
+  phases: isOptional(isConnectionPhases),
   errorCode: isOptional(isString),
   upstream: isOptional(hasShape({
     status: (v) => typeof v === "number" && Number.isInteger(v) && v >= 100 && v < 600,
@@ -433,13 +436,13 @@ export type RegistrationRecord = MuseDiagnostic & {
   errorMessage?: string;
   createdAt: string;
   finishedAt?: string;
-  timeline?: { step: string; at: string; reason?: string }[];
+  timeline?: { step: string; at: string; reason?: string; phases?: ConnectionPhase[] }[];
 };
 
 const validRecord = hasShape({
   id: isString, email: isString, proxy: isString, batch: isBoolean, target: isOptional(isString), accountId: isOptional(isString),
   status: isOneOf(...recordStates), result: registrationResult, lastStep: isString, ...diagnosticFields, errorMessage: isOptional(isString),
-  createdAt: isString, finishedAt: isOptional(isString), timeline: isOptional(isArrayOf(hasShape({ step: isString, at: isString, reason: isOptional(isString) }))),
+  createdAt: isString, finishedAt: isOptional(isString), timeline: isOptional(isArrayOf(hasShape({ step: isString, at: isString, reason: isOptional(isString), phases: isOptional(isConnectionPhases) }))),
 });
 const decodeRecords = createPaginatedDecoder<RegistrationRecord>(validRecord);
 const decodeRecord = createValidatedDecoder<RegistrationRecord>("registration record", validRecord);

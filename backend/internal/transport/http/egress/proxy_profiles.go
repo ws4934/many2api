@@ -97,6 +97,20 @@ func (h *Handler) deleteProxyProfile(c *gin.Context) {
 	response.Success(c, http.StatusOK, gin.H{"deleted": true})
 }
 
+func (h *Handler) testProxyProfile(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	id, ok := params.PathID(c)
+	if !ok {
+		return
+	}
+	result, err := h.service.TestProxyProfile(c.Request.Context(), id)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, result)
+}
+
 func (h *Handler) proxyProfileURL(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
 	c.Header("Pragma", "no-cache")

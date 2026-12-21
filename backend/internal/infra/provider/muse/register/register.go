@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/domain/egress"
 	infraegress "github.com/chenyme/grok2api/backend/internal/infra/egress"
 )
 
@@ -187,6 +188,15 @@ func MetaCookiesJSON(reg *RegistrationState) string {
 	data, _ := json.Marshal(metaCookies(reg.Cookies))
 	return string(data)
 }
+
+// ConnectionFailure preserves error classification and the observed phases
+// of only the failed request, including when it followed a redirect.
+type ConnectionFailure struct {
+	error
+	Phases []egress.ConnectionPhase
+}
+
+func (e *ConnectionFailure) Unwrap() error { return e.error }
 
 // RegistrationError is a stable registration failure classification.
 type RegistrationError struct {
@@ -411,6 +421,13 @@ func (r *Registrar) doOnce(ctx context.Context, reg *RegistrationState, method, 
 	for k, v := range extra {
 		request.Header.Set(k, v)
 	}
+	request, trace := infraegress.TraceConnection(request, lease.ProxyURL)
+	failure := func(err error) error {
+		if reg.TaskProxy != nil && lease.ProxyURL != "" && ctx.Err() != context.Canceled {
+			err = taskProxyFailure(err)
+		}
+		return &ConnectionFailure{error: err, Phases: trace.Finish()}
+	}
 	response, err := lease.Do(request)
 	if err != nil {
 		// The HTTP client may reject malformed Location before returning
@@ -421,11 +438,10 @@ func (r *Registrar) doOnce(ctx context.Context, reg *RegistrationState, method, 
 		}
 		if reg.TaskProxy == nil {
 			r.egress.FeedbackForScope(ctx, scope, lease.NodeID, 0, err)
-		} else if lease.ProxyURL != "" && ctx.Err() != context.Canceled {
-			return nil, nil, taskProxyFailure(err)
 		}
-		return nil, nil, err
+		return nil, nil, failure(err)
 	}
+	trace.ReadingBody()
 	data, readErr := io.ReadAll(io.LimitReader(response.Body, 8<<20))
 	_ = response.Body.Close()
 	if reg.TaskProxy == nil {
@@ -433,10 +449,7 @@ func (r *Registrar) doOnce(ctx context.Context, reg *RegistrationState, method, 
 	}
 	reg.Cookies = applyRegistrationSetCookies(reg.Cookies, response.Header.Values("Set-Cookie"), cmp.Or(r.cookieHost, request.URL.Hostname()), time.Now())
 	if readErr != nil {
-		if reg.TaskProxy != nil && lease.ProxyURL != "" && ctx.Err() != context.Canceled {
-			return response, nil, taskProxyFailure(readErr)
-		}
-		return response, nil, readErr
+		return response, nil, failure(readErr)
 	}
 	if kind == "html" || kind == "html_same" || kind == "html_site" || kind == "html_cross" || kind == "accountscenter_html" {
 		if user := parseFalcoUser(string(data)); user != nil {

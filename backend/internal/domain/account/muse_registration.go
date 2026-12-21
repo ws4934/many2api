@@ -1,6 +1,10 @@
 package account
 
-import "time"
+import (
+	"time"
+
+	"github.com/chenyme/grok2api/backend/internal/domain/egress"
+)
 
 type MuseOutcome string
 
@@ -82,9 +86,10 @@ type MuseRegistrationRecord struct {
 }
 
 type MuseRecordEvent struct {
-	Step   string    `json:"step"`
-	Reason string    `json:"reason,omitempty"`
-	At     time.Time `json:"at"`
+	Phases []egress.ConnectionPhase `json:"phases,omitempty"`
+	Step   string                   `json:"step"`
+	Reason string                   `json:"reason,omitempty"`
+	At     time.Time                `json:"at"`
 }
 
 // MuseRegistrationCommit identifies the record that must be saved with the account.

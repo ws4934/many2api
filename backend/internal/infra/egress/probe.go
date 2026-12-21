@@ -197,7 +197,11 @@ func (m *Manager) prepareEgressProbe(node domain.Node) (preparedEgressProbe, str
 		message := "代理节点 ID 无效"
 		return target, "validate_node", message, errors.New(message)
 	}
-	proxyURL, err := m.cipher.Decrypt(node.EncryptedProxyURL)
+	return m.prepareProbe(target, node.EncryptedProxyURL)
+}
+
+func (m *Manager) prepareProbe(target preparedEgressProbe, encrypted string) (preparedEgressProbe, string, string, error) {
+	proxyURL, err := m.cipher.Decrypt(encrypted)
 	if err != nil {
 		return target, "decrypt_proxy", "读取代理配置失败", err
 	}

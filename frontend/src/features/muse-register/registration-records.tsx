@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
+import { ConnectionPhases } from "@/shared/components/connection-phases";
 import { ApiError } from "@/shared/api/client";
 import { Pagination } from "@/shared/components/pagination";
 import { clampPage } from "@/shared/lib/pagination";
@@ -95,6 +96,7 @@ function RecordDetails({ id }: { id: string }) {
               <div className="min-w-0">
                 <p className="font-medium">{t(ns + ".failureReason")}</p>
                 <p className="mt-1 break-words leading-5">{record.errorMessage}</p>
+                <ConnectionPhases phases={record.timeline?.at(-1)?.phases} failed />
                 {record.upstream && <div className="mt-2"><UpstreamButton diagnostic={record} /></div>}
               </div>
             </div>

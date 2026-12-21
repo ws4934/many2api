@@ -217,7 +217,7 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 	if err != nil {
 		_ = emailProv.Close()
 		failure := classifyProviderFailure(err, "muse_rebind_failed")
-		s.logger.Warn("muse_rebind_start_failed", "task_id", sessionID, "error_code", failure.code, "reason", failure.Error())
+		s.logger.Warn("muse_rebind_start_failed", "task_id", sessionID, "error_code", failure.code, "reason", failure.Error(), "phases", failure.phases)
 		return SessionView{}, failure
 	}
 	reg.ACS.KeepOld = input.keepOld()

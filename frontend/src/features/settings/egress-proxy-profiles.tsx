@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Check, ChevronLeft, ChevronRight, ChevronsUpDown, Eye, EyeOff, MoreHorizontal, Pencil, Plus, Search, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { Activity, ArrowLeft, Check, CircleAlert, CircleCheck, ChevronLeft, ChevronRight, ChevronsUpDown, Eye, EyeOff, MoreHorizontal, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -13,7 +13,8 @@ import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableActionCell, TableActionHead, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { createEgressProxyProfile, deleteEgressProxyProfile, getEgressProxyProfile, getEgressProxyProfileURL, listEgressProxyProfiles, updateEgressProxyProfile, type EgressProxyProfileDTO } from "@/features/settings/settings-api";
+import { createEgressProxyProfile, deleteEgressProxyProfile, getEgressProxyProfile, getEgressProxyProfileURL, listEgressProxyProfiles, testEgressProxyProfile, updateEgressProxyProfile, type ProfileProbe, type EgressProxyProfileDTO } from "@/features/settings/settings-api";
+import { ConnectionPhases } from "@/shared/components/connection-phases";
 import { ErrorState, TableLoadingRow } from "@/shared/components/data-state";
 import { Pagination } from "@/shared/components/pagination";
 import { useDebouncedValue } from "@/shared/hooks/use-debounced-value";
@@ -102,7 +103,7 @@ export function EgressProxyProfiles({ open, onOpenChange, startCreating = false,
         <DialogContent className={cn(
           "max-h-[calc(100svh-2rem)]",
           editing === undefined
-            ? "flex min-h-0 flex-col overflow-hidden sm:max-w-[720px]"
+            ? "flex min-h-0 flex-col overflow-hidden sm:max-w-[780px]"
             : "overflow-y-auto sm:max-w-[520px]",
         )}>
           <DialogHeader className="shrink-0 pr-8">
@@ -119,18 +120,15 @@ export function EgressProxyProfiles({ open, onOpenChange, startCreating = false,
                 </div>
                 <Button type="button" size="sm" variant="secondary" className="sm:ml-auto" onClick={openCreate}><Plus />{t("egressProxyProfiles.add")}</Button>
               </div>
-              <div className="max-h-[360px] min-h-0 overflow-auto rounded-md border">
+              <div className="max-h-[460px] min-h-0 overflow-auto rounded-md border">
                 {query.isError ? <ErrorState message={query.error.message} onRetry={() => void query.refetch()} /> : null}
-                {!query.isError ? <Table className="table-fixed">
-                  <TableHeader><TableRow className="hover:bg-transparent"><TableHead className="w-[32%]">{t("egressProxyProfiles.name")}</TableHead><TableHead>{t("egressProxyProfiles.endpoint")}</TableHead><TableHead className="w-20 text-center">{t("egressProxyProfiles.nodes")}</TableHead><TableActionHead /></TableRow></TableHeader>
+                {!query.isError ? <Table className="table-fixed max-sm:block max-sm:[&_tbody]:block max-sm:[&_thead]:block max-sm:[&_tr]:grid max-sm:[&_tr]:grid-cols-[minmax(0,1fr)_auto] max-sm:[&_[colspan]]:col-span-full">
+                  <TableHeader><TableRow className="hover:bg-transparent"><TableHead className="sm:w-[24%] max-sm:flex max-sm:items-center">{t("egressProxyProfiles.name")}</TableHead><TableHead className="hidden sm:table-cell">{t("egressProxyProfiles.endpoint")}</TableHead><TableHead className="hidden w-20 text-center sm:table-cell">{t("egressProxyProfiles.nodes")}</TableHead><TableActionHead className="w-32 sm:w-36" /></TableRow></TableHeader>
                   {query.isPending ? <TableBody><TableLoadingRow colSpan={4} /></TableBody> : null}
                   {!query.isPending && query.data.items.length === 0 ? <TableBody><TableRow><TableCell colSpan={4} className="h-24 text-center text-xs text-muted-foreground">{t(search ? "egressProxyProfiles.noMatches" : "egressProxyProfiles.emptyLibrary")}</TableCell></TableRow></TableBody> : null}
-                  {!query.isPending ? <TableBody>{query.data.items.map((profile) => <TableRow key={profile.id}>
-                    <TableCell><span className="block truncate text-xs font-medium" title={profile.name}>{profile.name}</span></TableCell>
-                    <TableCell><div className="min-w-0" title={`${profile.proxyDisplay || ""} · ${profile.proxyFingerprint || ""}`}><p className="truncate text-xs font-medium">{profile.proxyDisplay}</p>{profile.proxyFingerprint ? <p className="font-mono text-[10px] text-muted-foreground">#{profile.proxyFingerprint}</p> : null}</div></TableCell>
-                    <TableCell className="text-center text-xs tabular-nums">{profile.boundNodeCount}</TableCell>
-                    <TableActionCell><DropdownMenu><DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="icon" className="size-8" aria-label={t("common.actions")}><MoreHorizontal /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onClick={() => openEdit(profile)}><Pencil />{t("common.edit")}</DropdownMenuItem><DropdownMenuSeparator /><DropdownMenuItem className="text-destructive focus:text-destructive" disabled={profile.boundNodeCount > 0} onClick={() => setDeleting(profile)}><Trash2 />{profile.boundNodeCount > 0 ? t("egressProxyProfiles.deleteBlocked", { count: profile.boundNodeCount }) : t("common.delete")}</DropdownMenuItem></DropdownMenuContent></DropdownMenu></TableActionCell>
-                  </TableRow>)}</TableBody> : null}
+                  {!query.isPending ? <TableBody>{query.data.items.map((profile) => (
+                    <ProfileRow key={profile.id + ":" + profile.updatedAt} profile={profile} onEdit={openEdit} onDelete={setDeleting} />
+                  ))}</TableBody> : null}
                 </Table> : null}
               </div>
               {query.data && query.data.total > 0 ? <div className="shrink-0"><Pagination page={query.data.page} pageSize={query.data.pageSize} total={query.data.total} onPageChange={setPage} onPageSizeChange={(value) => { setPageSize(value); setPage(1); }} /></div> : null}
@@ -149,6 +147,88 @@ export function EgressProxyProfiles({ open, onOpenChange, startCreating = false,
       </Dialog>
 
       <AlertDialog open={Boolean(deleting)} onOpenChange={(next) => { if (!next) setDeleting(undefined); }}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{t("egressProxyProfiles.deleteTitle")}</AlertDialogTitle><AlertDialogDescription>{t("egressProxyProfiles.deleteDescription", { name: deleting?.name })}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel disabled={remove.isPending}>{t("common.cancel")}</AlertDialogCancel><AlertDialogAction className="bg-destructive text-white hover:bg-destructive/90" disabled={remove.isPending} onClick={(event) => { event.preventDefault(); if (deleting) remove.mutate(deleting.id); }}>{remove.isPending ? <Spinner /> : null}{t("common.delete")}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
+    </>
+  );
+}
+
+function ProfileRow({ profile, onEdit, onDelete }: {
+  profile: EgressProxyProfileDTO;
+  onEdit: (profile: EgressProxyProfileDTO) => void;
+  onDelete: (profile: EgressProxyProfileDTO) => void;
+}) {
+  const { t } = useTranslation();
+  const probe = useMutation({ mutationFn: testEgressProxyProfile, retry: false, gcTime: 0 });
+  const result = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (probe.isSuccess || probe.isError) result.current?.scrollIntoView({ block: "nearest" });
+  }, [probe.isSuccess, probe.isError]);
+  return (
+    <>
+      <TableRow>
+        <TableCell className="text-xs">
+          <span className="block truncate font-medium" title={profile.name}>{profile.name}</span>
+          <span className="block truncate text-muted-foreground sm:hidden">{t("egressProxyProfiles.nodeCount", { count: profile.boundNodeCount })}</span>
+        </TableCell>
+        <TableCell className="hidden sm:table-cell">
+          <div className="min-w-0" title={`${profile.proxyDisplay || ""} · ${profile.proxyFingerprint || ""}`}>
+            <p className="truncate text-xs font-medium">{profile.proxyDisplay}</p>
+            {profile.proxyFingerprint && <p className="font-mono text-[10px] text-muted-foreground">#{profile.proxyFingerprint}</p>}
+          </div>
+        </TableCell>
+        <TableCell className="hidden text-center text-xs tabular-nums sm:table-cell">{profile.boundNodeCount}</TableCell>
+        <TableActionCell className="w-32 sm:w-36">
+          <div className="flex items-center justify-end gap-1">
+            <Button type="button" variant="outline" size="sm" disabled={probe.isPending}
+              aria-label={t("connectionTrace.testProfile", { name: profile.name })} onClick={() => probe.mutate(profile.id)}>
+              {probe.isPending ? <Spinner /> : <Activity />}
+              {t(probe.isPending ? "connectionTrace.testing" : "connectionTrace.test")}
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="icon" className="size-8" aria-label={t("common.actions")}><MoreHorizontal /></Button></DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => onEdit(profile)}><Pencil />{t("common.edit")}</DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem className="text-destructive focus:text-destructive" disabled={profile.boundNodeCount > 0} onClick={() => onDelete(profile)}>
+                  <Trash2 />{profile.boundNodeCount > 0 ? t("egressProxyProfiles.deleteBlocked", { count: profile.boundNodeCount }) : t("common.delete")}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </TableActionCell>
+      </TableRow>
+      {(probe.data || probe.isError) && <TableRow className="bg-muted/25">
+        <TableCell colSpan={4} className="px-3 py-2.5">
+          <div ref={result} role="status" className="text-xs">
+            {probe.data ? <ProbeResult result={probe.data} /> : <p className="text-destructive">{probe.error?.message || t("settings.egress.operationFailed")}</p>}
+          </div>
+        </TableCell>
+      </TableRow>}
+    </>
+  );
+}
+
+function ProbeResult({ result }: { result: ProfileProbe }) {
+  const { t } = useTranslation();
+  const { errorCode, httpStatus, exitIp, country, latencyMs, phases } = result;
+  const connect = errorCode?.match(/^connect_([1-5][0-9]{2})$/);
+  const failure = !errorCode ? "" : connect
+    ? t(connect[1] === "407" ? "connectionTrace.error.auth" : "connectionTrace.error.tunnel", { status: connect[1] })
+    : t(["connectionTrace.error." + errorCode, "connectionTrace.error.connection"], { status: httpStatus });
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 leading-5">
+        {errorCode ? (
+          <span className="inline-flex items-center gap-1.5 font-medium text-destructive"><CircleAlert className="size-4 shrink-0" />{failure}</span>
+        ) : (
+          <>
+            <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400"><CircleCheck className="size-4" />{t("connectionTrace.online")}</span>
+            <span className="break-all font-mono">{exitIp}{country && " · " + country}</span>
+          </>
+        )}
+        <span className="tabular-nums">{latencyMs} ms</span>
+        <time className="ml-auto text-muted-foreground tabular-nums" dateTime={result.testedAt}>{new Date(result.testedAt).toLocaleTimeString()}</time>
+      </div>
+      <ConnectionPhases phases={phases} failed={!!errorCode && errorCode !== "http" && errorCode !== "invalid_response"} />
     </>
   );
 }

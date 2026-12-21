@@ -94,7 +94,7 @@ func (s *Service) writeTrace(admin uint64, id string, change account.MuseRecordU
 	}
 	if change.Event.Step == "start_failed" {
 		s.logger.Warn("muse_registration_start_failed", "task_id", id, "error_code", change.ErrorCode,
-			"reason", failureMessage(change.ErrorCode, change.UpstreamStatus))
+			"reason", failureMessage(change.ErrorCode, change.UpstreamStatus), "phases", change.Event.Phases)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -181,6 +181,9 @@ func terminalRecord(p *sessionPayload) account.MuseRecordUpdate {
 		return account.MuseRecordUpdate{}
 	}
 	change := account.MuseRecordUpdate{Finish: true}
+	if p.Status == "failed" {
+		change.Event.Phases = p.failedPhases
+	}
 	step := "finished"
 	switch {
 	case p.Kind == "rebind" || p.Registered != nil:
