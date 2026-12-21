@@ -81,7 +81,7 @@ func (h *Handler) writeSession(c *gin.Context, status int, view museregapp.Sessi
 	var startErr *museregapp.StartFailure
 	switch {
 	case errors.As(err, &startErr):
-		response.Error(c, http.StatusBadGateway, "museRegistrationStartFailed", startErr.Error())
+		response.ErrorWithDetails(c, http.StatusBadGateway, "museRegistrationStartFailed", startErr.Error(), startErr.Details())
 	case errors.Is(err, museregapp.ErrTaskProxy):
 		response.Error(c, http.StatusBadGateway, "museProxyFailed", museregapp.ErrTaskProxy.Message)
 	case errors.Is(err, museregapp.ErrNewSessionStorage):
@@ -165,6 +165,11 @@ func (h *Handler) checkBinding(c *gin.Context, _ uint64) {
 	}
 	result, err := h.service.CheckBinding(c.Request.Context(), id)
 	if err != nil {
+		var problem *museregapp.StartFailure
+		if errors.As(err, &problem) {
+			h.writeSession(c, http.StatusOK, museregapp.SessionView{}, problem)
+			return
+		}
 		response.Error(c, http.StatusBadGateway, "museBindingUnavailable", "未能确认完整绑定信息，未修改账号或邮箱池")
 		return
 	}

@@ -40,15 +40,17 @@ type BatchInput struct {
 }
 
 type BatchItemView struct {
-	RegistrationResult string      `json:"registrationResult,omitempty"`
-	Index              int         `json:"index"`
-	Email              string      `json:"email"`
-	Provider           string      `json:"provider"`
-	State              string      `json:"state"`
-	SessionID          string      `json:"sessionId,omitempty"`
-	Result             *ResultView `json:"result,omitempty"`
-	ErrorCode          string      `json:"errorCode,omitempty"`
-	ErrorMessage       string      `json:"errorMessage,omitempty"`
+	Upstream           *museregister.UpstreamResponse `json:"upstream,omitempty"`
+	ManualReason       string                         `json:"manualReason,omitempty"`
+	RegistrationResult string                         `json:"registrationResult,omitempty"`
+	Index              int                            `json:"index"`
+	Email              string                         `json:"email"`
+	Provider           string                         `json:"provider"`
+	State              string                         `json:"state"`
+	SessionID          string                         `json:"sessionId,omitempty"`
+	Result             *ResultView                    `json:"result,omitempty"`
+	ErrorCode          string                         `json:"errorCode,omitempty"`
+	ErrorMessage       string                         `json:"errorMessage,omitempty"`
 }
 
 type BatchView struct {
@@ -67,6 +69,8 @@ type mailInput struct {
 	Email, Provider, Credential string
 }
 type batchItem struct {
+	Upstream           *museregister.UpstreamResponse
+	ManualReason       string
 	RegistrationResult string
 	Email              string
 	Provider           string
@@ -441,7 +445,7 @@ func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomai
 			case ctx.Err() != nil:
 				current.State, current.ErrorCode, current.ErrorMessage = "cancelled", "", ""
 			case errors.As(err, &startErr):
-				current.ErrorCode, current.ErrorMessage = startErr.code, startErr.Error()
+				current.ErrorCode, current.ErrorMessage, current.Upstream = startErr.code, startErr.Error(), startErr.upstream
 			case errors.As(err, &inputErr):
 				current.ErrorMessage = inputErr.Error()
 			case errors.Is(err, ErrTaskProxy):
@@ -499,6 +503,7 @@ func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomai
 		if view.State == current.State {
 			return true, nil
 		}
+		current.Upstream, current.ManualReason = view.Upstream, view.ManualReason
 		current.RegistrationResult = view.RegistrationResult
 		current.State, current.Result, current.ErrorCode, current.ErrorMessage = view.State, view.Result, view.ErrorCode, view.ErrorMessage
 	}
@@ -514,7 +519,7 @@ func (s *Service) batchView(task *batchTask) BatchView {
 	for index, item := range task.Items {
 		iv := BatchItemView{
 			Index: index + 1, Email: item.Email, Provider: item.Provider, State: item.State, RegistrationResult: item.RegistrationResult,
-			SessionID: item.SessionID, Result: item.Result, ErrorCode: item.ErrorCode, ErrorMessage: item.ErrorMessage,
+			SessionID: item.SessionID, Result: item.Result, ErrorCode: item.ErrorCode, ErrorMessage: item.ErrorMessage, Upstream: item.Upstream.Safe(), ManualReason: item.ManualReason,
 		}
 		if terminal(item.State) {
 			view.Completed++

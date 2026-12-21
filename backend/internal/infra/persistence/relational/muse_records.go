@@ -120,6 +120,7 @@ func updateMuseRecord(tx *gorm.DB, admin uint64, id string, patch account.MuseRe
 		row.ErrorCode = patch.ErrorCode
 		if patch.ErrorCode != "" {
 			row.UpstreamStatus = patch.UpstreamStatus
+			row.EncryptedUpstream = patch.EncryptedUpstream
 		}
 	}
 	return tx.Model(&museRegistrationRecordModel{}).Where("admin_id=? AND id=? AND finished_at IS NULL", admin, id).Updates(&row).Error
@@ -176,7 +177,7 @@ func (r *MuseTaskStore) ListRecords(ctx context.Context, admin uint64, status st
 		return nil, 0, err
 	}
 	var rows []account.MuseRegistrationRecord
-	err := q.Omit("timeline").Order("created_at DESC,id DESC").Offset((page - 1) * size).Limit(size).Find(&rows).Error
+	err := q.Omit("timeline", "encrypted_upstream").Order("created_at DESC,id DESC").Offset((page - 1) * size).Limit(size).Find(&rows).Error
 	return rows, total, err
 }
 

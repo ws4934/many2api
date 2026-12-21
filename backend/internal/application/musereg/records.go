@@ -25,20 +25,21 @@ type recordStore interface {
 }
 
 type RecordView struct {
-	ID           string                    `json:"id"`
-	Email        string                    `json:"email"`
-	Target       string                    `json:"target,omitempty"`
-	Proxy        string                    `json:"proxy"`
-	Batch        bool                      `json:"batch"`
-	Status       string                    `json:"status"`
-	Result       string                    `json:"result,omitempty"`
-	AccountID    uint64                    `json:"accountId,string,omitempty"`
-	LastStep     string                    `json:"lastStep"`
-	ErrorCode    string                    `json:"errorCode,omitempty"`
-	ErrorMessage string                    `json:"errorMessage,omitempty"`
-	CreatedAt    time.Time                 `json:"createdAt"`
-	FinishedAt   *time.Time                `json:"finishedAt,omitempty"`
-	Timeline     []account.MuseRecordEvent `json:"timeline,omitempty"`
+	Upstream     *museregister.UpstreamResponse `json:"upstream,omitempty"`
+	ID           string                         `json:"id"`
+	Email        string                         `json:"email"`
+	Target       string                         `json:"target,omitempty"`
+	Proxy        string                         `json:"proxy"`
+	Batch        bool                           `json:"batch"`
+	Status       string                         `json:"status"`
+	Result       string                         `json:"result,omitempty"`
+	AccountID    uint64                         `json:"accountId,string,omitempty"`
+	LastStep     string                         `json:"lastStep"`
+	ErrorCode    string                         `json:"errorCode,omitempty"`
+	ErrorMessage string                         `json:"errorMessage,omitempty"`
+	CreatedAt    time.Time                      `json:"createdAt"`
+	FinishedAt   *time.Time                     `json:"finishedAt,omitempty"`
+	Timeline     []account.MuseRecordEvent      `json:"timeline,omitempty"`
 }
 
 type RecordPage struct {
@@ -74,7 +75,7 @@ func (s *Service) openRecords(ctx context.Context, admin uint64, proxy museregis
 // Only fixed local codes cross this boundary. In particular, provider logs
 // (which may contain tokens, URLs or upstream error bodies) are not timeline data.
 func (s *Service) trace(admin uint64, id, step string, change account.MuseRecordUpdate) {
-	change.Event = account.MuseRecordEvent{Step: step, At: s.now()}
+	change.Event.Step, change.Event.At = step, s.now()
 	s.writeTrace(admin, id, change)
 }
 
@@ -89,6 +90,7 @@ func (s *Service) writeTrace(admin uint64, id string, change account.MuseRecordU
 	if errorMessages[change.ErrorCode] == "" {
 		change.ErrorCode = ""
 		change.UpstreamStatus = 0
+		change.EncryptedUpstream = ""
 	}
 	if change.Event.Step == "start_failed" {
 		s.logger.Warn("muse_registration_start_failed", "task_id", id, "error_code", change.ErrorCode,
@@ -232,8 +234,14 @@ func (s *Service) recordView(row account.MuseRegistrationRecord) (RecordView, er
 		}
 	}
 	if row.Timeline != "" {
+		if v.ErrorCode != "" {
+			v.Upstream = s.openUpstream(row.EncryptedUpstream)
+		}
 		if err = json.Unmarshal([]byte(row.Timeline), &v.Timeline); err != nil {
 			return RecordView{}, err
+		}
+		for i := range v.Timeline {
+			v.Timeline[i].Reason = manualReasons[v.Timeline[i].Reason]
 		}
 	}
 	return v, nil

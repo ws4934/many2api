@@ -21,16 +21,16 @@ func (r *Registrar) checkRegistrationAccess(ctx context.Context, reg *Registrati
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return regErr(http.StatusBadGateway, "muse_access_failed", "无法读取产品访问状态", false)
+		return regErr(http.StatusBadGateway, "muse_access_failed", "无法读取产品访问状态", false).withResponse(resp, body)
 	}
 	dest, status := parseAccessStatus(string(body))
 	dest = strings.ToLower(strings.TrimSpace(dest))
 	if isGeoBlocked(dest, status) {
 		reg.Outcome, reg.Checkpoint = accessOutcome(dest, status), checkpointType(dest, status)
-		return regErr(http.StatusForbidden, "geo_blocked", "账号访问受限", true)
+		return regErr(http.StatusForbidden, "geo_blocked", "账号访问受限", true).withResponse(resp, body)
 	}
 	if !validAccessSnapshot(dest, status) {
-		return regErr(http.StatusBadGateway, "muse_access_failed", "无法确认产品访问状态", false)
+		return regErr(http.StatusBadGateway, "muse_access_failed", "无法确认产品访问状态", false).withResponse(resp, body)
 	}
 	outcome := accessOutcome(dest, status)
 	if outcome == account.MuseCheckpoint {
@@ -42,10 +42,10 @@ func (r *Registrar) checkRegistrationAccess(ctx context.Context, reg *Registrati
 		return nil
 	}
 	if accepted, present := status["isTosAccepted"]; present && accepted != true {
-		return regErr(http.StatusBadGateway, "muse_accept_tos_failed", "服务条款状态未确认", false)
+		return regErr(http.StatusBadGateway, "muse_accept_tos_failed", "服务条款状态未确认", false).withResponse(resp, body)
 	}
 	if outcome == account.MuseFail {
-		return regErr(http.StatusBadGateway, "muse_access_failed", "未能确认最终产品访问状态", false)
+		return regErr(http.StatusBadGateway, "muse_access_failed", "未能确认最终产品访问状态", false).withResponse(resp, body)
 	}
 	reg.Outcome = outcome
 	return nil
@@ -88,7 +88,7 @@ func (r *Registrar) readWorkspace(ctx context.Context, reg *RegistrationState) (
 	}
 	info := r.jsonBody(data)
 	if resp.StatusCode != http.StatusOK || !validResponse(info) || strField(info, "status") != "assigned" || strings.TrimSpace(strField(info, "vm_id")) == "" || strings.EqualFold(strField(info, "vm_state"), "disabled") {
-		return nil, invalid
+		return nil, invalid.withResponse(resp, data)
 	}
 	return info, nil
 }
@@ -103,7 +103,7 @@ func (r *Registrar) verifiedWorkspace(ctx context.Context, reg *RegistrationStat
 	endpoint := strings.TrimSpace(strField(info, "endpoint_url"))
 	address, err := url.Parse(endpoint)
 	if err != nil || address.Scheme != "wss" || address.Hostname() == "" || address.User != nil || name == "" || (expectedID != "" && expectedID != id) || strings.TrimSpace(cookieValue(museCookies(reg.Cookies), cookieSession)) == "" {
-		return regErr(http.StatusBadGateway, "muse_session_failed", "工作区会话不完整或不一致", false)
+		return regErr(http.StatusBadGateway, "muse_session_failed", "工作区会话不完整或不一致", false).withJSON(info)
 	}
 	reg.VMID, reg.VMName, reg.VMEndpoint = id, name, endpoint
 	return nil
@@ -125,7 +125,7 @@ func (r *Registrar) wakeAndReadSession(ctx context.Context, reg *RegistrationSta
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || (len(body) > 0 && !validResponse(r.jsonBody(body))) {
-		return invalid
+		return invalid.withResponse(resp, body)
 	}
 	// Take all fields from one fresh response. Never fill a missing field
 	// from a stale snapshot, or accept an identity change during confirmation.
@@ -139,10 +139,10 @@ func (r *Registrar) wakeAndReadSession(ctx context.Context, reg *RegistrationSta
 	}
 	token := r.jsonBody(body)
 	if resp.StatusCode != http.StatusOK || !validResponse(token) || strings.TrimSpace(strField(token, "token")) == "" {
-		return regErr(http.StatusBadGateway, "muse_session_failed", "工作区会话不可用", false)
+		return regErr(http.StatusBadGateway, "muse_session_failed", "工作区会话不可用", false).withResponse(resp, body)
 	}
 	if strings.TrimSpace(cookieValue(museCookies(reg.Cookies), cookieSession)) == "" {
-		return invalid
+		return invalid.withResponse(resp, body)
 	}
 	reg.step("session_ready")
 	log("session OK")

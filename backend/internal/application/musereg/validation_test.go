@@ -80,7 +80,7 @@ func TestUnverifiedRegistrationStopsBeforeSavingOrChangingEmail(t *testing.T) {
 				return true
 			})
 			view, row := awaitRegistration(t, s, StartInput{AutoRebind: &RebindInput{EmailProvider: "manual", NewEmail: "new@example.org"}})
-			if view.State != "failed" || view.ErrorCode != tc.code || view.Result != nil || view.NextSessionID != "" || row.Status != "failed" || row.AccountID != 0 || row.ErrorMessage != errorMessages[tc.code] || row.ErrorMessage == "" || changes.Load() != 0 {
+			if view.State != "failed" || view.ErrorCode != tc.code || view.Result != nil || view.NextSessionID != "" || row.Status != "failed" || row.AccountID != 0 || row.ErrorMessage != failureMessage(tc.code, tc.status) || row.ErrorMessage == "" || changes.Load() != 0 {
 				t.Fatalf("state=%s code=%s result=%s account=%d changes=%d", view.State, view.ErrorCode, row.Status, row.AccountID, changes.Load())
 			}
 			for _, event := range row.Timeline {
@@ -176,7 +176,7 @@ func TestStartFailureDetailsStaySafe(t *testing.T) {
 					t.Fatal(err)
 				}
 				item := waitBatch(t, s, batch.ID).Items[0]
-				if item.ErrorCode != tc.code {
+				if item.ErrorCode != tc.code || item.Upstream == nil || item.Upstream.Status != tc.status {
 					t.Fatal(item.ErrorCode)
 				}
 				message = item.ErrorMessage
@@ -185,6 +185,9 @@ func TestStartFailureDetailsStaySafe(t *testing.T) {
 				var failure *StartFailure
 				if !errors.As(err, &failure) || failure.code != tc.code {
 					t.Fatal("missing classified startup error")
+				}
+				if failure.Details().Upstream.HTTPStatus() != tc.status || failure.Details().Upstream.Message != "" {
+					t.Fatal("missing status or unsafe startup diagnostic")
 				}
 				message = err.Error()
 			}
@@ -196,7 +199,7 @@ func TestStartFailureDetailsStaySafe(t *testing.T) {
 				t.Fatal("list lost the cause", err)
 			}
 			row, err := s.Record(ctx, 1, page.Items[0].ID)
-			if err != nil || row.LastStep != "start_failed" || row.ErrorCode != tc.code || row.ErrorMessage != message {
+			if err != nil || row.LastStep != "start_failed" || row.ErrorCode != tc.code || row.ErrorMessage != message || row.Upstream.HTTPStatus() != tc.status {
 				t.Fatal("detail lost the cause", err)
 			}
 			raw, _ := json.Marshal(row)
@@ -215,7 +218,7 @@ func TestSafeStartClassificationAndLegacyFailure(t *testing.T) {
 		errors.New("private-marker"):          "muse_connection_failed",
 	} {
 		got := classifyStartFailure(err, false)
-		if got.code != code || strings.Contains(got.Error(), "private-marker") || got.status != 0 {
+		if got.code != code || strings.Contains(got.Error(), "private-marker") || got.upstream != nil {
 			t.Fatal("unexpected network diagnostic")
 		}
 	}
@@ -384,6 +387,9 @@ func TestManualHandoffAfterMailboxFailure(t *testing.T) {
 			for time.Now().Before(deadline) {
 				v, err := s.Get(ctx, id, 1)
 				if err == nil && v.State == "awaiting_otp" && v.ManualFallback {
+					if v.ManualReason != manualReasons["authorization_failed"] || v.Upstream != nil {
+						t.Fatal("mailbox handoff lost reason or showed an unrelated response")
+					}
 					if batch {
 						b, e := s.GetBatch(ctx, 1, batchID)
 						if e != nil {
@@ -423,7 +429,9 @@ func TestManualHandoffAfterMailboxFailure(t *testing.T) {
 				t.Fatal("batch did not finish")
 			}
 			row, err := s.Record(ctx, 1, id)
-			if err != nil || row.Status != "success" || !slices.ContainsFunc(row.Timeline, func(ev account.MuseRecordEvent) bool { return ev.Step == "manual_required" }) {
+			if err != nil || row.Status != "success" || !slices.ContainsFunc(row.Timeline, func(ev account.MuseRecordEvent) bool {
+				return ev.Step == "manual_required" && ev.Reason == manualReasons["authorization_failed"]
+			}) {
 				t.Fatal("invalid timeline", err)
 			}
 		})

@@ -102,6 +102,10 @@ func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSes
 		if change.ErrorCode == "geo_blocked" && change.Result != "" && change.Result != "failed" {
 			change.ErrorCode = ""
 		}
+		if change.ErrorCode != "" {
+			change.UpstreamStatus = payload.Upstream.HTTPStatus()
+			change.EncryptedUpstream = s.sealUpstream(payload.Upstream)
+		}
 		err = store.FinishWithRecord(ctx, session, recordID, change)
 	} else {
 		err = s.sessions.Update(ctx, session)

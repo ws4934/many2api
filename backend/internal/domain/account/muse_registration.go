@@ -59,30 +59,32 @@ type MuseRegistrationSample struct {
 // MuseRegistrationRecord is private to one admin. The timeline contains
 // only local event codes and times, never provider messages or credentials.
 type MuseRegistrationRecord struct {
-	ID              string
-	AdminID         uint64
-	Batch           bool
-	GroupID         string
-	Attempted       bool
-	GroupName       string
-	EncryptedEmail  string
-	EncryptedTarget string
-	Status          string
-	Result          string
-	AccountID       uint64
-	LastStep        string
-	ErrorCode       string
-	UpstreamStatus  int
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	ExpiresAt       time.Time
-	FinishedAt      *time.Time
-	Timeline        string
+	ID                string
+	AdminID           uint64
+	Batch             bool
+	GroupID           string
+	Attempted         bool
+	GroupName         string
+	EncryptedEmail    string
+	EncryptedTarget   string
+	Status            string
+	Result            string
+	AccountID         uint64
+	LastStep          string
+	ErrorCode         string
+	UpstreamStatus    int
+	EncryptedUpstream string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	ExpiresAt         time.Time
+	FinishedAt        *time.Time
+	Timeline          string
 }
 
 type MuseRecordEvent struct {
-	Step string    `json:"step"`
-	At   time.Time `json:"at"`
+	Step   string    `json:"step"`
+	Reason string    `json:"reason,omitempty"`
+	At     time.Time `json:"at"`
 }
 
 // MuseRegistrationCommit identifies the record that must be saved with the account.
@@ -99,15 +101,16 @@ type MuseRecordUpdate struct {
 	Attempted bool
 	// Earlier contains only display events immediately preceding Event.
 	// Only Event may change the durable task state.
-	Earlier         []MuseRecordEvent
-	Event           MuseRecordEvent
-	Result          string
-	AccountID       uint64
-	EncryptedTarget string
-	ErrorCode       string
-	UpstreamStatus  int
-	ExpiresAt       time.Time
-	Finish          bool
+	Earlier           []MuseRecordEvent
+	Event             MuseRecordEvent
+	Result            string
+	AccountID         uint64
+	EncryptedTarget   string
+	ErrorCode         string
+	UpstreamStatus    int
+	EncryptedUpstream string
+	ExpiresAt         time.Time
+	Finish            bool
 }
 
 // MuseBindingCommit is the atomic account and mailbox update following a

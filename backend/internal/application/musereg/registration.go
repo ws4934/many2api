@@ -3,11 +3,8 @@ package musereg
 import (
 	"cmp"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net"
 	"strings"
 	"time"
 
@@ -21,46 +18,6 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/infra/security"
 	"github.com/chenyme/grok2api/backend/internal/repository"
 )
-
-// StartFailure deliberately contains no provider text, URL or response body.
-type StartFailure struct {
-	code   string
-	status int
-}
-
-func (e *StartFailure) Error() string {
-	return failureMessage(e.code, e.status)
-}
-
-func failureMessage(code string, status int) string {
-	message := errorMessages[code]
-	if message != "" && status >= 100 && status <= 599 {
-		return fmt.Sprintf("%s（HTTP %d）", message, status)
-	}
-	return message
-}
-
-func classifyStartFailure(err error, sendAttempted bool) *StartFailure {
-	var upstream *museregister.RegistrationError
-	if errors.As(err, &upstream) && upstream != nil && errorMessages[upstream.Code] != "" {
-		return &StartFailure{code: upstream.Code, status: upstream.UpstreamStatus}
-	}
-	var dns *net.DNSError
-	var cert *tls.CertificateVerificationError
-	var network net.Error
-	switch {
-	case sendAttempted:
-		return &StartFailure{code: "muse_send_otp_failed"}
-	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network) && network.Timeout():
-		return &StartFailure{code: "muse_connection_timeout"}
-	case errors.As(err, &dns):
-		return &StartFailure{code: "muse_dns_failed"}
-	case errors.As(err, &cert):
-		return &StartFailure{code: "muse_tls_failed"}
-	default:
-		return &StartFailure{code: "muse_connection_failed"}
-	}
-}
 
 // Start creates a registration session, resolves the email address and sends the OTP.
 func (s *Service) Start(ctx context.Context, adminID uint64, input StartInput) (SessionView, error) {
@@ -130,7 +87,7 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 	s.progress(adminID, sessionID)("claimed")
 	started, attempted := false, false
 	failure, reason := emailpool.Available, ""
-	var upstreamStatus int
+	var upstream *museregister.UpstreamResponse
 	defer func() {
 		if started {
 			return
@@ -143,9 +100,9 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 		step, result := "start_failed", "failed"
 		if errors.Is(ctx.Err(), context.Canceled) {
 			step, result = "cancelled", "cancelled"
-			code, upstreamStatus = "", 0
+			code, upstream = "", nil
 		}
-		s.trace(adminID, sessionID, step, accountdomain.MuseRecordUpdate{Result: result, Finish: true, ErrorCode: code, UpstreamStatus: upstreamStatus, Attempted: attempted, GroupID: proxy.GroupID})
+		s.trace(adminID, sessionID, step, accountdomain.MuseRecordUpdate{Result: result, Finish: true, ErrorCode: code, UpstreamStatus: upstream.HTTPStatus(), EncryptedUpstream: s.sealUpstream(upstream), Attempted: attempted, GroupID: proxy.GroupID})
 	}()
 	credential, err := s.mailboxCredential(entry, cfg)
 	if err != nil {
@@ -220,7 +177,7 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 			return SessionView{}, ErrTaskProxy
 		}
 		cause := classifyStartFailure(err, reg.OTPSendAttempted)
-		reason, upstreamStatus = cause.code, cause.status
+		reason, upstream = cause.code, cause.upstream
 		return SessionView{}, cause
 	}
 	payload.Status = "auto_waiting"
@@ -259,17 +216,9 @@ func (s *Service) confirmRegistration(ctx context.Context, session accountdomain
 	result, err := registrar.ConfirmAndComplete(ctx, payload.Reg, code, payload.Profile, payload.InviteCodes, discardProviderLog)
 	progress.flush()
 	if err != nil {
-		var regError *museregister.RegistrationError
-		if errors.As(err, &regError) {
-			payload.ErrorCode = regError.Code
-			if regError.Code == "geo_blocked" || regError.Code == "already_registered" {
-				payload.Status = "blocked"
-			} else {
-				payload.Status = "failed"
-			}
-		} else {
-			payload.Status = "failed"
-			payload.ErrorCode = "muse_registration_failed"
+		payload.failProvider(err, "muse_registration_failed")
+		if payload.ErrorCode == "geo_blocked" || payload.ErrorCode == "already_registered" {
+			payload.Status = "blocked"
 		}
 		return s.finishSession(ctx, session, payload)
 	}

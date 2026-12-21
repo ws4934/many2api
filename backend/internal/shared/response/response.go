@@ -14,6 +14,7 @@ type errorBody struct {
 	Code      string `json:"code"`
 	Message   string `json:"message"`
 	RequestID string `json:"requestId,omitempty"`
+	Details   any    `json:"details,omitempty"`
 }
 
 // Success 返回 Admin API 统一成功包裹。
@@ -23,8 +24,13 @@ func Success(c *gin.Context, status int, data any) {
 
 // Error 返回 Admin API 稳定错误码和请求 ID。
 func Error(c *gin.Context, status int, code, message string) {
+	ErrorWithDetails(c, status, code, message, nil)
+}
+
+// ErrorWithDetails accepts only public response DTOs, never an internal error.
+func ErrorWithDetails(c *gin.Context, status int, code, message string, details any) {
 	requestID, _ := c.Get("requestId")
-	c.AbortWithStatusJSON(status, errorEnvelope{Error: errorBody{Code: code, Message: message, RequestID: stringValue(requestID)}})
+	c.AbortWithStatusJSON(status, errorEnvelope{Error: errorBody{Code: code, Message: message, RequestID: stringValue(requestID), Details: details}})
 }
 
 func stringValue(value any) string {

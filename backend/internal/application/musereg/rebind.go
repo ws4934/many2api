@@ -66,9 +66,17 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 		}
 		taskProxy = &proxy
 	}
+	// Preserve the public validation contract for standalone requests, but
+	// keep the fixed code when this is the second phase of a registration.
+	invalid := func(code string) error {
+		if input.recordID != "" {
+			return &StartFailure{code: code}
+		}
+		return InputError(errorMessages[code])
+	}
 	credential, state, err := s.accounts.GetCredentialState(ctx, input.AccountID)
 	if err != nil {
-		return SessionView{}, err
+		return SessionView{}, &StartFailure{code: "account_state_failed"}
 	}
 	if credential.Provider != accountdomain.ProviderMuse {
 		return SessionView{}, InputError("只能对 Muse 账号执行换绑")
@@ -76,14 +84,14 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 	frlToken := strings.TrimSpace(state["frl_access_token"])
 	metaCookiesJSON := strings.TrimSpace(state["meta_cookies"])
 	if frlToken == "" && metaCookiesJSON == "" {
-		return SessionView{}, InputError("账号登录信息不完整，请核对账号状态")
+		return SessionView{}, invalid("rebind_no_session")
 	}
 	oldEmail := strings.TrimSpace(state["bound_email"])
 	if oldEmail == "" {
 		oldEmail = strings.TrimSpace(credential.Email)
 	}
 	if oldEmail == "" {
-		return SessionView{}, InputError("账号缺少当前绑定邮箱")
+		return SessionView{}, invalid("rebind_no_email")
 	}
 	providerName := cmp.Or(input.EmailProvider, cfg.EmailProvider)
 	newEmailIn := strings.TrimSpace(input.NewEmail)
@@ -94,21 +102,29 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 	if err := validateRebind(input, cfg); err != nil {
 		return SessionView{}, err
 	}
+	// Check explicit addresses before the inventory reports the original
+	// mailbox as occupied. Generated addresses are checked after preparation.
+	if strings.EqualFold(newEmailIn, oldEmail) {
+		return SessionView{}, invalid("rebind_same_email")
+	}
 
 	emailProv, err := emailprovider.New(mail)
 	if err != nil {
-		return SessionView{}, err
+		return SessionView{}, &StartFailure{code: "rebind_prepare_mailbox"}
 	}
 	prepared, err := emailProv.Prepare(ctx, newEmailIn, input.Mailbox, "rebind:"+sessionID)
 	if err != nil {
 		_ = emailProv.Close()
-		if errors.Is(err, emailprovider.ErrDomainUnavailable) || errors.Is(err, emailprovider.ErrNoActiveDomains) {
-			return SessionView{}, InputError(err.Error())
+		if errors.Is(err, emailprovider.ErrDomainUnavailable) {
+			return SessionView{}, invalid("rebind_domain_unavailable")
+		}
+		if errors.Is(err, emailprovider.ErrNoActiveDomains) {
+			return SessionView{}, invalid("rebind_no_domains")
 		}
 		if providerName == "omnimail" && newEmailIn == "" {
-			return SessionView{}, InputError("OmniMail 未能创建邮箱，请检查域名状态和邮箱配额")
+			return SessionView{}, invalid("rebind_create_mailbox")
 		}
-		return SessionView{}, err
+		return SessionView{}, &StartFailure{code: "rebind_prepare_mailbox"}
 	}
 	var reg *museregister.RegistrationState
 	owner := ""
@@ -119,9 +135,9 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 			if err != nil {
 				_ = emailProv.Close()
 				if errors.Is(err, repository.ErrConflict) {
-					return SessionView{}, InputError("目标邮箱已占用或停用")
+					return SessionView{}, invalid("rebind_target_occupied")
 				}
-				return SessionView{}, err
+				return SessionView{}, &StartFailure{code: "muse_reservation_failed"}
 			}
 			if !reserved {
 				owner = ""
@@ -141,7 +157,7 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 	}()
 	if strings.EqualFold(prepared.Email, oldEmail) {
 		_ = emailProv.Close()
-		return SessionView{}, InputError("新邮箱不能与原邮箱相同")
+		return SessionView{}, invalid("rebind_same_email")
 	}
 	var baseline map[string]struct{}
 	var since time.Time
@@ -150,7 +166,7 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 		baseline, err = emailProv.Baseline(ctx, prepared.Email, prepared.Mailbox)
 		if err != nil {
 			_ = emailProv.Close()
-			return SessionView{}, err
+			return SessionView{}, &StartFailure{code: "rebind_read_mailbox"}
 		}
 	}
 	lang := strings.TrimSpace(input.Lang)
@@ -164,7 +180,7 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 	reg, err = registrar.NewRebindState(credential, s.cipher, frlToken, metaCookiesJSON, state["browser"], lang, region, input.EgressNodeID, sessionID)
 	if err != nil {
 		_ = emailProv.Close()
-		return SessionView{}, err
+		return SessionView{}, &StartFailure{code: "rebind_no_session"}
 	}
 	if input.recordID != "" {
 		target, err := s.cipher.Encrypt(prepared.Email)
@@ -191,7 +207,7 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 	if owner != "" {
 		if err := s.pool.ProtectReservation(ctx, owner, s.now().Add(cfg.SessionTTL+preflightTTLBuffer)); err != nil {
 			_ = emailProv.Close()
-			return SessionView{}, err
+			return SessionView{}, &StartFailure{code: "muse_reservation_failed"}
 		}
 	}
 	progress := s.batchProgress(adminID, input.recordID)
@@ -200,7 +216,9 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 	progress.flush()
 	if err != nil {
 		_ = emailProv.Close()
-		return SessionView{}, err
+		failure := classifyProviderFailure(err, "muse_rebind_failed")
+		s.logger.Warn("muse_rebind_start_failed", "task_id", sessionID, "error_code", failure.code, "reason", failure.Error())
+		return SessionView{}, failure
 	}
 	reg.ACS.KeepOld = input.keepOld()
 	expected := snapshotCredential(credential)
@@ -300,13 +318,7 @@ func (s *Service) confirmRebind(ctx context.Context, session accountdomain.AuthS
 	}
 	rebindResult, rebindErr := registrar.CompleteRebind(ctx, payload.Reg, code, discardProviderLog)
 	if rebindErr != nil {
-		var regError *museregister.RegistrationError
-		if errors.As(rebindErr, &regError) {
-			payload.ErrorCode = regError.Code
-		} else {
-			payload.ErrorCode = "muse_rebind_failed"
-		}
-		payload.Status = "failed"
+		payload.failProvider(rebindErr, "muse_rebind_failed")
 		return s.finishSession(ctx, session, payload)
 	}
 	if state == nil {
@@ -361,7 +373,7 @@ func (s *Service) CheckBinding(ctx context.Context, id uint64) (BindingCheck, er
 	}
 	emails, err := registrar.CheckBindings(ctx, reg)
 	if err != nil {
-		return BindingCheck{}, err
+		return BindingCheck{}, classifyProviderFailure(err, "muse_rebind_failed")
 	}
 	result := BindingCheck{LocalEmail: cmp.Or(strings.TrimSpace(state["bound_email"]), strings.TrimSpace(c.Email)), Emails: emails}
 	for _, v := range emails {

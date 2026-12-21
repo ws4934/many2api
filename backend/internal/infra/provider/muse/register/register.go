@@ -192,10 +192,10 @@ func MetaCookiesJSON(reg *RegistrationState) string {
 type RegistrationError struct {
 	Status int
 	// Only set for an actual HTTP response. Status can be a local classification.
-	UpstreamStatus int
-	Code           string
-	Message        string
-	Permanent      bool
+	Upstream  *UpstreamResponse
+	Code      string
+	Message   string
+	Permanent bool
 }
 
 func (e *RegistrationError) Error() string {
@@ -209,8 +209,8 @@ func regErr(status int, code, message string, permanent bool) *RegistrationError
 	return &RegistrationError{Status: status, Code: code, Message: message, Permanent: permanent}
 }
 
-func startHTTPError(status int, code string) *RegistrationError {
-	return &RegistrationError{Status: status, UpstreamStatus: status, Code: code, Message: fmt.Sprintf("HTTP %d", status)}
+func startHTTPError(resp *http.Response, body []byte, code string) *RegistrationError {
+	return regErr(resp.StatusCode, code, fmt.Sprintf("HTTP %d", resp.StatusCode), false).withResponse(resp, body)
 }
 
 func (r *Registrar) chromeVersion() string {
@@ -422,6 +422,9 @@ func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, targ
 		if reg.TaskProxy == nil {
 			r.egress.FeedbackForScope(ctx, scope, lease.NodeID, 0, err)
 		} else if lease.ProxyURL != "" && ctx.Err() == nil {
+			if code := ConnectionErrorCode(err, true); code != "" {
+				return nil, nil, regErr(http.StatusBadGateway, code, ErrTaskProxy.Message, false)
+			}
 			return nil, nil, ErrTaskProxy
 		}
 		return nil, nil, err
@@ -473,12 +476,12 @@ func (r *Registrar) Start(ctx context.Context, reg *RegistrationState, email str
 	if log == nil {
 		log = func(string) {}
 	}
-	homeResp, _, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/", "html", nil, nil)
+	homeResp, homeBody, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/", "html", nil, nil)
 	if err != nil {
 		return nil, err
 	}
 	if homeResp.StatusCode != http.StatusOK {
-		return nil, startHTTPError(homeResp.StatusCode, "muse_home_failed")
+		return nil, startHTTPError(homeResp, homeBody, "muse_home_failed")
 	}
 	reg.Cookies = seedRegistrationCookies(reg.Cookies)
 	reg.step("home")
@@ -492,12 +495,12 @@ func (r *Registrar) Start(ctx context.Context, reg *RegistrationState, email str
 		return nil, err
 	}
 	if restartResp.StatusCode != http.StatusCreated {
-		return nil, startHTTPError(restartResp.StatusCode, "muse_restart_failed")
+		return nil, startHTTPError(restartResp, restartBody, "muse_restart_failed")
 	}
 	restartData := r.jsonBody(restartBody)
 	reg.CSRFToken = strField(restartData, "csrf_token")
 	if !validResponse(restartData) || strings.TrimSpace(reg.CSRFToken) == "" {
-		return nil, regErr(http.StatusBadGateway, "muse_restart_invalid", "restart 未返回 csrf_token", false)
+		return nil, regErr(http.StatusBadGateway, "muse_restart_invalid", "restart 未返回 csrf_token", false).withResponse(restartResp, restartBody)
 	}
 	savedCount := len(asList(restartData["saved_accounts"]))
 	reg.step("auth_ready")
@@ -533,11 +536,11 @@ func (r *Registrar) sendOTP(ctx context.Context, reg *RegistrationState, log fun
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return nil, startHTTPError(resp.StatusCode, "muse_send_otp_failed")
+		return nil, startHTTPError(resp, data, "muse_send_otp_failed")
 	}
 	out := r.jsonBody(data)
 	if !validOTPDispatch(out) || (reg.SavedLoginID != "" && out["flow"] == "register") {
-		return nil, regErr(http.StatusBadGateway, "muse_send_otp_failed", "上游未确认验证码已发送", false)
+		return nil, regErr(http.StatusBadGateway, "muse_send_otp_failed", "上游未确认验证码已发送", false).withResponse(resp, data)
 	}
 	result := &RegisterStartResult{
 		Flow: strField(out, "flow"), HasMuseAccount: boolField(out, "has_muse_account"),
@@ -593,20 +596,20 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 		confirmData := r.jsonBody(data)
 		codeName := strField(confirmData, "type")
 		if codeName == "invalidCode" {
-			return nil, regErr(resp.StatusCode, "otp_invalid", "验证码无效或已过期", false)
+			return nil, regErr(resp.StatusCode, "otp_invalid", "验证码无效或已过期", false).withResponse(resp, data)
 		}
-		return nil, regErr(resp.StatusCode, "muse_confirm_otp_failed", fmt.Sprintf("confirm-otp 返回 HTTP %d: %s", resp.StatusCode, truncate(string(data), 160)), false)
+		return nil, regErr(resp.StatusCode, "muse_confirm_otp_failed", "上游请求未成功", false).withResponse(resp, data)
 	}
 	confirmData := r.jsonBody(data)
 	if !validResponse(confirmData) {
-		return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "验证码确认响应无效", false)
+		return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "验证码确认响应无效", false).withResponse(resp, data)
 	}
 	session := asMap(confirmData["auth_meta_session"])
 	if len(session) > 0 || reg.HasMuseAccount || reg.Existing || reg.Flow == "login" {
-		return nil, regErr(http.StatusConflict, "already_registered", "此邮箱已有账号，已停止注册", true)
+		return nil, regErr(http.StatusConflict, "already_registered", "此邮箱已有账号，已停止注册", true).withResponse(resp, data)
 	}
 	if state := strField(confirmData, "registration_state"); state != "completion_required" {
-		return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "confirm-otp 返回了意外状态: "+state, false)
+		return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "上游请求未成功", false).withResponse(resp, data)
 	}
 	if tos := asMap(confirmData["tos"]); tos != nil {
 		reg.TOSContentVersion = strField(tos, "content_version")
@@ -633,26 +636,24 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		bodyMap := r.jsonBody(data)
-		codeName := strField(bodyMap, "type")
 		switch resp.StatusCode {
 		case http.StatusForbidden:
-			return nil, regErr(resp.StatusCode, "registration_blocked", "muse.ai 拒绝了本次注册（registrationBlocked），请更换出口后重试", false)
+			return nil, regErr(resp.StatusCode, "registration_blocked", "Muse 拒绝了本次注册", false).withResponse(resp, data)
 		case http.StatusBadRequest:
-			return nil, regErr(resp.StatusCode, "invalid_request", "Meta 拒绝了账号资料（invalidRequest: "+truncate(string(data), 160)+"）", false)
+			return nil, regErr(resp.StatusCode, "invalid_request", "上游请求未成功", false).withResponse(resp, data)
 		default:
-			return nil, regErr(resp.StatusCode, "muse_register_completion_failed", fmt.Sprintf("register-completion 返回 HTTP %d: %s (%s)", resp.StatusCode, truncate(string(data), 160), codeName), false)
+			return nil, regErr(resp.StatusCode, "muse_register_completion_failed", "上游请求未成功", false).withResponse(resp, data)
 		}
 	}
 	completionData := r.jsonBody(data)
 	session = asMap(completionData["auth_meta_session"])
 	if !validResponse(completionData) || !validResponse(session) {
-		return nil, regErr(http.StatusBadGateway, "muse_register_completion_failed", "上游未确认账号创建结果", false)
+		return nil, regErr(http.StatusBadGateway, "muse_register_completion_failed", "上游未确认账号创建结果", false).withResponse(resp, data)
 	}
 	reg.FrlAccessToken = strings.TrimSpace(strField(session, "frl_access_token"))
 	reg.FrlAccountID = strField(session, "frl_account_id")
 	if reg.FrlAccessToken == "" {
-		return nil, regErr(http.StatusBadGateway, "muse_register_no_frl", "register-completion 未返回 frl_access_token", false)
+		return nil, regErr(http.StatusBadGateway, "muse_register_no_frl", "register-completion 未返回 frl_access_token", false).withResponse(resp, data)
 	}
 	reg.step("created")
 	log(fmt.Sprintf("register-completion OK account_id=%s", reg.FrlAccountID))
@@ -783,7 +784,7 @@ func (r *Registrar) bootstrapSession(ctx context.Context, reg *RegistrationState
 			base, _ := url.Parse(currentURL)
 			next, err := base.Parse(location)
 			if err != nil {
-				return regErr(http.StatusBadGateway, "muse_bootstrap_redirect", "bootstrap 重定向地址无效: "+err.Error(), false)
+				return regErr(http.StatusBadGateway, "muse_bootstrap_redirect", "上游请求未成功", false).withResponse(resp, body)
 			}
 			prevHost := strings.ToLower(base.Hostname())
 			nextHost := strings.ToLower(next.Hostname())
@@ -801,7 +802,7 @@ func (r *Registrar) bootstrapSession(ctx context.Context, reg *RegistrationState
 		break
 	}
 	if resp.StatusCode != http.StatusOK {
-		return regErr(resp.StatusCode, "muse_bootstrap_failed", fmt.Sprintf("bootstrap 返回 HTTP %d: %s", resp.StatusCode, truncate(string(body), 160)), false)
+		return regErr(resp.StatusCode, "muse_bootstrap_failed", "上游请求未成功", false).withResponse(resp, body)
 	}
 	log(fmt.Sprintf("bootstrap OK landing=%s", currentURL))
 	return nil
@@ -825,7 +826,7 @@ func (r *Registrar) acceptTOS(ctx context.Context, reg *RegistrationState, log f
 	}
 	reply := r.jsonBody(data)
 	if resp.StatusCode != http.StatusOK || !validResponse(reply) || !boolField(reply, "success") {
-		return regErr(http.StatusBadGateway, "muse_accept_tos_failed", "未能确认服务条款", false)
+		return regErr(http.StatusBadGateway, "muse_accept_tos_failed", "未能确认服务条款", false).withResponse(resp, data)
 	}
 	reg.step("terms")
 	log("accept-tos OK")

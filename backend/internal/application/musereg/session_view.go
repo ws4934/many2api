@@ -13,8 +13,9 @@ import (
 func discardProviderLog(string) {}
 
 type sessionEvent struct {
-	At    time.Time `json:"at"`
-	State string    `json:"state"`
+	At     time.Time `json:"at"`
+	State  string    `json:"state"`
+	Reason string    `json:"reason,omitempty"`
 }
 
 var eventLabels = map[string]string{
@@ -33,6 +34,25 @@ var eventLabels = map[string]string{
 }
 
 var errorMessages = map[string]string{
+	"rebind_no_session":         "账号登录信息不完整，请核对账号状态",
+	"rebind_no_email":           "账号缺少当前绑定邮箱",
+	"rebind_same_email":         "新邮箱不能与原邮箱相同",
+	"rebind_target_occupied":    "目标邮箱已占用或停用",
+	"rebind_domain_unavailable": emailprovider.ErrDomainUnavailable.Error(),
+	"rebind_no_domains":         emailprovider.ErrNoActiveDomains.Error(),
+	"rebind_create_mailbox":     "OmniMail 未能创建邮箱，请检查域名状态和邮箱配额",
+	"rebind_prepare_mailbox":    "未能初始化换绑邮箱，请检查邮箱配置",
+	"rebind_read_mailbox":       "无法读取换绑邮箱的收件箱",
+
+	"muse_register_no_frl":            "Muse 未返回账号登录凭据，未能确认注册结果",
+	"muse_missing_frl":                "缺少建立登录会话所需的凭据",
+	"muse_bootstrap_failed":           "Muse 登录会话初始化失败",
+	"muse_bootstrap_redirect":         "Muse 登录会话跳转地址无效",
+	"accountscenter_bootstrap_failed": "账号中心初始化失败，未能读取邮箱绑定",
+	"saved_account_unavailable":       "未能唯一匹配已保存账号，请改用邮箱登录",
+	"muse_proxy_timeout":              "通过所选代理请求 Muse 超时",
+	"muse_proxy_dns_failed":           "通过所选代理请求 Muse 时域名解析失败",
+	"muse_proxy_tls_failed":           "通过所选代理请求 Muse 时证书验证失败",
 	"start_failed":                    "无法启动注册会话，请先核对邮箱和账号状态",
 	"muse_home_failed":                "无法打开 Muse 首页",
 	"muse_restart_failed":             "Muse 未能建立注册会话",
@@ -82,7 +102,7 @@ var errorMessages = map[string]string{
 	"muse_access_failed":       "无法确认产品访问状态，未保存账号或换绑邮箱",
 	"muse_session_failed":      "未能验证工作区会话，未保存账号或换绑邮箱",
 	"followup_unverified":      "未确认账号已开通，已停止自动换绑",
-	"muse_invite_unavailable":  "无法确认邀请状态，已停止注册，请核对账号状态",
+	"muse_invite_unavailable":  "无法确认邀请状态，请核对账号状态",
 	"muse_rebind_failed":       "未能确认换绑结果，请先核对账号的绑定邮箱",
 	"account_not_found":        "该邮箱尚未注册 Muse 账号，请使用注册功能",
 	"muse_login_failed":        "重新登录失败，请先核对账号状态",
@@ -100,6 +120,14 @@ func terminal(status string) bool {
 // Apply the same allowlist on read (including old encrypted records) and
 // before storage. No partial result is exposed if the account write failed.
 func (p *sessionPayload) stripPrivateData() {
+	if !p.ManualFallback || manualReasons[p.ManualReason] == "" {
+		p.ManualReason = ""
+	}
+	if p.Status == "done" || p.Status == "cancelled" || errorMessages[p.ErrorCode] == "" {
+		p.Upstream = nil
+	} else {
+		p.Upstream = p.Upstream.Safe()
+	}
 	if p.Status == "cancelled" || p.Status == "done" {
 		p.ErrorCode = ""
 	} else if errorMessages[p.ErrorCode] == "" && (p.ErrorCode != "" || p.Status == "failed" || p.Status == "blocked") {
@@ -120,7 +148,7 @@ func (p *sessionPayload) stripPrivateData() {
 		revision: p.revision, Binding: p.Binding, RegistrationResult: p.RegistrationResult,
 		Kind: p.Kind, Status: p.Status, AccountID: p.AccountID, EmailProvider: p.EmailProvider,
 		Reg:       &museregister.RegistrationState{Email: p.Reg.Email},
-		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, Events: p.Events, ErrorCode: p.ErrorCode,
+		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, Events: p.Events, ErrorCode: p.ErrorCode, Upstream: p.Upstream,
 	}
 	if p.Status == "done" {
 		summary.Result = p.Result
@@ -148,7 +176,11 @@ func (p *sessionPayload) recordEvent() {
 	if eventLabels[state] == "" || (len(p.Events) > 0 && p.Events[len(p.Events)-1].State == state) {
 		return
 	}
-	p.Events = append(p.Events, sessionEvent{At: p.UpdatedAt, State: state})
+	event := sessionEvent{At: p.UpdatedAt, State: state}
+	if state == "manual_required" {
+		event.Reason = p.ManualReason
+	}
+	p.Events = append(p.Events, event)
 	if len(p.Events) > 200 {
 		p.Events = p.Events[len(p.Events)-200:]
 	}
@@ -158,6 +190,9 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 	logs := make([]string, 0, len(p.Events))
 	for _, event := range p.Events {
 		if label := eventLabels[event.State]; label != "" {
+			if reason := manualReasons[event.Reason]; reason != "" {
+				label += "：" + reason
+			}
 			logs = append(logs, "["+event.At.Format("15:04:05")+"] "+label)
 		}
 	}
@@ -165,10 +200,10 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 	if p.Status == "done" {
 		next = p.NextSessionID
 	}
-	return SessionView{ManualFallback: p.ManualFallback && p.Status == "awaiting_otp", RegistrationResult: p.RegistrationResult, MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
+	return SessionView{Upstream: p.Upstream, ManualReason: manualReasons[p.ManualReason], ManualFallback: p.ManualFallback && p.Status == "awaiting_otp", RegistrationResult: p.RegistrationResult, MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
 		SessionID: session.ID, Kind: p.Kind, AccountID: p.AccountID, State: p.Status,
 		Email: p.Reg.Email, Mailbox: p.Reg.Mailbox, EmailProvider: p.EmailProvider,
 		ExpiresAt: session.ExpiresAt, Logs: logs, Result: p.Result,
-		ErrorCode: p.ErrorCode, ErrorMessage: errorMessages[p.ErrorCode],
+		ErrorCode: p.ErrorCode, ErrorMessage: failureMessage(p.ErrorCode, p.Upstream.HTTPStatus()),
 	}
 }

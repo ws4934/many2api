@@ -198,7 +198,7 @@ func (s *Service) continueRebind(id string, adminID uint64) {
 	p.FollowUp.recordID = id
 	_, err = s.startRebind(ctx, adminID, *p.FollowUp, p.NextSessionID, p.Reg.TaskProxy)
 	if err != nil {
-		p.Status, p.ErrorCode = "failed", "followup_failed"
+		p.failProvider(err, "followup_failed")
 	} else {
 		p.Status, p.Result = "done", p.Registered
 	}

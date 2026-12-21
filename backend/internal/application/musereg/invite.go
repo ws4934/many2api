@@ -84,7 +84,7 @@ func (s *Service) AccountInvite(ctx context.Context, accountID uint64) (InviteVi
 		if errors.As(err, &regErr) && (regErr.Status == http.StatusUnauthorized || regErr.Status == http.StatusForbidden) {
 			return InviteView{}, InputError("账号登录会话已失效，请先重新登录")
 		}
-		return InviteView{}, err
+		return InviteView{}, classifyProviderFailure(err, "muse_invite_unavailable")
 	}
 	own := inviteOwnView(mapAny(info["own_invite"]))
 	if own == nil {

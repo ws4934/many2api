@@ -82,7 +82,7 @@ func (r *Registrar) bootstrapAccountsCenter(ctx context.Context, reg *Registrati
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, regErr(resp.StatusCode, "accountscenter_bootstrap_failed", fmt.Sprintf("Accounts Center 首页返回 HTTP %d: %s", resp.StatusCode, truncate(string(body), 160)), false)
+		return nil, regErr(resp.StatusCode, "accountscenter_bootstrap_failed", "上游请求未成功", false).withResponse(resp, body)
 	}
 	html := string(body)
 	lsd := firstMatch(html,
@@ -98,7 +98,7 @@ func (r *Registrar) bootstrapAccountsCenter(ctx context.Context, reg *Registrati
 		`"dtsg":\{"token":"([^"]+)"`,
 	)
 	if dtsg == "" {
-		return nil, regErr(http.StatusBadGateway, "accountscenter_bootstrap_failed", "Accounts Center bootstrap 未解析到 fb_dtsg（Cookie 可能未登录或页面结构变化）", false)
+		return nil, regErr(http.StatusBadGateway, "accountscenter_bootstrap_failed", "Accounts Center bootstrap 未解析到 fb_dtsg（Cookie 可能未登录或页面结构变化）", false).withResponse(resp, body)
 	}
 	rev := firstMatch(html, `"server_revision":(\d+)`, `"__rev":(\d+)`, `"rev":(\d+)`)
 	if rev == "" {
@@ -204,38 +204,24 @@ func (r *Registrar) accountsCenterGraphQL(ctx context.Context, reg *Registration
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, regErr(resp.StatusCode, "accountscenter_graphql_failed", fmt.Sprintf("%s 返回 HTTP %d: %s", friendly, resp.StatusCode, truncate(string(data), 200)), false)
+		return nil, regErr(resp.StatusCode, "accountscenter_graphql_failed", "上游请求未成功", false).withResponse(resp, data)
 	}
 	out, err := parseGraphQL(data)
 	if err != nil {
-		return nil, regErr(http.StatusBadGateway, "accountscenter_graphql_failed", friendly+" 响应不是 JSON: "+truncate(string(data), 160), false)
+		return nil, regErr(http.StatusBadGateway, "accountscenter_graphql_failed", "上游请求未成功", false).withResponse(resp, data)
 	}
 	if !validResponse(out) || asMap(out["data"]) == nil || boolField(out, "hasNext") {
-		return nil, regErr(http.StatusBadGateway, "accountscenter_incomplete", "账号中心未返回完整数据，请核对实际绑定", false)
+		return nil, regErr(http.StatusBadGateway, "accountscenter_incomplete", "账号中心未返回完整数据，请核对实际绑定", false).withResponse(resp, data)
 	}
 	return out, nil
 }
 
-func mutationResult(data map[string]any, key string) (bool, string) {
-	root := asMap(data["data"])
-	if root == nil {
-		return false, "响应缺少 data"
+func mutationFailure(data map[string]any, key, code string) error {
+	result := asMap(asMap(data["data"])[key])
+	if boolField(result, "success") {
+		return nil
 	}
-	result := asMap(root[key])
-	if result == nil {
-		return false, "响应缺少 " + key
-	}
-	if ok := boolField(result, "success"); !ok {
-		msg := strField(result, "error_text")
-		if msg == "" {
-			msg = strField(result, "error_message")
-		}
-		if msg == "" {
-			msg = fmt.Sprintf("%v", result)
-		}
-		return false, msg
-	}
-	return true, ""
+	return regErr(http.StatusBadRequest, code, "账号中心未确认操作", false).withJSON(result)
 }
 
 func contactPointID(email string) string {
@@ -401,8 +387,8 @@ func (r *Registrar) StartRebind(ctx context.Context, reg *RegistrationState, old
 	if err != nil {
 		return err
 	}
-	if ok, msg := mutationResult(add, "xfb_add_feta_contact_point"); !ok {
-		return regErr(http.StatusBadRequest, "accountscenter_add_failed", "添加邮箱失败: "+msg, false)
+	if err := mutationFailure(add, "xfb_add_feta_contact_point", "accountscenter_add_failed"); err != nil {
+		return err
 	}
 	reg.step("rebind_sent")
 	log("add_email OK（" + acs.NewEmail + "）")
@@ -434,8 +420,8 @@ func (r *Registrar) CompleteRebind(ctx context.Context, reg *RegistrationState, 
 	if err != nil {
 		return nil, err
 	}
-	if ok, msg := mutationResult(verify, "xfb_verify_feta_contact_point"); !ok {
-		return nil, regErr(http.StatusBadRequest, "accountscenter_verify_failed", "验证新邮箱失败: "+msg, false)
+	if err := mutationFailure(verify, "xfb_verify_feta_contact_point", "accountscenter_verify_failed"); err != nil {
+		return nil, err
 	}
 	reg.step("target_verified")
 	log("verify_email OK")
@@ -458,8 +444,8 @@ func (r *Registrar) CompleteRebind(ctx context.Context, reg *RegistrationState, 
 	if err != nil {
 		return nil, err
 	}
-	if ok, msg := mutationResult(del, "xfb_delete_feta_contact_point"); !ok {
-		return nil, regErr(http.StatusBadRequest, "accountscenter_delete_failed", "删除旧邮箱失败: "+msg, false)
+	if err := mutationFailure(del, "xfb_delete_feta_contact_point", "accountscenter_delete_failed"); err != nil {
+		return nil, err
 	}
 	reg.step("original_removed")
 	log("delete old contact point OK（" + acs.OldEmail + "）")

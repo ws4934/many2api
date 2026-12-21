@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
 )
 
@@ -27,6 +28,8 @@ func (s *Service) startAutoWorker(sessionID string, adminID uint64, emailProv em
 				reason := "otp_timeout"
 				if errors.Is(err, emailprovider.ErrAuthorization) {
 					reason = "authorization_failed"
+				} else if err != nil && !errors.Is(err, context.DeadlineExceeded) && s.now().Before(payload.Deadline) {
+					reason = "mailbox_unavailable"
 				}
 				s.endPolling(sessionID, adminID, reason)
 			}
@@ -58,13 +61,14 @@ func (s *Service) endPolling(sessionID string, adminID uint64, code string) {
 	}
 	if code == "otp_timeout" || code == "authorization_failed" || code == "mailbox_unavailable" {
 		payload.Status, payload.ErrorCode, payload.ManualFallback = "awaiting_otp", "", true
+		payload.ManualReason = code
 		payload.Baseline = nil
 		payload.Deadline = time.Time{}
 		if err := s.saveSession(ctx, session, payload); err != nil {
 			s.logger.Error("muse_manual_handoff_failed")
 			return
 		}
-		s.progress(adminID, payload.RecordID)("manual_required")
+		s.trace(adminID, payload.RecordID, "manual_required", account.MuseRecordUpdate{Event: account.MuseRecordEvent{Reason: code}})
 		return
 	}
 	payload.Status = "failed"

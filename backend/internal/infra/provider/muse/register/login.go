@@ -71,12 +71,12 @@ func (r *Registrar) StartLogin(ctx context.Context, reg *RegistrationState, emai
 	if log == nil {
 		log = func(string) {}
 	}
-	homeResp, _, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/", "html", nil, nil)
+	homeResp, homeBody, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/", "html", nil, nil)
 	if err != nil {
 		return nil, err
 	}
 	if homeResp.StatusCode != http.StatusOK {
-		return nil, regErr(homeResp.StatusCode, "muse_home_failed", fmt.Sprintf("muse.ai 首页返回 HTTP %d", homeResp.StatusCode), false)
+		return nil, regErr(homeResp.StatusCode, "muse_home_failed", fmt.Sprintf("muse.ai 首页返回 HTTP %d", homeResp.StatusCode), false).withResponse(homeResp, homeBody)
 	}
 	reg.Cookies = seedRegistrationCookies(reg.Cookies)
 	log("open_home OK")
@@ -89,18 +89,18 @@ func (r *Registrar) StartLogin(ctx context.Context, reg *RegistrationState, emai
 		return nil, err
 	}
 	if restartResp.StatusCode != http.StatusCreated {
-		return nil, regErr(restartResp.StatusCode, "muse_restart_failed", fmt.Sprintf("restart 返回 HTTP %d: %s", restartResp.StatusCode, truncate(string(restartBody), 160)), false)
+		return nil, regErr(restartResp.StatusCode, "muse_restart_failed", "上游请求未成功", false).withResponse(restartResp, restartBody)
 	}
 	restartData := r.jsonBody(restartBody)
 	reg.CSRFToken = strField(restartData, "csrf_token")
 	if !validResponse(restartData) || strings.TrimSpace(reg.CSRFToken) == "" {
-		return nil, regErr(http.StatusBadGateway, "muse_restart_invalid", "restart 未返回 csrf_token", false)
+		return nil, regErr(http.StatusBadGateway, "muse_restart_invalid", "restart 未返回 csrf_token", false).withResponse(restartResp, restartBody)
 	}
 	saved := asList(restartData["saved_accounts"])
 	if reg.savedLogin {
 		reg.SavedLoginID = savedLoginMatch(saved, reg.Email, reg.FrlAccountID)
 		if reg.SavedLoginID == "" {
-			return nil, regErr(http.StatusConflict, "saved_account_unavailable", "无法唯一匹配已保存账号，请改用邮箱登录", false)
+			return nil, regErr(http.StatusConflict, "saved_account_unavailable", "无法唯一匹配已保存账号，请改用邮箱登录", false).withResponse(restartResp, restartBody)
 		}
 	}
 	savedCount := len(saved)
@@ -133,26 +133,26 @@ func (r *Registrar) ConfirmLogin(ctx context.Context, reg *RegistrationState, co
 		confirmData := r.jsonBody(data)
 		codeName := strField(confirmData, "type")
 		if codeName == "invalidCode" {
-			return nil, regErr(resp.StatusCode, "otp_invalid", "验证码无效或已过期", false)
+			return nil, regErr(resp.StatusCode, "otp_invalid", "验证码无效或已过期", false).withResponse(resp, data)
 		}
-		return nil, regErr(resp.StatusCode, "muse_confirm_otp_failed", fmt.Sprintf("confirm-otp 返回 HTTP %d: %s", resp.StatusCode, truncate(string(data), 160)), false)
+		return nil, regErr(resp.StatusCode, "muse_confirm_otp_failed", "上游请求未成功", false).withResponse(resp, data)
 	}
 	confirmData := r.jsonBody(data)
 	if !validResponse(confirmData) {
-		return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "验证码确认响应无效", false)
+		return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "验证码确认响应无效", false).withResponse(resp, data)
 	}
 	session := asMap(confirmData["auth_meta_session"])
 	if confirmData["registration_state"] == "completion_required" && confirmData["auth_meta_session"] == nil {
-		return nil, regErr(http.StatusConflict, "muse_account_not_found", "该邮箱尚未注册 Muse 账号，请使用注册功能", true)
+		return nil, regErr(http.StatusConflict, "muse_account_not_found", "该邮箱尚未注册 Muse 账号，请使用注册功能", true).withResponse(resp, data)
 	}
 	if !validResponse(session) || confirmData["registration_state"] == "completion_required" {
-		return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "登录确认结果无效", false)
+		return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "登录确认结果无效", false).withResponse(resp, data)
 	}
 	reg.Existing = true
 	reg.FrlAccessToken = strings.TrimSpace(strField(session, "frl_access_token"))
 	reg.FrlAccountID = strField(session, "frl_account_id")
 	if reg.FrlAccessToken == "" {
-		return nil, regErr(http.StatusBadGateway, "muse_login_no_frl", "登录响应缺少 frl_access_token", false)
+		return nil, regErr(http.StatusBadGateway, "muse_login_no_frl", "登录响应缺少 frl_access_token", false).withResponse(resp, data)
 	}
 	log(fmt.Sprintf("confirm-otp OK（登录已有账号 frl_account_id=%s）", reg.FrlAccountID))
 	if reg.SavedLoginID == "" {
@@ -163,10 +163,10 @@ func (r *Registrar) ConfirmLogin(ctx context.Context, reg *RegistrationState, co
 	// A refreshed cookie is not enough: confirm product access and the
 	// assigned workspace, without accepting terms or waking a VM on login.
 	if err := r.checkRegistrationAccess(ctx, reg, true); err != nil || reg.Outcome != accountdomain.MuseProduct {
-		return nil, regErr(http.StatusBadGateway, "muse_login_access_failed", "无法确认账号访问权限，保留原凭据", false)
+		return nil, regErr(http.StatusBadGateway, "muse_login_access_failed", "无法确认账号访问权限，保留原凭据", false).withCause(err)
 	}
 	if err := r.verifiedWorkspace(ctx, reg, ""); err != nil {
-		return nil, regErr(http.StatusBadGateway, "muse_login_session_failed", "无法验证登录会话，保留原凭据", false)
+		return nil, regErr(http.StatusBadGateway, "muse_login_session_failed", "无法验证登录会话，保留原凭据", false).withCause(err)
 	}
 	finalCookies := museCookies(reg.Cookies)
 	result := &RegistrationResult{
@@ -219,11 +219,11 @@ func (r *Registrar) InviteInfo(ctx context.Context, reg *RegistrationState, _ fu
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, regErr(resp.StatusCode, "muse_invite_unavailable", "无法读取邀请状态", false)
+		return nil, regErr(resp.StatusCode, "muse_invite_unavailable", "无法读取邀请状态", false).withResponse(resp, data)
 	}
 	info := r.jsonBody(data)
 	if !validInviteStatus(info) {
-		return nil, regErr(http.StatusBadGateway, "muse_invite_unavailable", "邀请状态响应无效", false)
+		return nil, regErr(http.StatusBadGateway, "muse_invite_unavailable", "邀请状态响应无效", false).withResponse(resp, data)
 	}
 	return info, nil
 }

@@ -148,7 +148,9 @@ func (s *Service) StartLogin(ctx context.Context, adminID uint64, input LoginInp
 		if errors.As(err, &upstream) && upstream.Code == "saved_account_unavailable" {
 			return SessionView{}, InputError("未能唯一匹配已保存账号，请改用邮箱登录")
 		}
-		return SessionView{}, err
+		failure := classifyStartFailure(err, reg.OTPSendAttempted)
+		s.logger.Warn("muse_login_start_failed", "task_id", sessionID, "error_code", failure.code, "reason", failure.Error())
+		return SessionView{}, failure
 	}
 	status := "awaiting_otp"
 	if auto {
@@ -215,16 +217,7 @@ func (s *Service) confirmLogin(ctx context.Context, session accountdomain.AuthSe
 	}
 	loginResult, loginErr := registrar.ConfirmLogin(ctx, payload.Reg, code, discardProviderLog)
 	if loginErr != nil {
-		var regError *museregister.RegistrationError
-		if errors.As(loginErr, &regError) {
-			payload.ErrorCode = regError.Code
-			if payload.ErrorCode == "muse_account_not_found" {
-				payload.ErrorCode = "account_not_found"
-			}
-		} else {
-			payload.ErrorCode = "muse_login_failed"
-		}
-		payload.Status = "failed"
+		payload.failProvider(loginErr, "muse_login_failed")
 		return s.finishSession(ctx, session, payload)
 	}
 	if !sameLoginIdentity(expected.UserID, state["frl_account_id"], loginResult) {

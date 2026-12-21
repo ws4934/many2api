@@ -145,22 +145,24 @@ type ResultView struct {
 }
 
 type SessionView struct {
-	ManualFallback     bool                `json:"manualFallback,omitempty"`
-	RegistrationResult string              `json:"registrationResult,omitempty"`
-	MailRoute          emailprovider.Route `json:"mailRoute"`
-	NextSessionID      string              `json:"nextSessionId,omitempty"`
-	SessionID          string              `json:"sessionId"`
-	Kind               string              `json:"kind,omitempty"`
-	AccountID          uint64              `json:"accountId,omitempty"`
-	State              string              `json:"state"`
-	Email              string              `json:"email,omitempty"`
-	Mailbox            string              `json:"mailbox,omitempty"`
-	EmailProvider      string              `json:"emailProvider,omitempty"`
-	ExpiresAt          time.Time           `json:"expiresAt"`
-	Logs               []string            `json:"logs"`
-	Result             *ResultView         `json:"result,omitempty"`
-	ErrorCode          string              `json:"errorCode,omitempty"`
-	ErrorMessage       string              `json:"errorMessage,omitempty"`
+	Upstream           *museregister.UpstreamResponse `json:"upstream,omitempty"`
+	ManualReason       string                         `json:"manualReason,omitempty"`
+	ManualFallback     bool                           `json:"manualFallback,omitempty"`
+	RegistrationResult string                         `json:"registrationResult,omitempty"`
+	MailRoute          emailprovider.Route            `json:"mailRoute"`
+	NextSessionID      string                         `json:"nextSessionId,omitempty"`
+	SessionID          string                         `json:"sessionId"`
+	Kind               string                         `json:"kind,omitempty"`
+	AccountID          uint64                         `json:"accountId,omitempty"`
+	State              string                         `json:"state"`
+	Email              string                         `json:"email,omitempty"`
+	Mailbox            string                         `json:"mailbox,omitempty"`
+	EmailProvider      string                         `json:"emailProvider,omitempty"`
+	ExpiresAt          time.Time                      `json:"expiresAt"`
+	Logs               []string                       `json:"logs"`
+	Result             *ResultView                    `json:"result,omitempty"`
+	ErrorCode          string                         `json:"errorCode,omitempty"`
+	ErrorMessage       string                         `json:"errorMessage,omitempty"`
 }
 
 // Compared again before any contact mutation. This snapshot never leaves
@@ -172,19 +174,21 @@ func snapshotCredential(c accountdomain.Credential) credentialSnapshot {
 }
 
 type sessionPayload struct {
-	ManualFallback     bool                `json:"manualFallback,omitempty"`
-	ExpectedCredential *credentialSnapshot `json:"expectedCredential,omitempty"`
-	AccessVerified     bool                `json:"accessVerified,omitempty"`
-	RegistrationResult string              `json:"registrationResult,omitempty"`
-	RecordID           string              `json:"recordId,omitempty"`
-	Reservation        string              `json:"reservation,omitempty"`
-	PoolID             uint64              `json:"poolId,omitempty"`
-	Since              time.Time           `json:"since,omitempty"`
-	Deadline           time.Time           `json:"deadline,omitempty"`
-	Baseline           map[string]struct{} `json:"baseline,omitempty"`
-	FollowUp           *RebindInput        `json:"followUp,omitempty"`
-	NextSessionID      string              `json:"nextSessionId,omitempty"`
-	Registered         *ResultView         `json:"registered,omitempty"`
+	Upstream           *museregister.UpstreamResponse `json:"upstream,omitempty"`
+	ManualReason       string                         `json:"manualReason,omitempty"`
+	ManualFallback     bool                           `json:"manualFallback,omitempty"`
+	ExpectedCredential *credentialSnapshot            `json:"expectedCredential,omitempty"`
+	AccessVerified     bool                           `json:"accessVerified,omitempty"`
+	RegistrationResult string                         `json:"registrationResult,omitempty"`
+	RecordID           string                         `json:"recordId,omitempty"`
+	Reservation        string                         `json:"reservation,omitempty"`
+	PoolID             uint64                         `json:"poolId,omitempty"`
+	Since              time.Time                      `json:"since,omitempty"`
+	Deadline           time.Time                      `json:"deadline,omitempty"`
+	Baseline           map[string]struct{}            `json:"baseline,omitempty"`
+	FollowUp           *RebindInput                   `json:"followUp,omitempty"`
+	NextSessionID      string                         `json:"nextSessionId,omitempty"`
+	Registered         *ResultView                    `json:"registered,omitempty"`
 	revision           uint64
 	Binding            *sessionBinding                  `json:"binding,omitempty"`
 	Kind               string                           `json:"kind,omitempty"`

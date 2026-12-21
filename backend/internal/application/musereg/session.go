@@ -140,6 +140,9 @@ func (s *Service) finishSession(ctx context.Context, session accountdomain.AuthS
 	if err := s.saveSession(saveCtx, session, payload); err != nil {
 		return SessionView{}, err
 	}
+	if payload.ErrorCode != "" {
+		s.logger.Warn("muse_session_failed", "task_id", session.ID, "kind", payload.Kind, "error_code", payload.ErrorCode, "reason", failureMessage(payload.ErrorCode, payload.Upstream.HTTPStatus()))
+	}
 	if legacyFailure {
 		s.recordRegistration(session.ID, reg, false)
 	}
@@ -198,7 +201,8 @@ func (s *Service) ResendOTP(ctx context.Context, sessionID string, adminID uint6
 	payload.Status = previous
 	s.progress(adminID, payload.RecordID)("resending")
 	if _, err := registrar.ResendOTP(ctx, payload.Reg, discardProviderLog); err != nil {
-		payload.ErrorCode = "muse_resend_failed"
+		problem := classifyProviderFailure(err, "muse_resend_failed")
+		payload.ErrorCode, payload.Upstream = "muse_resend_failed", problem.upstream
 		s.progress(adminID, payload.RecordID)("resend_failed")
 	} else {
 		s.progress(adminID, payload.RecordID)("otp_sent")

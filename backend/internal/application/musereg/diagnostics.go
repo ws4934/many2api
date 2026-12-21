@@ -1,0 +1,111 @@
+package musereg
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
+)
+
+var manualReasons = map[string]string{
+	"otp_timeout":          "自动收码超时",
+	"authorization_failed": "收件箱授权已失效",
+	"mailbox_unavailable":  "暂时无法读取收件箱",
+}
+
+// The summary is safe for logs. The projected reply is only for the
+// administrator who owns the task, never a list, log or CSV field.
+type StartFailure struct {
+	code     string
+	upstream *museregister.UpstreamResponse
+}
+
+func (e *StartFailure) Error() string {
+	return failureMessage(e.code, e.upstream.HTTPStatus())
+}
+
+type FailureDetails struct {
+	ErrorCode string                         `json:"errorCode"`
+	Upstream  *museregister.UpstreamResponse `json:"upstream,omitempty"`
+}
+
+func (e *StartFailure) Details() FailureDetails {
+	return FailureDetails{ErrorCode: e.code, Upstream: e.upstream.Safe()}
+}
+
+func failureMessage(code string, status int) string {
+	message := errorMessages[code]
+	if message != "" && status >= 300 && status <= 599 {
+		return fmt.Sprintf("%s（HTTP %d）", message, status)
+	}
+	return message
+}
+
+func classifyStartFailure(err error, sendAttempted bool) *StartFailure {
+	fallback := "muse_connection_failed"
+	if sendAttempted {
+		fallback = "muse_send_otp_failed"
+	}
+	return classifyProviderFailure(err, fallback)
+}
+
+func classifyProviderFailure(err error, fallback string) *StartFailure {
+	var start *StartFailure
+	if errors.As(err, &start) {
+		return start
+	}
+	if errors.Is(err, ErrNewSessionStorage) {
+		return &StartFailure{code: "muse_new_session_storage"}
+	}
+	var upstream *museregister.RegistrationError
+	if errors.As(err, &upstream) && upstream != nil {
+		code := upstream.Code
+		if code == "muse_account_not_found" {
+			code = "account_not_found"
+		}
+		if errorMessages[code] != "" {
+			return &StartFailure{code: code, upstream: upstream.Upstream.Safe()}
+		}
+	}
+	if code := museregister.ConnectionErrorCode(err, false); code != "" {
+		return &StartFailure{code: code}
+	}
+	return &StartFailure{code: fallback}
+}
+
+func (p *sessionPayload) failProvider(err error, fallback string) {
+	cause := classifyProviderFailure(err, fallback)
+	p.Status, p.ErrorCode, p.Upstream = "failed", cause.code, cause.upstream
+}
+
+// Diagnostic storage is best effort: an unavailable preview must never undo
+// a committed outcome, prevent cleanup, or reveal the original body.
+func (s *Service) sealUpstream(upstream *museregister.UpstreamResponse) string {
+	safe := upstream.Safe()
+	if safe == nil || s.cipher == nil {
+		return ""
+	}
+	data, err := json.Marshal(safe)
+	if err == nil {
+		var sealed string
+		sealed, err = s.cipher.Encrypt(string(data))
+		if err == nil {
+			return sealed
+		}
+	}
+	s.logger.Warn("muse_diagnostic_seal_failed")
+	return ""
+}
+
+func (s *Service) openUpstream(sealed string) *museregister.UpstreamResponse {
+	if sealed == "" || s.cipher == nil {
+		return nil
+	}
+	data, err := s.cipher.Decrypt(sealed)
+	var safe museregister.UpstreamResponse
+	if err != nil || json.Unmarshal([]byte(data), &safe) != nil {
+		return nil
+	}
+	return safe.Safe()
+}
