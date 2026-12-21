@@ -11,8 +11,11 @@ import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { gmailPoolQuery, privateMutation } from "./queries";
-import { toggleMailbox, importMuseEmailPool, releaseMuseEmailPoolEntry, deleteMuseEmailPoolEntry, startGmailOAuth, completeGmailOAuth, type MuseEmailPoolEntryDTO } from "@/features/muse-register/muse-register-api";
+import { Pagination } from "@/shared/components/pagination";
+import { useDebouncedValue } from "@/shared/hooks/use-debounced-value";
+import { clampPage } from "@/shared/lib/pagination";
+import { privateMutation } from "./queries";
+import { gmailPoolPage, toggleMailbox, importMuseEmailPool, releaseMuseEmailPoolEntry, deleteMuseEmailPoolEntry, startGmailOAuth, completeGmailOAuth, type MuseEmailPoolEntryDTO } from "@/features/muse-register/muse-register-api";
 
 function GmailOAuthForm({ onSaved }: { onSaved: () => void }) {
   const { t } = useTranslation();
@@ -87,7 +90,22 @@ export function MuseEmailPoolPanel() {
   const queryClient = useQueryClient();
   const [lines, setLines] = useState("");
   const [confirmation, setConfirmation] = useState<{ entry: MuseEmailPoolEntryDTO; remove: boolean } | null>(null);
-  const poolQuery = useQuery(gmailPoolQuery);
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const query = useDebouncedValue(search.trim());
+  const searching = query !== search.trim();
+  const poolQuery = useQuery({
+    queryKey: ["muse-email-pool", "gmail", page, pageSize, query],
+    queryFn: ({ signal }) => gmailPoolPage(page, pageSize, query, signal),
+    enabled: !searching, gcTime: 0, staleTime: 0,
+    refetchInterval: ({ state }) => state.data?.items.some((item) =>
+      item.state === "reserved" || item.state === "cooldown") ? 15_000 : false,
+  });
+  if (poolQuery.data && !searching) {
+    const valid = clampPage(page, poolQuery.data.total, pageSize);
+    if (valid !== page) setPage(valid);
+  }
   const refresh = () => { void queryClient.invalidateQueries({ queryKey: ["muse-email-pool"] }); };
   const importMutation = useMutation({
     ...privateMutation,
@@ -116,7 +134,7 @@ export function MuseEmailPoolPanel() {
     if (!list.length) { toast.error(t("museRegister.poolEmpty")); return; }
     importMutation.mutate(list, { onSettled: importMutation.reset });
   };
-  const items = poolQuery.data?.items ?? [];
+  const items = searching ? [] : poolQuery.data?.items ?? [];
   const toggle = useMutation({
     ...privateMutation, mutationFn: toggleMailbox, onSuccess: refresh,
     onError: (error: Error) => toast.error(error.message),
@@ -147,17 +165,24 @@ export function MuseEmailPoolPanel() {
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <Mail className="h-4 w-4 text-primary" />
           <h2 className="text-sm font-medium">{t("museRegister.poolTitle")}</h2>
-          <Button variant="ghost" size="sm" onClick={refresh} disabled={poolQuery.isFetching}><RefreshCw />{t("common.refresh")}</Button>
+          {poolQuery.data && !searching && <Badge variant="secondary">{poolQuery.data.total}</Badge>}
+          <Button className="ml-auto" variant="ghost" size="sm" onClick={refresh} disabled={poolQuery.isFetching || searching}><RefreshCw />{t("common.refresh")}</Button>
         </div>
-        {poolQuery.isPending ? <div className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />{t("common.loading")}</div> : null}
+        <Input type="search" className="mb-3" maxLength={320} autoComplete="off" placeholder={t("museRegister.searchEmail")}
+          aria-label={t("museRegister.searchEmail")} value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} />
+        {searching || poolQuery.isPending ? <div className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />{t("common.loading")}</div> : null}
         {poolQuery.isError ? <p className="text-xs text-destructive">{poolQuery.error.message}</p> : null}
-        {!poolQuery.isPending && !items.length ? <p className="py-8 text-center text-xs text-muted-foreground">{t("museRegister.poolEmptyList")}</p> : null}
-        <div className="max-h-[460px] space-y-2 overflow-auto pr-1">
+        {!searching && poolQuery.isSuccess && !items.length ? <p className="py-8 text-center text-xs text-muted-foreground">{t(query ? "common.noData" : "museRegister.poolEmptyList")}</p> : null}
+        <div key={`${query}:${page}:${pageSize}`} className="max-h-[460px] space-y-2 overflow-auto pr-1">
           {items.map((entry) => (
             <PoolRow key={entry.id} entry={entry} busy={changing} onToggle={() => toggle.mutate({ id: entry.id, disabled: entry.state !== "disabled" })}
               onRelease={() => setConfirmation({ entry, remove: false })} onDelete={() => setConfirmation({ entry, remove: true })} />
           ))}
         </div>
+        {poolQuery.data && !searching && poolQuery.data.total > 20 && (
+          <Pagination className="mt-3" page={page} pageSize={pageSize} total={poolQuery.data.total} pageSizeOptions={[20, 50, 100]}
+            onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} />
+        )}
       </section>
       <AlertDialog open={!!confirmation} onOpenChange={(open) => { if (!open && !changing) setConfirmation(null); }}>
         {confirmation && (

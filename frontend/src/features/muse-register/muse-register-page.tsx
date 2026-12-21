@@ -15,13 +15,13 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { RebindEmailFields, type RebindDraft } from "./rebind-email";
-import { AccountPicker, RecentTasks } from "./task-pickers";
+import { AccountPicker, GmailPicker, RecentTasks } from "./task-pickers";
 import { BatchPanel, SessionDetails } from "./task-progress";
 import { RegistrationRecords } from "./registration-records";
 import { RegistrationStats } from "./registration-stats";
 import { MuseEmailPoolPanel } from "./email-pool";
 import { RegistrationProxy, RebindEgressNode } from "./task-route";
-import { gmailPoolQuery, privateMutation, stateLabel } from "./queries";
+import { availableGmailQuery, privateMutation, stateLabel } from "./queries";
 import { cancelMuseBatch, cancelMuseRegistration, getMuseBatch, getMuseRegistration, getMuseRegistrationOptions, useOmniMailDomains, resendMuseRegistrationOTP, startMuseBatch, startMuseRebind, startMuseRegistration, submitMuseRegistrationOTP, type InviteMode, type MuseBatchDTO, type MuseRegistrationSessionDTO } from "@/features/muse-register/muse-register-api";
 
 function unavailable(error: unknown) {
@@ -61,11 +61,15 @@ export function MuseRegisterPage() {
     country: rebind.country.trim() || undefined,
   };
   const [poolId, setPoolId] = useState("auto");
-  const registrationPool = useQuery({ ...gmailPoolQuery, enabled: mode === "register" });
-  const available = registrationPool.data?.items.filter((entry) =>
-    entry.kind === "gmail" && entry.status === "unused" && (!entry.state || entry.state === "available") && entry.hasCredential && Number.isSafeInteger(entry.id)) ?? [];
-  const unavailableSelection = poolId !== "auto" && !available.some((entry) => String(entry.id) === poolId);
-  const cannotRegister = registrationPool.isError || !available.length || unavailableSelection;
+  const registrationPool = useQuery({
+    ...availableGmailQuery(1, "", poolId),
+    enabled: mode === "register",
+    refetchInterval: ({ state }) => !state.error && (poolId !== "auto" || state.data?.total === 0) ? 15_000 : false,
+  });
+  const availableCount = registrationPool.data?.total ?? 0;
+  const selectedAddress = registrationPool.data?.items.find((item) => String(item.id) === poolId);
+  const unavailableSelection = poolId !== "auto" && !selectedAddress;
+  const cannotRegister = registrationPool.isError || !availableCount || unavailableSelection;
   const [inviteDrafts, setInviteDrafts] = useState({ register: defaultInvites, batch: defaultInvites });
   const invites = mode === "register" || mode === "batch" ? inviteDrafts[mode] : defaultInvites;
   function setInvites(next: typeof defaultInvites) {
@@ -324,18 +328,10 @@ export function MuseRegisterPage() {
                   <Label htmlFor="muse-reg-gmail">{t("museRegister.gmailAddress")}</Label>
                   <Button type="button" variant="link" className="h-auto px-0 text-xs" onClick={() => setMode("pool")}>{t("museRegister.managePool")}</Button>
                 </div>
-                <Select value={poolId} onValueChange={setPoolId} disabled={busy || !available.length || registrationPool.isError}>
-                  <SelectTrigger id="muse-reg-gmail" className="[&>span]:truncate">
-                    <SelectValue>{active && session?.kind === "register" ? session.email : registrationPool.isPending ? t("common.loading") : registrationPool.isError ? t("museRegister.poolFailed")
-                      : !available.length ? t("museRegister.noGmail") : unavailableSelection ? t("museRegister.poolUnavailable")
-                      : poolId === "auto" ? t("museRegister.poolAuto", { count: available.length })
-                      : available.find((entry) => String(entry.id) === poolId)?.email}</SelectValue>
-                  </SelectTrigger>
-                  <SelectContent className="max-h-72">
-                    <SelectItem value="auto">{t("museRegister.poolAuto", { count: available.length })}</SelectItem>
-                    {available.map((entry) => <SelectItem key={entry.id} value={String(entry.id)}>{entry.email}</SelectItem>)}
-                  </SelectContent>
-                </Select>
+                <GmailPicker value={poolId} onChange={setPoolId} disabled={busy || registrationPool.isPending || registrationPool.isError}
+                  label={active && session?.kind === "register" && session.email ? session.email : registrationPool.isPending ? t("common.loading")
+                    : registrationPool.isError ? t("museRegister.poolFailed") : unavailableSelection ? t("museRegister.poolUnavailable")
+                    : selectedAddress?.email ?? (availableCount ? t("museRegister.poolAuto", { count: availableCount }) : t("museRegister.noGmail"))} />
               </div>
             )}
             {mode === "batch" ? (
@@ -364,8 +360,8 @@ export function MuseRegisterPage() {
                 {registrationPool.isError ? <><span role="alert">{t("museRegister.poolFailed")}</span>
                   <Button type="button" variant="link" className="h-auto p-0" onClick={() => void registrationPool.refetch()}>{t("common.retry")}</Button></>
                   : registrationPool.isPending ? <Spinner />
-                  : !available.length ? t("museRegister.addGmailHelp")
-                  : unavailableSelection ? t("museRegister.poolUnavailable") : t("museRegister.poolHint")}
+                  : unavailableSelection ? t("museRegister.poolUnavailable")
+                  : !availableCount ? t("museRegister.addGmailHelp") : t("museRegister.poolHint")}
               </div>
             )}
             {mode === "register" ? (

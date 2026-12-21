@@ -196,6 +196,11 @@ const poolEntryValidator = hasShape({
   hasCredential: isBoolean, createdAt: isString, updatedAt: isString,
 });
 const decodePoolList = createObjectDecoder<{ items: MuseEmailPoolEntryDTO[] }>("muse email pool", { items: isArrayOf(poolEntryValidator) });
+const decodePoolPage = createPaginatedDecoder<MuseEmailPoolEntryDTO>(poolEntryValidator);
+const decodeAvailable = createPaginatedDecoder<{ id: number; email: string }>(hasShape({
+  id: (value) => typeof value === "number" && Number.isSafeInteger(value) && value > 0,
+  email: isString,
+}));
 const decodePoolImport = createObjectDecoder<MuseEmailPoolImportResultDTO>("muse email pool import", {
   imported: isNumber, skipped: isNumber, entries: isArrayOf(poolEntryValidator),
 });
@@ -207,8 +212,19 @@ export function listMuseEmailPool(kind = "", signal?: AbortSignal): Promise<{ it
   return apiRequest(`/api/admin/v1/muse/email-pool${query}`, { signal }, decodePoolList);
 }
 
+export function gmailPoolPage(page: number, pageSize: number, search: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ kind: "gmail", page: String(page), pageSize: String(pageSize), search });
+  return apiRequest(`/api/admin/v1/muse/email-pool?${query}`, { signal }, decodePoolPage);
+}
+
+export function availableGmail(page: number, search: string, id: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ page: String(page), pageSize: "20", search });
+  if (id !== "auto") query.set("id", id);
+  return apiRequest(`/api/admin/v1/muse/email-pool/available?${query}`, { signal }, decodeAvailable);
+}
+
 export function importMuseEmailPool(lines: string[]): Promise<MuseEmailPoolImportResultDTO> {
-  return apiRequest("/api/admin/v1/muse/email-pool", { method: "POST", retryAuth: false, body: { lines } }, decodePoolImport);
+  return apiRequest("/api/admin/v1/muse/email-pool", { method: "POST", retryAuth: false, body: { lines, summaryOnly: true } }, decodePoolImport);
 }
 
 export function releaseMuseEmailPoolEntry(id: number): Promise<{ released: boolean }> {

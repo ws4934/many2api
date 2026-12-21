@@ -58,6 +58,50 @@ func (r *EmailPoolRepository) EmailInventory(ctx context.Context) ([]emailpool.I
 	return rows, err
 }
 
+// The management list projects only the presence flag. The address picker
+// uses exactly the same eligibility criteria as the atomic claim.
+func (r *EmailPoolRepository) QueryEmailPool(ctx context.Context, q repository.EmailPoolQuery) ([]repository.EmailPoolSummary, int64, error) {
+	db := r.db.db.WithContext(ctx).Model(&emailPoolEntryModel{}).Where("kind<>?", emailpool.KindICloudRelay)
+	if q.AvailableOnly {
+		db = availableMail(db, emailpool.KindGmail, time.Now().UTC())
+	} else if q.Kind != "" {
+		db = db.Where("kind=?", q.Kind)
+	}
+	if q.ID != 0 {
+		db = db.Where("id=?", q.ID)
+	}
+	if q.ExactEmail != "" {
+		db = db.Where("email=?", normalizePoolEmail(q.ExactEmail))
+	}
+	if q.Search != "" {
+		term := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(normalizePoolEmail(q.Search))
+		db = db.Where("LOWER(email) LIKE ? ESCAPE '!'", "%"+term+"%")
+	}
+	var total int64
+	if q.Limit > 0 {
+		if err := db.Count(&total).Error; err != nil {
+			return nil, 0, err
+		}
+		db = db.Limit(q.Limit).Offset(q.Offset)
+	}
+	if q.AvailableOnly {
+		db = db.Select("id,email")
+	} else {
+		db = db.Select(`id,kind,provider,email,domain,status,used_at,used_for,account_id,disabled,health,
+			reserved_until,retry_at,last_verified_at,last_error,created_at,updated_at,
+			(substr(metadata,1,?)=? AND length(metadata)>?) AS has_credential`,
+			len(emailpool.CredentialPrefix), emailpool.CredentialPrefix, len(emailpool.CredentialPrefix))
+	}
+	var rows []repository.EmailPoolSummary
+	if err := db.Order("id ASC").Scan(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	if q.Limit == 0 {
+		total = int64(len(rows))
+	}
+	return rows, total, nil
+}
+
 func (r *EmailPoolRepository) ListEmailPool(ctx context.Context, kind string) ([]emailpool.Entry, error) {
 	var rows []emailPoolEntryModel
 	query := r.db.db.WithContext(ctx)
@@ -74,12 +118,15 @@ func (r *EmailPoolRepository) ListEmailPool(ctx context.Context, kind string) ([
 	return out, nil
 }
 
+func availableMail(db *gorm.DB, kind string, now time.Time) *gorm.DB {
+	return db.Where("kind = ? AND status = ? AND metadata LIKE ?", kind, emailpool.StatusUnused, emailpool.CredentialPrefix+"_%").
+		Where("disabled=false AND health<>? AND (retry_at IS NULL OR retry_at <= ?)", emailpool.Invalid, now)
+}
+
 func (r *EmailPoolRepository) ClaimRegistrationEmail(ctx context.Context, kind string, id uint64, usedFor string) (emailpool.Entry, error) {
 	db := r.db.db.WithContext(ctx)
 	now := time.Now().UTC()
-	candidate := db.Model(&emailPoolEntryModel{}).Select("id").
-		Where("kind = ? AND status = ? AND metadata LIKE ?", kind, emailpool.StatusUnused, emailpool.CredentialPrefix+"_%").
-		Where("disabled=false AND health<>? AND (retry_at IS NULL OR retry_at <= ?)", emailpool.Invalid, now).Order("id ASC").Limit(1)
+	candidate := availableMail(db.Model(&emailPoolEntryModel{}), kind, now).Select("id").Order("id ASC").Limit(1)
 	if id != 0 {
 		candidate = candidate.Where("id = ?", id)
 	}
@@ -274,9 +321,7 @@ func changedOne(result *gorm.DB) error {
 // never materialized while assembling a batch.
 func (r *EmailPoolRepository) AvailableGmail(ctx context.Context, limit int) ([]emailpool.Entry, error) {
 	var rows []emailpool.Entry
-	err := r.db.db.WithContext(ctx).Model(&emailPoolEntryModel{}).Select("id,email").
-		Where("kind=? AND status=? AND metadata LIKE ? AND disabled=false AND health<>? AND (retry_at IS NULL OR retry_at<=?)",
-			emailpool.KindGmail, emailpool.StatusUnused, emailpool.CredentialPrefix+"_%", emailpool.Invalid, time.Now().UTC()).
+	err := availableMail(r.db.db.WithContext(ctx).Model(&emailPoolEntryModel{}), emailpool.KindGmail, time.Now().UTC()).Select("id,email").
 		Order("id").Limit(limit).Find(&rows).Error
 	return rows, err
 }

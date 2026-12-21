@@ -57,6 +57,7 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 
 	poolGroup := router.Group("/muse/email-pool", noStore)
 	poolGroup.GET("", middleware.WithAdminID(h.listEmailPool))
+	poolGroup.GET("/available", middleware.WithAdminID(h.availableAddresses))
 	poolGroup.POST("", middleware.WithAdminID(h.importEmailPool))
 	poolGroup.PUT("/:id/disabled", middleware.WithAdminID(h.setDisabled))
 	poolGroup.POST("/:id/release", middleware.WithAdminID(h.releaseEmailPool))
@@ -237,7 +238,43 @@ func (h *Handler) cancelBatch(c *gin.Context, adminID uint64) {
 	response.Success(c, http.StatusOK, view)
 }
 
+func poolPagination(c *gin.Context) (int, int) {
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	size, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
+	return page, size
+}
+
+func (h *Handler) availableAddresses(c *gin.Context, _ uint64) {
+	page, size := poolPagination(c)
+	var id uint64
+	if raw, present := c.GetQuery("id"); present {
+		var err error
+		id, err = strconv.ParseUint(raw, 10, 64)
+		if err != nil || id == 0 {
+			response.Error(c, http.StatusBadRequest, "invalidRequest", "邮箱池条目 ID 无效")
+			return
+		}
+	}
+	result, err := h.service.AvailableAddresses(c.Request.Context(), id, c.Query("search"), page, size)
+	if err != nil {
+		h.writeSession(c, http.StatusOK, museregapp.SessionView{}, err)
+		return
+	}
+	response.Success(c, http.StatusOK, result)
+}
+
 func (h *Handler) listEmailPool(c *gin.Context, _ uint64) {
+	q := c.Request.URL.Query()
+	if q.Has("page") || q.Has("pageSize") || q.Has("search") {
+		page, size := poolPagination(c)
+		result, err := h.service.EmailPoolPage(c.Request.Context(), c.Query("kind"), c.Query("search"), page, size)
+		if err != nil {
+			h.writeSession(c, http.StatusOK, museregapp.SessionView{}, err)
+			return
+		}
+		response.Success(c, http.StatusOK, result)
+		return
+	}
 	items, err := h.service.ListEmailPool(c.Request.Context(), c.Query("kind"))
 	if err != nil {
 		h.writeSession(c, http.StatusOK, museregapp.SessionView{}, err)
@@ -248,8 +285,9 @@ func (h *Handler) listEmailPool(c *gin.Context, _ uint64) {
 
 func (h *Handler) importEmailPool(c *gin.Context, _ uint64) {
 	var request struct {
-		Lines []string `json:"lines"`
-		Text  string   `json:"text"`
+		SummaryOnly bool     `json:"summaryOnly"`
+		Lines       []string `json:"lines"`
+		Text        string   `json:"text"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil {
 		response.Error(c, http.StatusBadRequest, "invalidRequest", "请求参数无效")
@@ -259,7 +297,7 @@ func (h *Handler) importEmailPool(c *gin.Context, _ uint64) {
 	if strings.TrimSpace(request.Text) != "" {
 		lines = append(lines, strings.Split(request.Text, "\n")...)
 	}
-	result, err := h.service.ImportEmailPoolLines(c.Request.Context(), lines)
+	result, err := h.service.ImportPool(c.Request.Context(), lines, !request.SummaryOnly)
 	if err != nil {
 		h.writeSession(c, http.StatusOK, museregapp.SessionView{}, err)
 		return

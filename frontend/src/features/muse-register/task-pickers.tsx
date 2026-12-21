@@ -9,54 +9,89 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Spinner } from "@/components/ui/spinner";
 import { listAccounts } from "@/features/accounts/accounts-api";
 import { useDebouncedValue } from "@/shared/hooks/use-debounced-value";
+import { availableGmailQuery } from "./queries";
 import { getRecentTasks, type RecentTask } from "./muse-register-api";
 
-export function AccountPicker({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const { t } = useTranslation();
+type PickerProps = { value: string; onChange: (value: string) => void };
+type Choice = { id: string; label: string };
+
+function usePicker() {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
-  const [selected, setSelected] = useState<{ id: string; label: string }>();
   const query = useDebouncedValue(search.trim());
-  const pageSize = 20;
+  const searching = query !== search.trim();
+  return { open, setOpen, search, setSearch, page, setPage, query, searching, enabled: open && !searching };
+}
+
+export function AccountPicker({ value, onChange }: PickerProps) {
+  const { t } = useTranslation();
+  const picker = usePicker();
+  const [selected, setSelected] = useState<Choice>();
+  const { page, query, enabled } = picker;
   const accounts = useQuery({
     queryKey: ["accounts", "muse", "rebind", page, query],
-    queryFn: () => listAccounts({ provider: "muse", search: query, page, pageSize }),
-    enabled: open, gcTime: 0,
+    queryFn: () => listAccounts({ provider: "muse", search: query, page, pageSize: 20 }),
+    enabled, gcTime: 0,
   });
-  const pages = Math.max(1, Math.ceil((accounts.data?.total ?? 0) / pageSize));
+  const choices = accounts.data?.items.map((item) => ({ id: item.id, label: `${item.email || item.name} · ${item.id}` })) ?? [];
+  return <PagedPicker picker={picker} result={accounts} id="muse-rebind-account" value={value} choices={choices}
+    label={selected?.id === value ? selected.label : value ? `${t("museRegister.savedAccountId")} · ${value}` : t("museRegister.rebindAccountPlaceholder")}
+    title={t("museRegister.rebindAccount")} placeholder={t("museRegister.searchAccount")}
+    onSelect={(choice) => { setSelected(choice); onChange(choice.id); }} />;
+}
+
+export function GmailPicker({ value, onChange, label, disabled }: PickerProps & { label: string; disabled: boolean }) {
+  const { t } = useTranslation();
+  const picker = usePicker();
+  const addresses = useQuery({ ...availableGmailQuery(picker.page, picker.query), enabled: picker.enabled, staleTime: 5_000 });
+  const choices = addresses.data?.items.map((item) => ({ id: String(item.id), label: item.email })) ?? [];
+  if (!picker.query) choices.unshift({ id: "auto", label: t("museRegister.autoAddress") });
+  return <PagedPicker picker={picker} result={addresses} id="muse-reg-gmail" value={value} choices={choices}
+    label={label} disabled={disabled} title={t("museRegister.gmailAddress")} placeholder={t("museRegister.searchEmail")}
+    onSelect={(choice) => { onChange(choice.id); picker.setSearch(""); picker.setPage(1); }} />;
+}
+
+function PagedPicker({ picker, result, id, value, choices, label, title, placeholder, disabled, onSelect }: {
+  picker: ReturnType<typeof usePicker>;
+  result: { data?: { total: number; pageSize: number }; isPending: boolean; isError: boolean; refetch: () => Promise<unknown> };
+  id: string; value: string; choices: Choice[]; label: string; title: string; placeholder: string;
+  disabled?: boolean; onSelect: (choice: Choice) => void;
+}) {
+  const { t } = useTranslation();
+  const { open, setOpen, page, setPage, search, setSearch, searching } = picker;
+  const pages = result.data ? Math.max(1, Math.ceil(result.data.total / result.data.pageSize)) : 1;
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button id="muse-rebind-account" type="button" role="combobox" aria-expanded={open} variant="outline"
+        <Button id={id} type="button" role="combobox" aria-expanded={open} variant="outline" disabled={disabled}
           className="w-full min-w-0 justify-between rounded-md border-0 bg-secondary/55 px-3 font-normal">
-          <span className="truncate">{selected?.id === value ? selected.label : value ? `${t("museRegister.savedAccountId")} · ${value}` : t("museRegister.rebindAccountPlaceholder")}</span>
+          <span className="truncate">{label}</span>
           <ChevronsUpDown className="shrink-0 text-muted-foreground" />
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" className="max-h-[var(--radix-popover-content-available-height)] w-[var(--radix-popover-trigger-width)] overflow-y-auto p-2">
         <div className="relative">
           <Search className="pointer-events-none absolute top-2 left-2 size-4 text-muted-foreground" />
-          <Input type="search" autoComplete="off" className="h-8 pl-8" placeholder={t("museRegister.searchAccount")}
-            aria-label={t("museRegister.searchAccount")} value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} />
+          <Input type="search" autoComplete="off" className="h-8 pl-8" placeholder={placeholder}
+            aria-label={placeholder} value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} />
         </div>
-        <div className="my-1 max-h-56 overflow-auto" role="listbox" aria-label={t("museRegister.rebindAccount")}>
-          {accounts.isPending || query !== search.trim() ? <Spinner className="mx-auto my-3" />
-            : accounts.isError ? <Button variant="ghost" onClick={() => void accounts.refetch()}>{t("common.retry")}</Button>
-            : !accounts.data.items.length ? <p className="p-3 text-center text-sm text-muted-foreground">{t("common.noData")}</p>
-            : accounts.data.items.map((item) => {
-              const label = `${item.email || item.name} · ${item.id}`;
-              return <button type="button" key={item.id} role="option" aria-selected={value === item.id}
+        <div key={page} className="my-1 max-h-56 overflow-auto" role="listbox" aria-label={title}>
+          {result.isPending || searching ? <Spinner className="mx-auto my-3" />
+            : result.isError ? <Button variant="ghost" onClick={() => void result.refetch()}>{t("common.retry")}</Button>
+            : !choices.length ? <p className="p-3 text-center text-sm text-muted-foreground">{t("common.noData")}</p>
+            : choices.map((item) => (
+              <button type="button" key={item.id} role="option" aria-selected={value === item.id}
                 className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-accent aria-selected:bg-accent"
-                onClick={() => { onChange(item.id); setSelected({ id: item.id, label }); setOpen(false); }}>
-                <span className="truncate">{label}</span>{value === item.id && <Check className="size-4" />}
-              </button>;
-            })}
+                onClick={() => { onSelect(item); setOpen(false); }}>
+                <span className="truncate">{item.label}</span>{value === item.id && <Check className="size-4" />}
+              </button>
+            ))}
         </div>
-        {pages > 1 && <div className="flex items-center gap-1 border-t pt-1 text-xs">
-          <span className="mr-auto">{t("common.pageOf", { page, pages })}</span>
-          <Button size="icon" variant="ghost" aria-label={t("common.previousPage")} disabled={page <= 1} onClick={() => setPage(page - 1)}><ChevronLeft /></Button>
-          <Button size="icon" variant="ghost" aria-label={t("common.nextPage")} disabled={page >= pages} onClick={() => setPage(page + 1)}><ChevronRight /></Button>
+        {(pages > 1 || page > 1) && !searching && <div className="flex items-center gap-1 border-t pt-1 text-xs">
+          <span className="mr-auto">{result.data && t("common.pageOf", { page, pages })}</span>
+          <Button type="button" size="icon" variant="ghost" aria-label={t("common.previousPage")} disabled={page <= 1} onClick={() => setPage(page - 1)}><ChevronLeft /></Button>
+          <Button type="button" size="icon" variant="ghost" aria-label={t("common.nextPage")} disabled={page >= pages} onClick={() => setPage(page + 1)}><ChevronRight /></Button>
         </div>}
       </PopoverContent>
     </Popover>

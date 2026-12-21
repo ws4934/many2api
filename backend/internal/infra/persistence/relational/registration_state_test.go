@@ -29,6 +29,55 @@ func TestEmailInventorySeparatesUsageAndLocalStorage(t *testing.T) {
 	}
 }
 
+func TestPoolSummaryPages(t *testing.T) {
+	accountStateDatabases(t, func(t *testing.T, db *Database) {
+		ctx := t.Context()
+		pool := NewEmailPoolRepository(db)
+		prefix := uuid.NewString()
+		future := time.Now().UTC().Add(time.Hour)
+		rows := []emailPoolEntryModel{
+			{Email: prefix + "_a", Metadata: "enc:one"},
+			{Email: prefix + "xa", Metadata: "enc:two", Disabled: true},
+			{Email: prefix + "b", Metadata: "enc:three", Status: emailpool.StatusUsed},
+			{Email: prefix + "c", Metadata: "enc:four", Health: emailpool.Invalid},
+			{Email: prefix + "d", Metadata: "enc:five", RetryAt: &future},
+			{Email: prefix + "e", Metadata: "enc:"},
+			{Email: prefix + "f", Metadata: "enc:six"},
+			{Email: prefix + "g", Kind: emailpool.KindICloudRelay},
+		}
+		for i := range rows {
+			rows[i].Email += "@example.test"
+			if rows[i].Kind == "" {
+				rows[i].Kind = emailpool.KindGmail
+			}
+		}
+		if err := db.db.Create(&rows).Error; err != nil {
+			t.Fatal(err)
+		}
+		defer db.db.Where("email LIKE ?", prefix+"%").Delete(&emailPoolEntryModel{})
+		q := repository.EmailPoolQuery{Search: strings.ToUpper(prefix) + "_A", Limit: 20}
+		list, total, err := pool.QueryEmailPool(ctx, q)
+		if err != nil || total != 1 || len(list) != 1 || !list[0].HasCredential || list[0].Metadata != "" || list[0].ID != rows[0].ID {
+			t.Fatal("literal search and projection", err)
+		}
+		q.Search = prefix
+		list, total, err = pool.QueryEmailPool(ctx, q)
+		if err != nil || total != 7 || len(list) != 7 || list[5].HasCredential {
+			t.Fatal("summary filter", err)
+		}
+		q.AvailableOnly, q.Limit, q.Offset = true, 1, 1
+		list, total, err = pool.QueryEmailPool(ctx, q)
+		if err != nil || total != 2 || len(list) != 1 || list[0].ID != rows[6].ID || list[0].Metadata != "" || list[0].Kind != "" {
+			t.Fatal("available page", err)
+		}
+		q.Offset, q.ID = 0, rows[1].ID
+		list, total, err = pool.QueryEmailPool(ctx, q)
+		if err != nil || total != 0 || len(list) != 0 {
+			t.Fatal("disabled selection accepted", err)
+		}
+	})
+}
+
 func TestEmailPoolCannotOverwriteClaim(t *testing.T) {
 	ctx := t.Context()
 	pool := NewEmailPoolRepository(openTestDatabase(t))

@@ -17,6 +17,7 @@ import (
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
+	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
 var (
@@ -262,14 +263,12 @@ func (s *Service) completeGmailOAuth(ctx context.Context, adminID uint64, callba
 	if err := s.pool.SaveEmailPoolCredential(ctx, entry); err != nil {
 		return PoolEntryView{}, err
 	}
-	entries, err := s.pool.ListEmailPool(ctx, emailpool.KindGmail)
+	entries, _, err := s.pool.QueryEmailPool(ctx, repository.EmailPoolQuery{Kind: emailpool.KindGmail, ExactEmail: email})
 	if err != nil {
 		return PoolEntryView{}, err
 	}
-	for _, stored := range entries {
-		if strings.EqualFold(stored.Email, email) {
-			return poolEntryView(stored), nil
-		}
+	if len(entries) == 1 {
+		return poolViews(entries)[0], nil
 	}
 	return poolEntryView(entry), nil
 }

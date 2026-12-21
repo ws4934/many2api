@@ -78,27 +78,69 @@ func poolEntryView(entry emailpool.Entry) PoolEntryView {
 	}
 }
 
-// ListEmailPool returns pool entries without ever exposing credentials.
+type PoolPage[T any] struct {
+	Items    []T   `json:"items"`
+	Page     int   `json:"page"`
+	PageSize int   `json:"pageSize"`
+	Total    int64 `json:"total"`
+}
+
+type AvailableAddress struct {
+	ID    uint64 `json:"id"`
+	Email string `json:"email"`
+}
+
+func (s *Service) poolRows(ctx context.Context, q repository.EmailPoolQuery, page, size int) ([]repository.EmailPoolSummary, int64, error) {
+	if s.pool == nil {
+		return nil, 0, errors.New("邮箱池未初始化")
+	}
+	if page < 1 || page > 10000000 || size < 1 || size > 100 || len(q.Search) > 320 {
+		return nil, 0, InputError("无效的筛选或分页参数")
+	}
+	q.Offset, q.Limit = (page-1)*size, size
+	return s.pool.QueryEmailPool(ctx, q)
+}
+
+func poolViews(rows []repository.EmailPoolSummary) []PoolEntryView {
+	items := make([]PoolEntryView, 0, len(rows))
+	for _, row := range rows {
+		item := poolEntryView(row.Entry)
+		item.HasCredential = row.HasCredential
+		items = append(items, item)
+	}
+	return items
+}
+
+func (s *Service) EmailPoolPage(ctx context.Context, kind, search string, page, size int) (PoolPage[PoolEntryView], error) {
+	rows, total, err := s.poolRows(ctx, repository.EmailPoolQuery{Kind: strings.TrimSpace(kind), Search: strings.TrimSpace(search)}, page, size)
+	return PoolPage[PoolEntryView]{Items: poolViews(rows), Total: total, Page: page, PageSize: size}, err
+}
+
+func (s *Service) AvailableAddresses(ctx context.Context, id uint64, search string, page, size int) (PoolPage[AvailableAddress], error) {
+	rows, total, err := s.poolRows(ctx, repository.EmailPoolQuery{AvailableOnly: true, ID: id, Search: strings.TrimSpace(search)}, page, size)
+	items := make([]AvailableAddress, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, AvailableAddress{ID: row.ID, Email: row.Email})
+	}
+	return PoolPage[AvailableAddress]{Items: items, Total: total, Page: page, PageSize: size}, err
+}
+
+// Keep unpaged clients compatible without materializing mailbox credentials.
 func (s *Service) ListEmailPool(ctx context.Context, kind string) ([]PoolEntryView, error) {
 	if s.pool == nil {
 		return nil, errors.New("邮箱池未初始化")
 	}
-	entries, err := s.pool.ListEmailPool(ctx, strings.TrimSpace(kind))
-	if err != nil {
-		return nil, err
-	}
-	out := make([]PoolEntryView, 0, len(entries))
-	for _, entry := range entries {
-		if entry.Kind != emailpool.KindICloudRelay {
-			out = append(out, poolEntryView(entry))
-		}
-	}
-	return out, nil
+	rows, _, err := s.pool.QueryEmailPool(ctx, repository.EmailPoolQuery{Kind: strings.TrimSpace(kind)})
+	return poolViews(rows), err
 }
 
 // ImportEmailPoolLines validates Gmail credential lines
 // and stores them as unused pool entries. Credentials are encrypted at rest.
 func (s *Service) ImportEmailPoolLines(ctx context.Context, lines []string) (PoolImportResult, error) {
+	return s.ImportPool(ctx, lines, true)
+}
+
+func (s *Service) ImportPool(ctx context.Context, lines []string, includeEntries bool) (PoolImportResult, error) {
 	if s.pool == nil {
 		return PoolImportResult{}, errors.New("邮箱池未初始化")
 	}
@@ -127,9 +169,9 @@ func (s *Service) ImportEmailPoolLines(ctx context.Context, lines []string) (Poo
 	if err != nil {
 		return PoolImportResult{}, err
 	}
-	result := PoolImportResult{Imported: count, Skipped: len(parsed) - count}
-	if entries, err := s.ListEmailPool(ctx, emailpool.KindGmail); err == nil {
-		result.Entries = entries
+	result := PoolImportResult{Imported: count, Skipped: len(parsed) - count, Entries: []PoolEntryView{}}
+	if includeEntries {
+		result.Entries, _ = s.ListEmailPool(ctx, emailpool.KindGmail)
 	}
 	return result, nil
 }

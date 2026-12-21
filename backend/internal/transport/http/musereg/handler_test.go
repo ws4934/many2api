@@ -14,10 +14,55 @@ import (
 	museregapp "github.com/chenyme/grok2api/backend/internal/application/musereg"
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/admin"
+	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 	"github.com/chenyme/grok2api/backend/internal/infra/persistence/relational"
 	"github.com/chenyme/grok2api/backend/internal/infra/security"
 	"github.com/chenyme/grok2api/backend/internal/transport/http/middleware"
 )
+
+func TestPoolPaginationAndPicker(t *testing.T) {
+	ctx := t.Context()
+	db, err := relational.OpenSQLite(ctx, filepath.Join(t.TempDir(), "pool.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.InitializeSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pool := relational.NewEmailPoolRepository(db)
+	for _, email := range []string{"first@example.test", "second@example.test"} {
+		if err := pool.AddEmailPoolEntry(ctx, emailpool.Entry{Kind: "gmail", Email: email, Metadata: "enc:private-marker"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	router := gin.New()
+	var adminID uint64
+	router.Use(func(c *gin.Context) { c.Set(middleware.AdminKey, admin.Admin{ID: adminID}) })
+	NewHandler(museregapp.NewService(nil, pool, nil, nil, nil, nil, museregapp.Config{})).Register(router.Group(""))
+	for _, tc := range []struct {
+		id         uint64
+		url        string
+		status     int
+		want, omit string
+	}{
+		{0, "/available", 401, "", "@example.test"},
+		{1, "?kind=gmail", 200, "second@example.test", `"page"`},
+		{1, "?kind=gmail&page=2&pageSize=1", 200, "second@example.test", "first@example.test"},
+		{1, "/available?search=FiRsT", 200, `"total":1`, `"hasCredential"`},
+		{1, "/available?id=0", 400, "", "@example.test"},
+		{1, "/available?pageSize=101", 400, "", "@example.test"},
+		{1, "?page=0", 400, "", "@example.test"},
+	} {
+		adminID = tc.id
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest("GET", "/muse/email-pool"+tc.url, nil))
+		body := rec.Body.String()
+		if rec.Code != tc.status || !strings.Contains(body, tc.want) || strings.Contains(body, tc.omit) || strings.Contains(body, "private-marker") || rec.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("%s: status=%d or incorrect projection", tc.url, rec.Code)
+		}
+	}
+}
 
 func TestSessionErrorsAreRedacted(t *testing.T) {
 	private := errors.New("private storage error")

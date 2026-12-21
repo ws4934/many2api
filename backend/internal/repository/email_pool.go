@@ -7,8 +7,22 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 )
 
+type EmailPoolQuery struct {
+	Kind, Search, ExactEmail string
+	AvailableOnly            bool
+	ID                       uint64
+	Offset, Limit            int
+}
+
+// EmailPoolSummary never contains credential material (Metadata stays empty).
+type EmailPoolSummary struct {
+	emailpool.Entry
+	HasCredential bool
+}
+
 // EmailPoolRepository manages mailbox inventory and task-owned reservations.
 type EmailPoolRepository interface {
+	QueryEmailPool(ctx context.Context, query EmailPoolQuery) ([]EmailPoolSummary, int64, error)
 	// ImportGmail stores a validated set atomically. The returned rows omit secrets.
 	ImportGmail(ctx context.Context, values []emailpool.Entry, replace bool) ([]emailpool.Entry, int, error)
 	AvailableGmail(ctx context.Context, limit int) ([]emailpool.Entry, error)
