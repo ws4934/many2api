@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
@@ -134,12 +135,14 @@ func TestAccountInviteAndRedeem(t *testing.T) {
 	t.Cleanup(func() { egressdomain.SetExtensionScopes(scopes) })
 	cipher, _ := security.NewCipher(base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	var redeemCalls []string
+	var creates atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/hatch/invite":
 			_, _ = io.WriteString(w, `{"invite_state":"ELIGIBLE"}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/hatch/invite":
+			creates.Add(1)
 			_, _ = io.WriteString(w, `{"code":"OWN1","max_uses":5,"use_count":1}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/hatch/invite-code/redeem":
 			var payload map[string]any
@@ -166,15 +169,26 @@ func TestAccountInviteAndRedeem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := registrar.InviteInfo(context.Background(), reg, nil)
-	if err != nil || strField(asMap(info["own_invite"]), "code") != "OWN1" {
-		t.Fatalf("InviteInfo = %#v err=%v", info, err)
+	for range 2 {
+		info, err := registrar.InviteInfo(t.Context(), reg, nil)
+		if err != nil || info["invite_state"] != "ELIGIBLE" || info["own_invite"] != nil || creates.Load() != 0 {
+			t.Fatalf("read changed invite state: creates=%d err=%v", creates.Load(), err)
+		}
 	}
 	out, err := registrar.RedeemInvites(context.Background(), reg, []string{"USED", "GOOD"}, nil)
 	if err != nil || out.InviteCode != "GOOD" || len(out.Tried) != 2 || strField(out.OwnInvite, "code") != "OWN1" {
 		t.Fatalf("RedeemInvites = %#v err=%v", out, err)
 	}
-	if len(redeemCalls) != 2 || redeemCalls[0] != "USED" || redeemCalls[1] != "GOOD" {
+	if creates.Load() != 1 || len(redeemCalls) != 2 || redeemCalls[0] != "USED" || redeemCalls[1] != "GOOD" {
 		t.Fatalf("redeem calls = %v", redeemCalls)
+	}
+}
+
+func TestInviteStatusRejectsNonResponses(t *testing.T) {
+	r := new(Registrar)
+	for _, body := range []string{"", "<html>unavailable</html>", "null", "{}", "[]", `{"invite_state":" "}`, `{"invite_state":42}`, `{"success":false,"invite_state":"ELIGIBLE"}`, `{"error":"rejected","invite_state":"ELIGIBLE"}`} {
+		if validInviteStatus(r.jsonBody([]byte(body))) {
+			t.Errorf("accepted %s", body)
+		}
 	}
 }

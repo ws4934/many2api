@@ -56,6 +56,7 @@ var errorMessages = map[string]string{
 	"account_save_failed":      "本地账号保存失败，请先核对账号状态，不要重复提交",
 	"muse_resend_failed":       "未能确认验证码是否重发，请先核对邮箱",
 	"muse_registration_failed": "未能完成注册，请先核对账号状态",
+	"muse_invite_unavailable":  "无法确认邀请状态，已停止注册，请核对账号状态",
 	"muse_rebind_failed":       "未能确认换绑结果，请先核对账号的绑定邮箱",
 	"account_not_found":        "该邮箱尚未注册 Muse 账号，请使用注册功能",
 	"muse_login_failed":        "重新登录失败，请先核对账号状态",

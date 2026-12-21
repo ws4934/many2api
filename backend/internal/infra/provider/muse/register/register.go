@@ -675,12 +675,8 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	if err := r.wakeAndReadSession(ctx, reg, log); err != nil {
 		return nil, err
 	}
-	invResp, invBody, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/api/hatch/invite", "get_json", nil, nil)
-	if err != nil {
+	if _, err := r.InviteInfo(ctx, reg, log); err != nil {
 		return nil, err
-	}
-	if invResp.StatusCode != http.StatusOK {
-		return nil, regErr(invResp.StatusCode, "muse_invite_unavailable", fmt.Sprintf("GET /api/hatch/invite 返回 HTTP %d: %s", invResp.StatusCode, truncate(string(invBody), 160)), false)
 	}
 	log("invite OK")
 

@@ -86,9 +86,12 @@ func (s *Service) AccountInvite(ctx context.Context, accountID uint64) (InviteVi
 		}
 		return InviteView{}, err
 	}
+	own := inviteOwnView(mapAny(info["own_invite"]))
+	if own == nil {
+		own = inviteOwnView(info)
+	}
 	return InviteView{
-		AccountID: accountID, Email: email, InviteState: strAny(info["invite_state"]),
-		OwnInvite: inviteOwnView(mapAny(info["own_invite"])),
+		AccountID: accountID, Email: email, InviteState: strAny(info["invite_state"]), OwnInvite: own,
 	}, nil
 }
 

@@ -218,6 +218,7 @@ function MuseInviteDialog({ account, ctx, onClose }: { account: AccountDTO; ctx:
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [codes, setCodes] = useState("");
+  const [redeemedInvite, setRedeemedInvite] = useState<MuseInviteOwnDTO>();
   const inviteQuery = useQuery({
     gcTime: 0,
     queryKey: ["muse-account-invite", account.id],
@@ -228,8 +229,10 @@ function MuseInviteDialog({ account, ctx, onClose }: { account: AccountDTO; ctx:
     networkMode: "always",
     mutationFn: (list: string[]) => redeemMuseAccountInvite(account.id, list),
     onSuccess: (data) => {
-      if (data.inviteCode) toast.success(t("accounts.muse.inviteRedeemed", { code: data.inviteCode }));
-      else toast.error(data.reason ? t("accounts.muse.inviteFailed", { reason: data.reason }) : t("accounts.muse.inviteFailedGeneric"));
+      if (data.inviteCode) {
+        setRedeemedInvite(data.ownInvite);
+        toast.success(t("accounts.muse.inviteRedeemed", { code: data.inviteCode }));
+      } else toast.error(data.reason ? t("accounts.muse.inviteFailed", { reason: data.reason }) : t("accounts.muse.inviteFailedGeneric"));
       setCodes("");
       void inviteQuery.refetch();
       void queryClient.invalidateQueries({ queryKey: ["accounts"] });
@@ -259,9 +262,9 @@ function MuseInviteDialog({ account, ctx, onClose }: { account: AccountDTO; ctx:
                 <Badge variant="secondary">{inviteQuery.data.inviteState || "-"}</Badge>
                 <Button variant="ghost" size="sm" className="ml-auto" onClick={() => void inviteQuery.refetch()} disabled={inviteQuery.isFetching}><RefreshCw />{t("accounts.muse.refreshInvite")}</Button>
               </div>
-              <OwnInviteSummary own={inviteQuery.data.ownInvite} t={t} />
             </div>
           ) : null}
+          <OwnInviteSummary own={inviteQuery.data?.ownInvite ?? redeemedInvite} t={t} />
           <div className="space-y-1.5">
             <Label htmlFor="muse-invite-codes">{t("accounts.muse.inviteCodes")}</Label>
             <Textarea id="muse-invite-codes" rows={3} value={codes} onChange={(event) => setCodes(event.target.value)} placeholder={"0NOSWJ\nABC123"} />

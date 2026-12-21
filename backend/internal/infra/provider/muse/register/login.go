@@ -162,24 +162,28 @@ func (r *Registrar) NewAccountState(credential accountdomain.Credential, cipher 
 	return state, nil
 }
 
-// InviteInfo reads the account's invite eligibility and tries to fetch its own
-// invite code/quota (best effort).
-func (r *Registrar) InviteInfo(ctx context.Context, reg *RegistrationState, log func(string)) (map[string]any, error) {
+// InviteInfo never creates an invite. The account dialog and the registration
+// status check both use this read-only endpoint.
+func (r *Registrar) InviteInfo(ctx context.Context, reg *RegistrationState, _ func(string)) (map[string]any, error) {
 	resp, data, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/api/hatch/invite", "get_json", nil, nil)
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, regErr(resp.StatusCode, "muse_invite_unavailable", fmt.Sprintf("GET /api/hatch/invite 返回 HTTP %d: %s", resp.StatusCode, truncate(string(data), 160)), false)
+		return nil, regErr(resp.StatusCode, "muse_invite_unavailable", "无法读取邀请状态", false)
 	}
 	info := r.jsonBody(data)
-	if info == nil {
-		info = map[string]any{}
-	}
-	if scratch := r.scratchInvite(ctx, reg, log); len(scratch) > 0 {
-		info["own_invite"] = scratch
+	if !validInviteStatus(info) {
+		return nil, regErr(http.StatusBadGateway, "muse_invite_unavailable", "邀请状态响应无效", false)
 	}
 	return info, nil
+}
+
+func validInviteStatus(info map[string]any) bool {
+	if success, present := info["success"]; present && success != true {
+		return false
+	}
+	return info["error"] == nil && info["errors"] == nil && strings.TrimSpace(strField(info, "invite_state")) != ""
 }
 
 type InviteRedeemResult struct {
