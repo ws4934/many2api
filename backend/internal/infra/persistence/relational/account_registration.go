@@ -190,11 +190,10 @@ func (r *AccountRepository) CreateMuseRegistration(ctx context.Context, value ac
 // CommitMuseRegistration persists the account, pool binding and immutable
 // result together. The interactive session can be reconstructed after a crash.
 func (r *AccountRepository) CommitMuseRegistration(ctx context.Context, value account.Credential, owner string, commit account.MuseRegistrationCommit) (uint64, error) {
-	outcome := account.MuseOutcomeForResult(commit.Result)
 	if commit.TaskID != "" && (owner != "register:"+commit.TaskID || commit.AdminID == 0) {
 		return 0, repository.ErrConflict
 	}
-	if (commit.TaskID != "" || commit.Result != "") && (outcome == "" || outcome == account.MuseFail) {
+	if (commit.TaskID != "" || commit.Result != "") && commit.Result != "success" {
 		return 0, repository.ErrConflict
 	}
 	if value.Provider != account.ProviderMuse || owner == "" || value.Email == "" {
@@ -221,22 +220,13 @@ func (r *AccountRepository) CommitMuseRegistration(ctx context.Context, value ac
 			return err
 		}
 		id = result.ID
-		// A known pending account keeps its mailbox binding but must not enter
-		// the pool of usable accounts. This stays in the insert transaction.
-		step := "saved"
-		if outcome == account.MuseWaitlist || outcome == account.MuseCheckpoint {
-			if err := changedOne(tx.Model(&accountModel{}).Where("id=?", id).UpdateColumn("enabled", false)); err != nil {
-				return err
-			}
-			step = "saved_pending"
-		}
 		if err := changedOne(tx.Model(&emailPoolEntryModel{}).
 			Where("kind='gmail' AND email=? AND used_for=? AND status='used' AND health='reserved' AND reserved_until>?", normalizePoolEmail(value.Email), owner, time.Now().UTC()).
 			Updates(map[string]any{"account_id": id, "health": "bound", "reserved_until": nil, "last_error": ""})); err != nil || commit.TaskID == "" {
 			return err
 		}
 		return updateMuseRecord(tx, commit.AdminID, commit.TaskID, account.MuseRecordUpdate{
-			Event: account.MuseRecordEvent{Step: step, At: commit.At}, AccountID: id, Result: commit.Result, GroupID: commit.GroupID, Attempted: true,
+			Event: account.MuseRecordEvent{Step: "saved", At: commit.At}, AccountID: id, Result: commit.Result, GroupID: commit.GroupID, Attempted: true,
 		})
 	})
 	if err != nil {

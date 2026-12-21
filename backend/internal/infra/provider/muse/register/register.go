@@ -730,6 +730,19 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	if err := r.checkRegistrationAccess(ctx, reg, true); err != nil {
 		return nil, err
 	}
+	// The first snapshot immediately after accepting terms can still show
+	// the previous waitlist. Read once more; never replay registration or TOS.
+	if reg.Outcome == accountdomain.MuseWaitlist {
+		reg.step("waitlist_rechecking")
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Second):
+		}
+		if err := r.checkRegistrationAccess(ctx, reg, true); err != nil {
+			return nil, err
+		}
+	}
 	reg.step("access_rechecked")
 	if reg.Outcome != accountdomain.MuseProduct {
 		return registrationSummary(reg), nil

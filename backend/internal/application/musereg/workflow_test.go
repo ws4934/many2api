@@ -378,7 +378,7 @@ func TestBatchReportsRegistrationResultInsteadOfSessionCompletion(t *testing.T) 
 		destination, result string
 		successes           int
 	}{
-		{"main_app", "success", 1}, {"waitlist", "waitlist", 0}, {"face_verification", "face", 0},
+		{"main_app", "success", 1}, {"waitlist", "waitlist", 0}, {"face_verification", "face", 0}, {"checkpoint", "checkpoint", 0},
 	} {
 		t.Run(tc.destination, func(t *testing.T) {
 			ctx := t.Context()
@@ -393,18 +393,42 @@ func TestBatchReportsRegistrationResultInsteadOfSessionCompletion(t *testing.T) 
 				t.Fatalf("state=%s result=%s succeeded=%d failed=%d", item.State, item.RegistrationResult, batch.Succeeded, batch.Failed)
 			}
 			record, err := s.Record(ctx, 1, item.SessionID)
-			if err != nil || record.Status != tc.result || record.AccountID == 0 {
+			if err != nil || record.Status != tc.result || (record.AccountID != 0) != (tc.successes == 1) {
 				t.Fatal(record.Status, err)
 			}
-			stored, _, err := s.accounts.GetCredentialState(ctx, record.AccountID)
-			if err != nil || stored.Enabled != (tc.successes == 1) {
-				t.Fatal("pending account became active", stored.Enabled, err)
+			if tc.successes == 1 {
+				stored, _, err := s.accounts.GetCredentialState(ctx, record.AccountID)
+				if err != nil || !stored.Enabled {
+					t.Fatal("active account not saved", err)
+				}
+			} else {
+				if item.Result != nil {
+					t.Fatal("pending batch result contains an account")
+				}
+				assertNoLocalAccount(t, s, record)
 			}
 			report, err := s.RegistrationStats(ctx)
 			if err != nil || report.Totals.Total != 1 || report.Totals.Successes != int64(tc.successes) || report.Groups[0].Results[0].Outcome != account.MuseOutcomeForResult(tc.result) {
 				t.Fatal(report, err)
 			}
 		})
+	}
+}
+
+func assertNoLocalAccount(t *testing.T, s *Service, record RecordView) {
+	t.Helper()
+	summary, err := s.accounts.Summary(t.Context())
+	if err != nil || summary.Total != 0 || record.AccountID != 0 {
+		t.Fatal("unactivated account saved", summary.Total, record.AccountID, err)
+	}
+	for _, event := range record.Timeline {
+		if slices.Contains([]string{"saved", "saved_pending", "rebind_pending"}, event.Step) {
+			t.Fatal("unexpected account event", event.Step)
+		}
+	}
+	entries, err := s.ListEmailPool(t.Context(), emailpool.KindGmail)
+	if err != nil || len(entries) != 1 || entries[0].State != emailpool.Review || entries[0].AccountID != 0 {
+		t.Fatal("pending Gmail must be held for review, not bound or recycled", err)
 	}
 }
 

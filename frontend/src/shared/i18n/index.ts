@@ -1173,6 +1173,7 @@ const resources = {
         manualFallback: "自动收码未完成，请在当前会话过期前手动输入邮箱收到的验证码。",
         sessionId: "会话 ID", expiresAt: "过期时间", otpLabel: "输入邮箱收到的验证码", otpPlaceholder: "6 位数字", submitOtp: "提交验证码", resend: "重发验证码", autoWaiting: "正在等待验证码，收到后将自动提交…",
         resultTitle: "注册成功", savedAccountId: "账号 ID", redeemedCode: "已兑换邀请码", ownInviteCode: "自有邀请码", ownInviteQuota: "已用 {{used}} / 上限 {{max}}，剩余 {{remaining}}", copy: "复制", viewAccounts: "查看账号", logs: "会话进度", noLogs: "暂无进度记录",
+        notSaved: "账号尚未开通，未写入账户库，也未换绑邮箱。Gmail 已标记为「待核对」，请确认已解绑后再释放。",
         providers: { gmail: "Gmail", manual: "手动输入验证码", omnimail: "OmniMail · 自建域名", icloud: "OmniMail · iCloud 转发" },
         records: {
           tab: "注册记录", title: "注册记录", hint: "仅显示你的任务。全选和导出仅针对当前页。",
@@ -1185,7 +1186,7 @@ const resources = {
             queued: "已加入批量任务队列", started: "开始注册", claimed: "已领取 Gmail 邮箱", inbox_ready: "收件箱已就绪，已排除历史邮件",
             connecting: "正在连接 Muse", home: "已连接 Muse", auth_ready: "注册会话已建立", otp_sent: "已发送注册验证码", waiting: "等待注册验证码",
             code_received: "已收到验证码", confirming: "正在提交注册验证码", otp_verified: "注册验证码验证通过", created: "上游账号已创建", access: "已检查产品访问状态",
-            terms: "已确认服务条款", access_rechecked: "已复核产品访问状态", session_ready: "已验证工作区会话",
+            terms: "已确认服务条款", waitlist_rechecking: "等待放行，正在复查当前会话的访问状态", access_rechecked: "已复核产品访问状态", session_ready: "已验证工作区会话",
             saved_pending: "账号已保存为停用状态，Gmail 保持绑定", rebind_skipped: "账号尚未开通，已跳过自动换绑", invite_applied: "邀请码兑换成功", saved: "账号已保存，Gmail 已绑定", finished: "注册流程结束",
             rebind_pending: "准备自动换绑", target_ready: "已确定换绑目标邮箱", contacts_ready: "已连接账号中心", rebind_sent: "已向新邮箱发送验证码", rebind_waiting: "等待新邮箱验证码",
             rebind_confirming: "正在提交换绑验证码", target_verified: "新邮箱验证通过", original_removed: "已移除原邮箱", binding_verified: "已核实新旧邮箱绑定状态", released: "换绑完成，原 Gmail 已释放", retained: "换绑完成，原邮箱仍保持绑定",
@@ -2135,6 +2136,7 @@ const resources = {
         manualFallback: "Automatic retrieval stopped. Enter the code from your inbox before the session expires.",
         sessionId: "Session ID", expiresAt: "Expires at", otpLabel: "Enter the OTP from the email", otpPlaceholder: "6 digits", submitOtp: "Submit OTP", resend: "Resend OTP", autoWaiting: "Waiting for the verification code. It will be submitted automatically.",
         resultTitle: "Registration succeeded", savedAccountId: "Account ID", redeemedCode: "Redeemed code", ownInviteCode: "Own invite code", ownInviteQuota: "Used {{used}} / limit {{max}}, remaining {{remaining}}", copy: "Copy", viewAccounts: "View accounts", logs: "Session progress", noLogs: "No events yet",
+        notSaved: "The account is not active. No account was saved or email changed. Gmail is marked “Check binding”. Confirm it is unlinked before releasing it.",
         providers: { gmail: "Gmail", manual: "Enter code manually", omnimail: "OmniMail · Custom domain", icloud: "OmniMail · Forwarded iCloud alias" },
         records: {
           tab: "Records", title: "Registration records", hint: "Your tasks only. Selection and export apply to the current page.",
@@ -2147,7 +2149,7 @@ const resources = {
             queued: "Added to the batch queue", started: "Registration started", claimed: "Gmail address reserved", inbox_ready: "Inbox ready, previous mail excluded",
             connecting: "Connecting to Muse", home: "Connected to Muse", auth_ready: "Registration session created", otp_sent: "Registration code sent", waiting: "Waiting for the registration code",
             code_received: "Code received", confirming: "Submitting the registration code", otp_verified: "Registration code verified", created: "Upstream account created", access: "Product access checked",
-            terms: "Terms accepted", access_rechecked: "Product access rechecked", session_ready: "Workspace session verified",
+            terms: "Terms accepted", waitlist_rechecking: "Waitlisted, rechecking access in this session", access_rechecked: "Product access rechecked", session_ready: "Workspace session verified",
             saved_pending: "Account saved as disabled, Gmail remains bound", rebind_skipped: "Account not activated, skipped email change", invite_applied: "Invite redeemed", saved: "Account saved and Gmail bound", finished: "Registration finished",
             rebind_pending: "Preparing automatic email change", target_ready: "Destination selected", contacts_ready: "Connected to Accounts Center", rebind_sent: "Code sent to the new address", rebind_waiting: "Waiting for the new email code",
             rebind_confirming: "Submitting email change code", target_verified: "New address verified", original_removed: "Previous address removed", binding_verified: "Contact changes verified", released: "Email changed and Gmail released", retained: "Email changed; original address still linked",

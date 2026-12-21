@@ -131,6 +131,7 @@ export function MuseRegisterPage() {
   });
   const expired = unavailable(sessionQuery.error);
   const session = sessionQuery.isError ? undefined : sessionQuery.data;
+  const completedResult = session?.state === "done" && session.kind === "register" ? session.registrationResult : undefined;
   const batchQuery = useQuery({
     gcTime: 0,
     queryKey: ["muse-batch", batchId],
@@ -155,7 +156,7 @@ export function MuseRegisterPage() {
   useEffect(() => {
     if (!session?.state || !terminalStates.has(session.state)) return;
     void queryClient.invalidateQueries({ queryKey: ["muse-email-pool"] });
-    if (session.state !== "done" && !session.accountId) return;
+    if (!session.accountId) return;
     void queryClient.invalidateQueries({ queryKey: ["accounts"] });
   }, [queryClient, session?.sessionId, session?.accountId, session?.state]);
   useEffect(() => {
@@ -470,7 +471,11 @@ export function MuseRegisterPage() {
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <RefreshCw className="h-4 w-4 text-primary" />
             <h2 className="text-sm font-medium">{t(session?.kind === "rebind" || mode === "rebind" ? "museRegister.rebindSession" : "museRegister.sessionTitle")}</h2>
-            {session ? <Badge variant={stateBadgeVariant[session.state] ?? "secondary"}>{stateLabel(session.state, t)}</Badge> : null}
+            {completedResult && completedResult !== "success" ? (
+              <Badge variant="outline" className="gap-1 text-amber-700 dark:text-amber-400">
+                <AlertCircle className="size-3" />{t(`museRegister.records.status.${completedResult}`)}
+              </Badge>
+            ) : session ? <Badge variant={stateBadgeVariant[session.state] ?? "secondary"}>{stateLabel(session.state, t)}</Badge> : null}
             {sessionQuery.isFetching && sessionId ? <Spinner className="ml-auto" /> : null}
           </div>
           {startError || sessionQuery.isError ? (

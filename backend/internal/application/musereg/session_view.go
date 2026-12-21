@@ -27,6 +27,10 @@ var eventLabels = map[string]string{
 	"auto_waiting":       "等待验证码",
 	"confirming":         "正在确认",
 	"done":               "会话已完成",
+	"waitlist":           "等待放行，未保存账号",
+	"age":                "需要年龄验证，未保存账号",
+	"face":               "需要人脸验证，未保存账号",
+	"checkpoint":         "需要进一步验证，未保存账号",
 	"cancelled":          "会话已取消",
 	"blocked":            "请求被拒绝",
 	"failed":             "会话失败",
@@ -184,6 +188,9 @@ func (p *sessionPayload) stripPrivateData() {
 
 func (p *sessionPayload) recordEvent() {
 	state := p.Status
+	if state == "done" && p.Kind == "register" && p.AccountID == 0 && p.RegistrationResult != "" {
+		state = p.RegistrationResult
+	}
 	if state == "awaiting_otp" && p.ManualFallback {
 		state = "manual_required"
 	}

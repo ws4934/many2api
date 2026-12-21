@@ -170,10 +170,15 @@ export function SessionDetails({ session, submitting, pending, onSubmit, onResen
       {session.accountId && Number.isSafeInteger(session.accountId) && ["failed", "cancelled", "blocked"].includes(session.state) ? (
         <CheckBindingButton accountId={String(session.accountId)} />
       ) : null}
-      {session.state === "done" && result ? (
+      {session.state === "done" && notActivated && !session.accountId && !result?.accountId && (
+        <p role="status" className="rounded-lg border border-amber-500/25 bg-amber-500/5 p-3 text-sm leading-6">
+          {t("museRegister.notSaved")}
+        </p>
+      )}
+      {session.state === "done" && result && (!notActivated || result.accountId) ? (
         <div className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs">
           <p className="flex items-center gap-2 font-medium text-primary">
-            {notActivated ? <><AlertCircle className="h-4 w-4 text-amber-500" />{t(`museRegister.records.status.${session.registrationResult}`)}</> :
+            {notActivated ? <><AlertCircle className="h-4 w-4 text-amber-500" />{t("museRegister.records.step.saved_pending")}</> :
               <><CheckCircle2 className="h-4 w-4" />{t(session.kind === "rebind" ? "museRegister.rebindDone" : "museRegister.resultTitle")}</>}
           </p>
           {result.keptOldEmail && <p className="text-muted-foreground">{t("museRegister.records.step.retained")}</p>}

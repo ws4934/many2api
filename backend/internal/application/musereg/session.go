@@ -129,9 +129,10 @@ func (s *Service) finishSession(ctx context.Context, session accountdomain.AuthS
 	defer cancel()
 	// Saving a terminal session deliberately strips the proxy snapshot.
 	reg := payload.Reg
-	failedRegistration := payload.Kind == "register" && payload.Registered == nil && (payload.Status == "failed" || payload.Status == "blocked")
-	legacyFailure := failedRegistration && payload.RecordID == ""
-	if failedRegistration {
+	// A finished task can have a known access result without a local account.
+	unsaved := payload.Kind == "register" && payload.Registered == nil && payload.AccountID == 0 && payload.Status != "cancelled"
+	legacyUnsaved := unsaved && payload.RecordID == ""
+	if unsaved {
 		payload.RegistrationResult = recordResult(reg, false)
 	} else if payload.Kind == "register" && payload.Registered == nil && payload.Status == "cancelled" {
 		payload.RegistrationResult = "cancelled"
@@ -143,11 +144,11 @@ func (s *Service) finishSession(ctx context.Context, session accountdomain.AuthS
 	if payload.ErrorCode != "" {
 		s.logger.Warn("muse_session_failed", "task_id", session.ID, "kind", payload.Kind, "error_code", payload.ErrorCode, "reason", failureMessage(payload.ErrorCode, payload.Upstream.HTTPStatus()))
 	}
-	if legacyFailure {
+	if legacyUnsaved {
 		s.recordRegistration(session.ID, reg, false)
 	}
 	if owner != "" {
-		_ = s.settle(owner, emailpool.Review, 0, cmp.Or(payload.ErrorCode, payload.Status))
+		_ = s.settle(owner, emailpool.Review, 0, cmp.Or(payload.ErrorCode, payload.RegistrationResult, payload.Status))
 	}
 	return s.view(session, payload), nil
 }

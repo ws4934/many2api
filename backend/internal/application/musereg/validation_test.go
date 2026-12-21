@@ -99,8 +99,9 @@ func TestUnverifiedRegistrationStopsBeforeSavingOrChangingEmail(t *testing.T) {
 func TestRegistrationUsesLastConfirmedAccess(t *testing.T) {
 	for _, tc := range []struct{ initial, final, want string }{
 		{"waitlist", "product", "success"}, {"main_app", "waitlist", "waitlist"}, {"main_app", "age_verification", "age"},
+		{"main_app", "waitlist_joined", "waitlist"},
 	} {
-		t.Run(tc.want, func(t *testing.T) {
+		t.Run(tc.final, func(t *testing.T) {
 			var reads atomic.Int32
 			s, changes := registrationFixtureWithOverride(t, tc.initial, func(w http.ResponseWriter, r *http.Request) bool {
 				if r.URL.Path != "/access" || reads.Add(1) == 1 {
@@ -114,17 +115,61 @@ func TestRegistrationUsesLastConfirmedAccess(t *testing.T) {
 				input.AutoRebind = &RebindInput{EmailProvider: "manual", NewEmail: "new@example.org"}
 			}
 			view, row := awaitRegistration(t, s, input)
-			if reads.Load() != 2 || view.RegistrationResult != tc.want || row.Status != tc.want || view.NextSessionID != "" || changes.Load() != 0 {
+			wantReads := int32(2)
+			if tc.final == "waitlist" {
+				wantReads++
+			}
+			if reads.Load() != wantReads || view.RegistrationResult != tc.want || row.Status != tc.want || view.NextSessionID != "" || changes.Load() != 0 {
 				t.Fatal("lost final result", reads.Load(), view.RegistrationResult, row.Status, changes.Load())
 			}
-			if tc.want != "success" && row.LastStep != "rebind_skipped" {
-				t.Fatal(row.LastStep)
+			if tc.want != "success" {
+				if row.LastStep != "rebind_skipped" || view.AccountID != 0 || view.Result != nil || view.State != "done" {
+					t.Fatal(row.LastStep, view.AccountID, view.State)
+				}
+				assertNoLocalAccount(t, s, row)
 			}
 			report, err := s.RegistrationStats(t.Context())
 			if err != nil || report.Totals.Total != 1 || (report.Totals.Successes == 1) != (tc.want == "success") {
 				t.Fatal(report.Totals, err)
 			}
 		})
+	}
+}
+
+func TestWaitlistRecheckOnlyReadsAccess(t *testing.T) {
+	var reads, sends, confirms, creates, terms atomic.Int32
+	s, _ := registrationFixtureWithOverride(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+		switch r.URL.Path {
+		case "/api/auth/native/send-otp":
+			sends.Add(1)
+		case "/api/auth/native/confirm-otp":
+			confirms.Add(1)
+		case "/api/auth/native/register-completion":
+			creates.Add(1)
+		case "/api/hatch/accept-tos":
+			terms.Add(1)
+		case "/access":
+			switch reads.Add(1) {
+			case 2:
+				w.Header().Add("Set-Cookie", "review=fixture; Path=/")
+				io.WriteString(w, `{"resolvedDestination":"waitlist","status":{"isTosAccepted":true}}`)
+				return true
+			case 3:
+				if r.Method != http.MethodGet || !strings.Contains(r.Header.Get("Cookie"), "review=fixture") {
+					t.Error("recheck did not keep the session")
+				}
+			}
+		}
+		return false
+	})
+	view, row := awaitRegistration(t, s, StartInput{})
+	if view.RegistrationResult != "success" || row.AccountID == 0 || reads.Load() != 3 ||
+		sends.Load() != 1 || confirms.Load() != 1 || creates.Load() != 1 || terms.Load() != 1 {
+		t.Fatal("registration was replayed or access was not rechecked", view.RegistrationResult, reads.Load())
+	}
+	report, err := s.RegistrationStats(t.Context())
+	if err != nil || report.Totals.Total != 1 || report.Totals.Successes != 1 {
+		t.Fatal(report.Totals, err)
 	}
 }
 

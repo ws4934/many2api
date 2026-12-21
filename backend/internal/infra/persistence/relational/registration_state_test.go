@@ -332,6 +332,13 @@ func TestMuseDurableTasksAndEmailClaims(t *testing.T) {
 		if err := store.CreateRecords(ctx, []account.MuseRegistrationRecord{{ID: id, AdminID: session.AdminID, Status: "running", Timeline: "[]", ExpiresAt: session.ExpiresAt}}); err != nil {
 			t.Fatal(err)
 		}
+		for _, result := range []string{"waitlist", "age", "face", "checkpoint", "failed", ""} {
+			rejected := commit
+			rejected.Result = result
+			if _, err := repo.CommitMuseRegistration(ctx, value, owner, rejected); !errors.Is(err, repository.ErrConflict) {
+				t.Fatalf("allowed non-product registration %q: %v", result, err)
+			}
+		}
 		accountID, err := repo.CommitMuseRegistration(ctx, value, owner, commit)
 		if err != nil {
 			t.Fatal(err)

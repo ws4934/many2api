@@ -216,19 +216,26 @@ func (s *Service) confirmRegistration(ctx context.Context, session accountdomain
 	progress.flush()
 	if err != nil {
 		payload.failProvider(err, "muse_registration_failed")
-		if payload.ErrorCode == "geo_blocked" || payload.ErrorCode == "already_registered" {
+		if payload.ErrorCode == "geo_blocked" && (payload.Reg.Outcome == accountdomain.MuseWaitlist || payload.Reg.Outcome == accountdomain.MuseCheckpoint) {
+			// A specific access decision is more useful than the shared geo error.
+			payload.Status = "done"
+		} else if payload.ErrorCode == "geo_blocked" || payload.ErrorCode == "already_registered" {
 			payload.Status = "blocked"
 		}
 		return s.finishSession(ctx, session, payload)
 	}
-	switch payload.Reg.Outcome {
-	case accountdomain.MuseProduct, accountdomain.MuseWaitlist, accountdomain.MuseCheckpoint:
-	default:
-		payload.Status, payload.ErrorCode = "failed", "muse_access_failed"
-		return s.finishSession(ctx, session, payload)
-	}
 	if result.Existing {
 		payload.Status, payload.ErrorCode = "blocked", "already_registered"
+		return s.finishSession(ctx, session, payload)
+	}
+	switch payload.Reg.Outcome {
+	case accountdomain.MuseProduct:
+		// Only a verified product account may enter the credential store.
+	case accountdomain.MuseWaitlist, accountdomain.MuseCheckpoint:
+		payload.Status = "done"
+		return s.finishSession(ctx, session, payload)
+	default:
+		payload.Status, payload.ErrorCode = "failed", "muse_access_failed"
 		return s.finishSession(ctx, session, payload)
 	}
 	// Persist the account using the same cookie-jar/credential path as import.
@@ -292,7 +299,7 @@ func (s *Service) confirmRegistration(ctx context.Context, session accountdomain
 		OwnInviteUseCount: result.OwnInviteUseCount, OwnInviteRemaining: result.OwnInviteRemaining,
 		AccountID: id, AccountCreated: true,
 	}
-	if payload.FollowUp != nil && commit.Result == "success" {
+	if payload.FollowUp != nil {
 		payload.AccessVerified = true
 		payload.FollowUp.AccountID = id
 		payload.NextSessionID = uuid.NewString()
