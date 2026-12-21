@@ -175,6 +175,12 @@ func TestMuseDurableTasksAndEmailClaims(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer store.Delete(ctx, id)
+		if live, err := store.ActiveTaskIDs(ctx, []string{id, "missing"}, now); err != nil || len(live) != 1 || live[0] != id {
+			t.Fatal("active task projection", err)
+		}
+		if live, err := store.ActiveTaskIDs(ctx, []string{id}, session.ExpiresAt); err != nil || len(live) != 0 {
+			t.Fatal("expired session counted", err)
+		}
 		if err := store.Create(ctx, session); !errors.Is(err, repository.ErrConflict) {
 			t.Fatal("duplicate task accepted", err)
 		}
@@ -240,8 +246,8 @@ func TestMuseDurableTasksAndEmailClaims(t *testing.T) {
 		if _, err := repo.CreateMuseRegistration(ctx, value, owner); err == nil {
 			t.Fatal("duplicate login accepted")
 		}
-		expected, err := repo.Get(ctx, accountID)
-		if err != nil || expected.EncryptedState != "old" {
+		expected, err := repo.GetRegistrationCredential(ctx, accountID)
+		if err != nil || expected.EncryptedState != "old" || expected.EncryptedRefreshToken != testEncryptedToken || expected.EncryptedAccessToken != testEncryptedToken || expected.UserID != id {
 			t.Fatal("credential replaced")
 		}
 		if err := pool.ReleaseEmailPoolByID(ctx, mailbox); err == nil {

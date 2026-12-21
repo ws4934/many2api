@@ -11,7 +11,13 @@ import (
 // GetCredentialState returns the encrypted credential plus its decrypted
 // provider state (used by registration/rebind flows).
 func (s *Service) GetCredentialState(ctx context.Context, id uint64) (accountdomain.Credential, map[string]string, error) {
-	value, err := s.accounts.Get(ctx, id)
+	get := s.accounts.Get
+	if reader, ok := s.accounts.(interface {
+		GetRegistrationCredential(context.Context, uint64) (accountdomain.Credential, error)
+	}); ok {
+		get = reader.GetRegistrationCredential
+	}
+	value, err := get(ctx, id)
 	if err != nil {
 		return accountdomain.Credential{}, nil, mapRepositoryError(err)
 	}

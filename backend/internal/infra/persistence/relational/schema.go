@@ -61,6 +61,7 @@ var schemaIndexes = []string{
 	"CREATE INDEX IF NOT EXISTS idx_muse_sample_visible ON muse_registration_samples(finished_at DESC, id DESC) WHERE group_id <> ''",
 	"CREATE INDEX IF NOT EXISTS idx_muse_sample_group ON muse_registration_samples(group_id, finished_at DESC, id DESC)",
 	"CREATE INDEX IF NOT EXISTS idx_pool_claim ON registration_email_pools(kind, status, id)",
+	"CREATE INDEX IF NOT EXISTS idx_pool_email ON registration_email_pools(email)",
 	"CREATE INDEX IF NOT EXISTS idx_pool_owner ON registration_email_pools(used_for) WHERE status = 'used'",
 	"CREATE INDEX IF NOT EXISTS idx_system_logs_created ON system_logs(created_at)",
 	"CREATE INDEX IF NOT EXISTS idx_system_logs_level_id ON system_logs(level, id DESC)",
@@ -72,6 +73,7 @@ var schemaIndexes = []string{
 	// 在统一索引阶段显式恢复这些数据完整性约束。
 	"CREATE UNIQUE INDEX IF NOT EXISTS idx_provider_accounts_identity_key ON provider_accounts(identity_key)",
 	"CREATE INDEX IF NOT EXISTS idx_accounts_user_workspace ON provider_accounts(provider, user_id, team_id)",
+	"CREATE INDEX IF NOT EXISTS idx_accounts_provider_email_lower ON provider_accounts(provider, LOWER(email))",
 	"CREATE INDEX IF NOT EXISTS idx_accounts_routing ON provider_accounts(provider, enabled, auth_status, priority DESC, id ASC)",
 	"CREATE INDEX IF NOT EXISTS idx_accounts_created_id ON provider_accounts(created_at DESC, id DESC)",
 	"CREATE INDEX IF NOT EXISTS idx_accounts_auto_clean_reauth ON provider_accounts(auth_status, reauth_marked_at, id)",

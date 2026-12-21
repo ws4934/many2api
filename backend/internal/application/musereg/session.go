@@ -22,16 +22,36 @@ func (s *Service) reserveStart(ctx context.Context) error {
 		ids = append(ids, id)
 	}
 	s.mu.Unlock()
-	for _, id := range ids {
-		// Checking local capacity must not decrypt another administrator's session.
-		if record, err := s.sessions.Get(ctx, id, s.now()); errors.Is(err, repository.ErrNotFound) || record.Finished {
-			s.mu.Lock()
-			delete(s.active, id)
-			s.mu.Unlock()
+	now := s.now()
+	var stale []string
+	if reader, ok := s.sessions.(interface {
+		ActiveTaskIDs(context.Context, []string, time.Time) ([]string, error)
+	}); ok && len(ids) > 0 {
+		live, err := reader.ActiveTaskIDs(ctx, ids, now)
+		if err == nil {
+			active := make(map[string]bool, len(live))
+			for _, id := range live {
+				active[id] = true
+			}
+			for _, id := range ids {
+				if !active[id] {
+					stale = append(stale, id)
+				}
+			}
+		}
+	} else {
+		for _, id := range ids {
+			if record, err := s.sessions.Get(ctx, id, now); errors.Is(err, repository.ErrNotFound) || err == nil && record.Finished {
+				stale = append(stale, id)
+			}
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Only prune IDs from the original snapshot. A storage error frees no slots.
+	for _, id := range stale {
+		delete(s.active, id)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

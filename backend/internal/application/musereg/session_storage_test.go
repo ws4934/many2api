@@ -111,6 +111,34 @@ func TestSessionStorageBindsEncryptedPayload(t *testing.T) {
 
 type unavailableStore struct{ *memory.DeviceSessionStore }
 
+type capacityStore struct {
+	*memory.DeviceSessionStore
+	calls int
+	err   error
+}
+
+func (s *capacityStore) ActiveTaskIDs(context.Context, []string, time.Time) ([]string, error) {
+	s.calls++
+	return []string{"live"}, s.err
+}
+
+func TestCapacityPrunesOnlyConfirmedStaleSessions(t *testing.T) {
+	store := &capacityStore{DeviceSessionStore: memory.NewDeviceSessionStore(), err: ErrSessionStorage}
+	s := NewService(nil, nil, nil, nil, store, nil, Config{MaxConcurrent: 2})
+	s.active["live"], s.active["stale"] = struct{}{}, struct{}{}
+	if err := s.reserveStart(t.Context()); err == nil || len(s.active) != 2 {
+		t.Fatal("storage failure freed an occupied slot")
+	}
+	store.err = nil
+	if err := s.reserveStart(t.Context()); err != nil || store.calls != 2 || len(s.active) != 1 {
+		t.Fatal("capacity check did not use one projection per snapshot", err)
+	}
+	defer s.releaseStart()
+	if _, ok := s.active["live"]; !ok {
+		t.Fatal("live session lost")
+	}
+}
+
 func (unavailableStore) Update(context.Context, account.AuthSession) error {
 	return errors.New("offline")
 }

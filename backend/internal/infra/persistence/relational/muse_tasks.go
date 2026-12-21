@@ -40,6 +40,20 @@ func (r *MuseTaskStore) Create(ctx context.Context, v account.AuthSession) error
 	return changedOne(r.db.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row))
 }
 
+// ActiveTaskIDs is used only for local capacity accounting, not session access.
+func (r *MuseTaskStore) ActiveTaskIDs(ctx context.Context, ids []string, now time.Time) ([]string, error) {
+	var active []string
+	for chunk := range slices.Chunk(ids, 500) {
+		var found []string
+		if err := r.db.db.WithContext(ctx).Model(&museTaskModel{}).
+			Where("id IN ? AND finished=false AND expires_at>?", chunk, now).Pluck("id", &found).Error; err != nil {
+			return nil, err
+		}
+		active = append(active, found...)
+	}
+	return active, nil
+}
+
 func (r *MuseTaskStore) Get(ctx context.Context, id string, now time.Time) (account.AuthSession, error) {
 	var row museTaskModel
 	err := r.db.db.WithContext(ctx).Where("id=? AND expires_at>?", id, now).Take(&row).Error

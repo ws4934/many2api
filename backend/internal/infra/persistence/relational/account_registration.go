@@ -11,6 +11,16 @@ import (
 	"gorm.io/gorm"
 )
 
+// GetRegistrationCredential reads both halves of the snapshot in one query.
+// Disabled accounts must still be accessible for administrator re-login.
+func (r *AccountRepository) GetRegistrationCredential(ctx context.Context, id uint64) (account.Credential, error) {
+	var row accountModel
+	if err := r.db.db.WithContext(ctx).Joins("Credential").Where("provider_accounts.id = ?", id).Take(&row).Error; err != nil {
+		return account.Credential{}, mapError(err)
+	}
+	return toAccountDomain(row), nil
+}
+
 // UpdateEmailAndCredentialState updates the account email and provider state
 // together; quota, billing and request history rows stay attached to the same account ID.
 func (r *AccountRepository) UpdateEmailAndCredentialState(ctx context.Context, expected account.Credential, email, encryptedState string) error {
@@ -192,11 +202,18 @@ func (r *AccountRepository) CommitMuseRegistration(ctx context.Context, value ac
 	}
 	var id uint64
 	err := r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var count int64
-		if err := tx.Model(&accountModel{}).Where("provider=? AND (identity_key=? OR source_key=? OR LOWER(email)=?)", value.Provider, accountIdentity(value), value.SourceKey, normalizePoolEmail(value.Email)).Count(&count).Error; err != nil {
+		// Separate probes let SQLite use all three indexes instead of scanning
+		// every account for the provider. Keep all checks inside the transaction.
+		var duplicate bool
+		if err := tx.Raw(`SELECT
+			EXISTS (SELECT 1 FROM provider_accounts WHERE provider=? AND identity_key=?) OR
+			EXISTS (SELECT 1 FROM provider_accounts WHERE provider=? AND source_key=?) OR
+			EXISTS (SELECT 1 FROM provider_accounts WHERE provider=? AND LOWER(email)=?)`,
+			value.Provider, accountIdentity(value), value.Provider, value.SourceKey,
+			value.Provider, normalizePoolEmail(value.Email)).Scan(&duplicate).Error; err != nil {
 			return err
 		}
-		if count != 0 {
+		if duplicate {
 			return repository.ErrConflict
 		}
 		result, _, err := upsertKnownAccountByIdentity(tx, value, nil)
