@@ -68,6 +68,7 @@ var errorMessages = map[string]string{
 	"muse_redirect_invalid":           "页面返回的跳转地址无效",
 	"muse_redirect_external":          "跳转地址超出允许的站点范围，已停止访问",
 	"muse_redirect_unsafe":            "跳转目标必须是公网 HTTPS 地址（端口 443）",
+	"muse_redirect_nonpublic":         "本机 DNS 未给跳转域名返回可用的公网地址",
 	"muse_redirect_loop":              "页面出现循环跳转，已停止访问",
 	"muse_redirect_limit":             "页面跳转超过次数上限，已停止访问",
 	"muse_restart_failed":             "Muse 未能建立注册会话",

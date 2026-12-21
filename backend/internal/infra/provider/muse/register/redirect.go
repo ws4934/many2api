@@ -16,7 +16,9 @@ import (
 	"golang.org/x/net/publicsuffix"
 )
 
-const maxPageRedirects = 5
+// A complete Meta sign-in round trip can involve six redirects before
+// returning to Muse. The entire navigation still shares one deadline.
+const maxPageRedirects = 10
 
 // Only page navigation follows redirects by default. JSON calls must observe
 // their original status, and a redirect must never replay a submitted form.
@@ -154,7 +156,27 @@ func publicPageHost(u *url.URL) string {
 
 var errNonPublicPage = errors.New("跳转地址解析到非公网 IP")
 
-// Pin the validated peer even through a proxy. Host and TLS verification
+// Meta's sign-in relays use the same proxy-side DNS as the initial page.
+// Local TUN resolvers may only return a synthetic address for these names.
+// This changes the dial target, not the isolated cookie jar or header policy.
+func proxyResolvesSignInRelay(req *http.Request, proxyURL string) bool {
+	if req.Method != http.MethodGet || req.URL.EscapedPath() != "/aymh/redirect-cycle/" {
+		return false
+	}
+	scheme, _, _ := strings.Cut(proxyURL, ":")
+	switch scheme {
+	case "socks5h", "socks5", "http", "https":
+	default:
+		return false
+	}
+	switch publicPageHost(req.URL) {
+	case "www.facebook.com", "www.instagram.com", "auth.meta.com":
+		return true
+	}
+	return false
+}
+
+// Pin other validated peers even through a proxy. Host and TLS verification
 // still use the destination name, never the numeric dial address.
 func pinPublicPage(req *http.Request, lookup func(context.Context, string, string) ([]netip.Addr, error)) (string, error) {
 	host := publicPageHost(req.URL)

@@ -437,10 +437,10 @@ func (r *Registrar) doOnce(ctx context.Context, reg *RegistrationState, method, 
 		return &ConnectionFailure{error: err, Phases: trace.Finish()}
 	}
 	var response *http.Response
-	if external {
+	if external && !proxyResolvesSignInRelay(request, lease.ProxyURL) {
 		host, resolveErr := pinPublicPage(request, net.DefaultResolver.LookupNetIP)
 		if errors.Is(resolveErr, errNonPublicPage) {
-			return nil, nil, regErr(http.StatusBadGateway, "muse_redirect_unsafe", "跳转地址不可用", false)
+			resolveErr = regErr(http.StatusBadGateway, "muse_redirect_nonpublic", "跳转域名解析到非公网地址", false)
 		}
 		if resolveErr != nil {
 			return nil, nil, &ConnectionFailure{error: resolveErr, Phases: trace.Finish()}

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -194,6 +195,8 @@ func TestCrossSitePageRedirects(t *testing.T) {
 	const home = "https://muse.ai/"
 	const auth = "https://auth.muse.ai/aymh/"
 	const relay = "https://www.facebook.com/aymh/redirect-cycle/"
+	const instagram = "https://www.instagram.com/aymh/redirect-cycle/?test=1"
+	const meta = "https://auth.meta.com/aymh/redirect-cycle/"
 	const callback = "https://another.example.org/callback?lang=en"
 	start, _ := url.Parse(home)
 	reg := &RegistrationState{Cookies: []cookie{
@@ -204,8 +207,11 @@ func TestCrossSitePageRedirects(t *testing.T) {
 		{home, auth, ""},
 		{auth, relay, ""},
 		{relay, "/aymh/redirect-cycle/", ""},
-		{relay, callback, "relay=one"},
-		{callback, home + "ready", ""},
+		{relay, instagram, "relay=one"},
+		{instagram, meta, ""},
+		{meta, callback, ""},
+		{callback, auth + "?complete=1", ""},
+		{auth + "?complete=1", home + "ready", ""},
 		{home + "ready", "", ""},
 	}
 	calls := 0
@@ -217,8 +223,12 @@ func TestCrossSitePageRedirects(t *testing.T) {
 		if target != step.target || (calls > 0 && (headers["Cookie"] != step.cookie || headers["Authorization"] != "" || headers["Referer"] != "")) {
 			t.Fatalf("unexpected navigation or leaked headers at hop %d", calls)
 		}
-		if (kind == "html_external") != (target == relay || target == callback) {
+		if (kind == "html_external") != (target == relay || target == instagram || target == meta || target == callback) {
 			t.Fatalf("wrong isolation at hop %d", calls)
+		}
+		req, _ := http.NewRequest(http.MethodGet, target, nil)
+		if proxyResolvesSignInRelay(req, "socks5h://proxy.test:1080") != (target == relay || target == instagram || target == meta) {
+			t.Fatalf("wrong name resolution at hop %d", calls)
 		}
 		calls++
 		if step.location == "" {
@@ -261,7 +271,7 @@ func TestPublicRedirectPinsOnlyPublicDNSAnswers(t *testing.T) {
 		answer  string
 		allowed bool
 	}{
-		{"1.1.1.1", true}, {"127.0.0.1", false}, {"10.0.0.1", false}, {"::ffff:169.254.169.254", false},
+		{"1.1.1.1", true}, {"127.0.0.1", false}, {"10.0.0.1", false}, {"::ffff:169.254.169.254", false}, {"198.18.0.42", false},
 	} {
 		req, _ := http.NewRequest(http.MethodGet, "https://relay.example.org/next?lang=en", nil)
 		lookup := func(ctx context.Context, network, host string) ([]netip.Addr, error) {
@@ -278,6 +288,83 @@ func TestPublicRedirectPinsOnlyPublicDNSAnswers(t *testing.T) {
 		} else if err != nil || name != "relay.example.org" || req.Host != name || req.URL.Host != "8.8.8.8:443" || req.URL.RequestURI() != "/next?lang=en" {
 			t.Fatalf("wrong HTTPS identity or pinned destination: %v", err)
 		}
+	}
+}
+
+func TestSignInRelayDNSBoundary(t *testing.T) {
+	const proxy = "socks5h://proxy.test:1080"
+	const relay = "https://www.facebook.com/aymh/redirect-cycle/"
+	for _, tc := range []struct{ method, target, route string }{
+		{"GET", relay, ""},
+		{"POST", relay, proxy},
+		{"GET", "https://www.facebook.com.example.org/aymh/redirect-cycle/", proxy},
+		{"GET", "https://www.facebook.com/other", proxy},
+		{"GET", "http://www.instagram.com/aymh/redirect-cycle/", proxy},
+		{"GET", "https://auth.meta.com:8443/aymh/redirect-cycle/", proxy},
+		{"GET", "https://198.18.0.42/aymh/redirect-cycle/", proxy},
+	} {
+		req, err := http.NewRequest(tc.method, tc.target, nil)
+		if err != nil || proxyResolvesSignInRelay(req, tc.route) {
+			t.Fatalf("unexpected relay routing for %s %s", tc.method, tc.target)
+		}
+	}
+}
+
+func TestSignInRelaySendsHostnameToSOCKS(t *testing.T) {
+	// A loopback SOCKS server records the requested destination and stops
+	// before opening any outbound connection.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	received := make(chan string, 1)
+	go func() {
+		c, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+		var buf [256]byte
+		if _, err = io.ReadFull(c, buf[:2]); err != nil || buf[0] != 5 {
+			return
+		}
+		if _, err = io.ReadFull(c, buf[:buf[1]]); err != nil {
+			return
+		}
+		_, _ = c.Write([]byte{5, 0})
+		if _, err = io.ReadFull(c, buf[:5]); err != nil || buf[3] != 3 {
+			return
+		}
+		host := buf[:buf[4]]
+		if _, err = io.ReadFull(c, host); err == nil {
+			received <- string(host)
+		}
+	}()
+	r := pageTestRegistrar(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected direct request") })
+	cipher, err := security.NewCipher(base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted, err := cipher.Encrypt("socks5h://" + listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := r.NewRegistration("fixture", "", "en", "", TaskProxy{EncryptedProxyURL: encrypted})
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	_, _, err = r.doOnce(ctx, reg, http.MethodGet, "https://www.facebook.com/aymh/redirect-cycle/?test=1", "html_external", nil, nil)
+	if err == nil {
+		t.Fatal("test proxy unexpectedly connected")
+	}
+	select {
+	case host := <-received:
+		if host != "www.facebook.com" {
+			t.Fatalf("unexpected target %q", host)
+		}
+	default:
+		t.Fatal("proxy did not receive the original domain")
 	}
 }
 
