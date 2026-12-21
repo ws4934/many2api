@@ -31,6 +31,10 @@ type AccountUpsertResult struct {
 	Created bool
 }
 
+// MuseImportMerge runs on the locked, identity-checked account. Only the
+// application can open and reseal provider state; no network calls are allowed.
+type MuseImportMerge func(storedEmail, encryptedState string) (email, mergedState string, err error)
+
 // BuildBotFlagCredential is the minimal encrypted credential projection used to
 // rebuild persisted Build bot-risk metadata outside the request path.
 type BuildBotFlagCredential struct {
@@ -195,6 +199,7 @@ type AccountRepository interface {
 	ReplaceQuotaWindowGroup(ctx context.Context, accountID uint64, syncedAt time.Time, modes []string, values []account.QuotaWindow) error
 	SaveQuotaWindows(ctx context.Context, accountID uint64, tier account.WebTier, syncedAt time.Time, values []account.QuotaWindow) error
 	UpsertManyByIdentity(ctx context.Context, values []account.Credential) ([]AccountUpsertResult, error)
+	UpsertMuseImport(ctx context.Context, value account.Credential, merge MuseImportMerge) (AccountUpsertResult, error)
 	DecrementQuotaWindow(ctx context.Context, accountID uint64, mode string, now time.Time) (bool, error)
 	ExhaustQuotaWindow(ctx context.Context, accountID uint64, mode string, resetAt *time.Time, now time.Time) error
 	ListDueQuotaWindows(ctx context.Context, now time.Time, limit int) ([]account.QuotaWindow, error)

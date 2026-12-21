@@ -99,6 +99,55 @@ func TestEmailPoolCannotOverwriteClaim(t *testing.T) {
 	}
 }
 
+func TestMuseImportMergeIsolation(t *testing.T) {
+	accountStateDatabases(t, func(t *testing.T, db *Database) {
+		ctx := t.Context()
+		repo := NewAccountRepository(db)
+		key := uuid.NewString()
+		original := account.Credential{
+			Provider: account.ProviderMuse, AuthType: account.AuthTypeOAuth, Email: key + "@example.test",
+			Name: "fixture", SourceKey: key, EncryptedAccessToken: testEncryptedToken,
+			EncryptedState: "sealed-current", AuthStatus: account.AuthStatusActive,
+		}
+		created, _, err := repo.UpsertByIdentity(ctx, original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		update := original
+		update.SourceKey = "different-" + key
+		update.EncryptedAccessToken = "changed"
+		calls := 0
+		merge := func(email, sealed string) (string, string, error) {
+			calls++
+			if email != original.Email || sealed != original.EncryptedState {
+				t.Fatal("wrong state snapshot")
+			}
+			return email, "sealed-merged", nil
+		}
+		if _, err := repo.UpsertMuseImport(ctx, update, merge); !errors.Is(err, repository.ErrConflict) || calls != 0 {
+			t.Fatal("email-only match inherited session state", err)
+		}
+		update.SourceKey = original.SourceKey
+		update.UserID = "resolved-" + key
+		badState := errors.New("cannot open state")
+		if _, err := repo.UpsertMuseImport(ctx, update, func(string, string) (string, string, error) { return "", "", badState }); !errors.Is(err, badState) {
+			t.Fatal("merge error ignored", err)
+		}
+		got, err := repo.GetRegistrationCredential(ctx, created.ID)
+		if err != nil || got.EncryptedAccessToken != original.EncryptedAccessToken || got.EncryptedState != original.EncryptedState || got.UserID != "" {
+			t.Fatal("failed merge changed credentials", err)
+		}
+		saved, err := repo.UpsertMuseImport(ctx, update, merge)
+		if err != nil || saved.Created || saved.ID != created.ID || calls != 1 {
+			t.Fatal("same session not merged", err)
+		}
+		got, err = repo.GetRegistrationCredential(ctx, created.ID)
+		if err != nil || got.EncryptedState != "sealed-merged" || got.EncryptedAccessToken != update.EncryptedAccessToken || got.UserID != update.UserID {
+			t.Fatal("updated session and state were not committed together", err)
+		}
+	})
+}
+
 func TestStaleAccountStateRollsBackEmail(t *testing.T) {
 	ctx := t.Context()
 	repo := NewAccountRepository(openTestDatabase(t))

@@ -14,7 +14,7 @@ import (
 )
 
 func (r *AccountRepository) UpsertByIdentity(ctx context.Context, value account.Credential) (account.Credential, bool, error) {
-	results, err := r.upsertIdentities(ctx, []account.Credential{value})
+	results, err := r.upsertIdentities(ctx, []account.Credential{value}, nil)
 	if err != nil {
 		return account.Credential{}, false, err
 	}
@@ -28,7 +28,7 @@ func (r *AccountRepository) UpsertManyByIdentity(ctx context.Context, values []a
 	if len(values) == 0 {
 		return []repository.AccountUpsertResult{}, nil
 	}
-	results, err := r.upsertIdentities(ctx, values)
+	results, err := r.upsertIdentities(ctx, values, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +42,19 @@ func (r *AccountRepository) UpsertManyByIdentity(ctx context.Context, values []a
 	return results, nil
 }
 
-func (r *AccountRepository) upsertIdentities(ctx context.Context, values []account.Credential) ([]repository.AccountUpsertResult, error) {
+func (r *AccountRepository) UpsertMuseImport(ctx context.Context, value account.Credential, merge repository.MuseImportMerge) (repository.AccountUpsertResult, error) {
+	if value.Provider != account.ProviderMuse || merge == nil {
+		return repository.AccountUpsertResult{}, repository.ErrConflict
+	}
+	results, err := r.upsertIdentities(ctx, []account.Credential{value}, merge)
+	if err != nil {
+		return repository.AccountUpsertResult{}, err
+	}
+	r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: repository.InvalidationAccountStateChanged, Provider: value.Provider, AccountID: results[0].ID})
+	return results[0], nil
+}
+
+func (r *AccountRepository) upsertIdentities(ctx context.Context, values []account.Credential, merge repository.MuseImportMerge) ([]repository.AccountUpsertResult, error) {
 	results := make([]repository.AccountUpsertResult, len(values))
 	err := r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		identityKeys := make([]string, len(values))
@@ -115,6 +127,11 @@ func (r *AccountRepository) upsertIdentities(ctx context.Context, values []accou
 			if foundByIdentity || foundBySource {
 				current = &existing
 			}
+			if merge != nil && current != nil {
+				if err := mergeMuseImport(tx, &value, current, merge); err != nil {
+					return err
+				}
+			}
 			result, stored, err := upsertKnownAccountByIdentity(tx, value, current)
 			if err != nil {
 				return err
@@ -164,6 +181,31 @@ func mergeChatGPTIdentity(value *account.Credential, stored accountModel) error 
 	return nil
 }
 
+// The account row is already locked by upsertIdentities. Read the matching
+// credential under that lock too, not from the earlier preflight snapshot.
+func mergeMuseImport(tx *gorm.DB, value *account.Credential, existing *accountModel, merge repository.MuseImportMerge) error {
+	oldID, newID := strings.TrimSpace(existing.UserID), strings.TrimSpace(value.UserID)
+	if oldID != "" && newID != "" {
+		if oldID != newID {
+			return repository.ErrConflict
+		}
+	} else if value.SourceKey == "" || value.SourceKey != existing.SourceKey {
+		// An email address alone is not proof of account identity.
+		return repository.ErrConflict
+	}
+	if newID == "" {
+		value.UserID = existing.UserID
+	}
+	stored := &accountCredentialModel{}
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("account_id = ?", existing.ID).First(stored).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	existing.Credential = stored
+	value.Email, value.EncryptedState, err = merge(existing.Email, stored.EncryptedState)
+	return err
+}
+
 func upsertKnownAccountByIdentity(tx *gorm.DB, value account.Credential, existing *accountModel) (repository.AccountUpsertResult, accountModel, error) {
 	if existing != nil && value.Provider == account.ProviderChatGPT {
 		if err := mergeChatGPTIdentity(&value, *existing); err != nil {
@@ -180,9 +222,12 @@ func upsertKnownAccountByIdentity(tx *gorm.DB, value account.Credential, existin
 	}
 	if existing != nil {
 		if value.EncryptedCloudflareCookie == "" || value.EncryptedState == "" || value.ConsoleAPIKeyID == "" || value.EncryptedConsoleWorkOSSession == "" {
-			var storedCredential accountCredentialModel
-			if err := tx.Where("account_id = ?", existing.ID).First(&storedCredential).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-				return repository.AccountUpsertResult{}, accountModel{}, err
+			storedCredential := existing.Credential
+			if storedCredential == nil {
+				storedCredential = &accountCredentialModel{}
+				if err := tx.Where("account_id = ?", existing.ID).First(storedCredential).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+					return repository.AccountUpsertResult{}, accountModel{}, err
+				}
 			}
 			if value.EncryptedCloudflareCookie == "" {
 				value.EncryptedCloudflareCookie = storedCredential.EncryptedCloudflareCookie
@@ -200,6 +245,7 @@ func upsertKnownAccountByIdentity(tx *gorm.DB, value account.Credential, existin
 				value.EncryptedConsoleWorkOSSession = storedCredential.EncryptedConsoleWorkOSSession
 			}
 		}
+
 		if row.AuthStatus == "" {
 			row.AuthStatus = existing.AuthStatus
 		}

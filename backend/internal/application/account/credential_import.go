@@ -1,6 +1,7 @@
 package account
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -179,6 +180,9 @@ func (s *Service) persistImportedSeed(ctx context.Context, seed provider.Credent
 	if err != nil {
 		return repository.AccountUpsertResult{}, err
 	}
+	if value.Provider == accountdomain.ProviderMuse {
+		return s.accounts.UpsertMuseImport(ctx, value, s.mergeMuseImport(seed))
+	}
 	stored, err := s.accounts.UpsertManyByIdentity(ctx, []accountdomain.Credential{value})
 	if err != nil {
 		return repository.AccountUpsertResult{}, err
@@ -188,6 +192,34 @@ func (s *Service) persistImportedSeed(ctx context.Context, seed provider.Credent
 	}
 	s.reconcileProviderLinksBestEffort(ctx, stored[0].ID)
 	return stored[0], nil
+}
+
+// A download intentionally omits Accounts Center sessions. Missing fields
+// are not deletions, and a stale file cannot change a live mailbox binding.
+func (s *Service) mergeMuseImport(seed provider.CredentialSeed) repository.MuseImportMerge {
+	return func(storedEmail, encryptedState string) (string, string, error) {
+		state, err := s.decryptCredentialState(encryptedState)
+		if err != nil {
+			return "", "", errors.New("无法读取已有 Muse 账号状态，已取消覆盖")
+		}
+		if state == nil {
+			state = make(map[string]string)
+		}
+		if id := seed.State["frl_account_id"]; id != "" && state["frl_account_id"] != "" && state["frl_account_id"] != id {
+			return "", "", repository.ErrConflict
+		}
+		email := cmp.Or(state["bound_email"], storedEmail, seed.State["bound_email"], seed.Email)
+		for key, value := range seed.State {
+			if strings.TrimSpace(value) != "" && key != "bound_email" {
+				state[key] = value
+			}
+		}
+		if email != "" {
+			state["bound_email"] = email
+		}
+		sealed, err := s.encryptCredentialState(state)
+		return email, sealed, err
+	}
 }
 
 func (s *Service) persistImportedSeeds(ctx context.Context, seeds []provider.CredentialSeed, observer ImportedAccountObserver, progress BatchProgressObserver) (ImportResult, error) {
