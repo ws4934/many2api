@@ -214,3 +214,27 @@ provider:
     browserURL: "http://muse-browser:9222"
     # 实例内所有账号共享的浏览器页面上限，1–16；0 表示 2。后台额度刷新让位于生成。
     maxPages: 2
+    # Muse 纯协议注册（POST /api/admin/v1/muse/registrations）
+    registration:
+      # manual（手动输验证码）/ omnimail（普通域名邮箱）/ icloud（iCloud 隐私邮箱）
+      emailProvider: "manual"
+      # 自建 OmniMail（留空则仅支持 manual）
+      omnimailBaseURL: ""
+      omnimailEmail: ""
+      omnimailPassword: ""
+      # 普通域名邮箱默认域名（留空自动取 OmniMail 第一个可用域名）
+      omnimailDomain: ""
+      # iCloud 隐私邮箱的转发目标 mailbox
+      icloudForwardMailbox: ""
+      # 留空自动取第一个 active 的 iCloud 账号
+      icloudAccountID: ""
+      # 注册成功后尝试兑换的邀请码池；used_up/invalid 自动换下一个
+      inviteCodes: []
+      defaultLang: "en-SG"
+      defaultRegion: "SG"
+      otpTimeout: 180s
+      sessionTTL: 20m
+      maxConcurrent: 2
+      # 可选：开启后注册流程会向 muse.ai 上报行为/性能事件（falco）和注册漏斗事件（CAA）
+      falcoEnabled: false
+      caaEnabled: false

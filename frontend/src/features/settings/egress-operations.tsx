@@ -66,7 +66,7 @@ function defaultFallbacks(): Record<EgressScope, EgressFallbackConfigDTO> {
 }
 
 const defaultOperationsForm: Omit<EgressOperationsConfigDTO, "updatedAt"> = {
-  probeProvider: "cloudflare", probeIntervalSeconds: 900, autoAssignEnabled: false, autoBalanceEnabled: false, assignmentIntervalSeconds: 300, fallbacks: defaultFallbacks(),
+  autoProbeEnabled: true, probeProvider: "cloudflare", probeIntervalSeconds: 900, autoAssignEnabled: false, autoBalanceEnabled: false, assignmentIntervalSeconds: 300, fallbacks: defaultFallbacks(),
 };
 
 function operationsFormFrom(value?: EgressOperationsConfigDTO): Omit<EgressOperationsConfigDTO, "updatedAt"> {
@@ -74,6 +74,7 @@ function operationsFormFrom(value?: EgressOperationsConfigDTO): Omit<EgressOpera
 
   const defaults = defaultFallbacks();
   return {
+    autoProbeEnabled: value.autoProbeEnabled,
     probeProvider: value.probeProvider,
     probeIntervalSeconds: value.probeIntervalSeconds,
     autoAssignEnabled: value.autoAssignEnabled,
@@ -141,7 +142,12 @@ export function EgressAutomation({ scopes, scopeLabel }: { scopes: EgressScope[]
   });
   const saveOperations = useMutation({
     mutationFn: () => updateEgressOperationsConfig(operationsForm),
-    onSuccess: () => { setOperationsDraft(null); invalidate(); toast.success(t("settings.egress.automationSaved")); },
+    onSuccess: (saved) => {
+      queryClient.setQueryData(["egress-operations"], saved);
+      setOperationsDraft(null);
+      invalidate();
+      toast.success(t("settings.egress.automationSaved"));
+    },
     onError: showError,
   });
 
@@ -170,6 +176,9 @@ export function EgressAutomation({ scopes, scopeLabel }: { scopes: EgressScope[]
 
         {operationsQuery.isError ? <ErrorState message={operationsQuery.error.message} onRetry={() => void operationsQuery.refetch()} /> : operationsQuery.isPending ? <LoadingState /> : (
           <div className="space-y-0">
+            <AutomationRow controlId="egress-auto-probe" label={t("settings.egress.autoProbe")} description={t("settings.egress.autoProbeHelp")}>
+              <div className="flex h-8 items-center"><Switch id="egress-auto-probe" checked={operationsForm.autoProbeEnabled} onCheckedChange={(autoProbeEnabled) => setOperationsDraft({ ...operationsForm, autoProbeEnabled })} /></div>
+            </AutomationRow>
             <AutomationRow controlId="egress-probe-provider" label={t("settings.egress.probeProvider")} description={t("settings.egress.probeProviderHelp")}>
               <Select value={operationsForm.probeProvider} onValueChange={(probeProvider: "ipinfo" | "cloudflare") => setOperationsDraft({ ...operationsForm, probeProvider })}>
                 <SelectTrigger id="egress-probe-provider" className="h-8 w-full"><SelectValue /></SelectTrigger>
@@ -179,7 +188,7 @@ export function EgressAutomation({ scopes, scopeLabel }: { scopes: EgressScope[]
                 </SelectContent>
               </Select>
             </AutomationRow>
-            <AutomationRow controlId="egress-probe-interval" label={t("settings.egress.probeInterval")} description={t("settings.egress.probeIntervalHelp")}>
+            <AutomationRow controlId="egress-probe-interval" label={t("settings.egress.probeInterval")} description={t(operationsForm.autoProbeEnabled ? "settings.egress.probeIntervalHelp" : "settings.egress.probeIntervalOffHelp")}>
               <IntervalInput id="egress-probe-interval" value={operationsForm.probeIntervalSeconds} unit={t("settings.units.seconds")} onChange={(probeIntervalSeconds) => setOperationsDraft({ ...operationsForm, probeIntervalSeconds })} />
             </AutomationRow>
             <AutomationRow controlId="egress-assignment-interval" label={t("settings.egress.assignmentInterval")} description={t("settings.egress.assignmentIntervalHelp")}>

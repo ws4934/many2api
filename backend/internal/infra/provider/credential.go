@@ -133,6 +133,7 @@ type CredentialSeed struct {
 	ConsoleAPIKeyID         string
 	ConsoleWorkOSSession    string
 	ExpiresAt               time.Time
+	EgressNodeID            uint64
 	WebNSFWEnabledAt        *time.Time
 	WebTermsAcceptedAt      *time.Time
 	WebTermsAcceptedVersion int

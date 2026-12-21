@@ -14,6 +14,7 @@ import (
 )
 
 type operationsConfigRequest struct {
+	AutoProbeEnabled          *bool                                `json:"autoProbeEnabled"`
 	ProbeProvider             string                               `json:"probeProvider"`
 	ProbeIntervalSeconds      int                                  `json:"probeIntervalSeconds"`
 	AutoAssignEnabled         bool                                 `json:"autoAssignEnabled"`
@@ -28,6 +29,7 @@ type operationsFallbackRequest struct {
 }
 
 type operationsConfigResponse struct {
+	AutoProbeEnabled          bool                                  `json:"autoProbeEnabled"`
 	ProbeProvider             string                                `json:"probeProvider"`
 	ProbeIntervalSeconds      int                                   `json:"probeIntervalSeconds"`
 	AutoAssignEnabled         bool                                  `json:"autoAssignEnabled"`
@@ -44,7 +46,8 @@ type operationsFallbackResponse struct {
 
 func (value operationsConfigRequest) input() (egressapp.OperationsConfigInput, error) {
 	result := egressapp.OperationsConfigInput{
-		ProbeProvider: egressdomain.ProbeProvider(strings.TrimSpace(value.ProbeProvider)), ProbeIntervalSeconds: value.ProbeIntervalSeconds, AutoAssignEnabled: value.AutoAssignEnabled,
+		AutoProbeEnabled: value.AutoProbeEnabled,
+		ProbeProvider:    egressdomain.ProbeProvider(strings.TrimSpace(value.ProbeProvider)), ProbeIntervalSeconds: value.ProbeIntervalSeconds, AutoAssignEnabled: value.AutoAssignEnabled,
 		AutoBalanceEnabled: value.AutoBalanceEnabled, AssignmentIntervalSeconds: value.AssignmentIntervalSeconds,
 	}
 	if value.Fallbacks == nil {
@@ -78,7 +81,8 @@ func newOperationsConfigResponse(value egressdomain.OperationsConfig) operations
 		fallbacks[string(scope)] = item
 	}
 	return operationsConfigResponse{
-		ProbeProvider: string(value.ProbeProvider.Normalized()), ProbeIntervalSeconds: value.ProbeIntervalSeconds, AutoAssignEnabled: value.AutoAssignEnabled,
+		AutoProbeEnabled: !value.AutoProbeDisabled,
+		ProbeProvider:    string(value.ProbeProvider.Normalized()), ProbeIntervalSeconds: value.ProbeIntervalSeconds, AutoAssignEnabled: value.AutoAssignEnabled,
 		AutoBalanceEnabled: value.AutoBalanceEnabled, AssignmentIntervalSeconds: value.AssignmentIntervalSeconds,
 		Fallbacks: fallbacks, UpdatedAt: value.UpdatedAt,
 	}

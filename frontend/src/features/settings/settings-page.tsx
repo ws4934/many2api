@@ -47,6 +47,8 @@ export function SettingsPage() {
   const snapshot = settingsQuery.data;
   const loading = settingsQuery.isPending;
   const draftClearanceMode = form.watch("providerWeb.clearanceMode");
+  const passwordConfigured = snapshot?.config.providerMuse.registration.omnimailPasswordConfigured;
+  const clearPassword = form.watch("providerMuse.registration.clearOmnimailPassword");
   const activeClearanceMode = snapshot?.config.providerWeb.clearanceMode ?? draftClearanceMode;
   const buildClientVersion = form.watch("providerBuild.clientVersion");
   const buildUserAgent = form.watch("providerBuild.userAgent");
@@ -61,7 +63,7 @@ export function SettingsPage() {
   };
 
   return (
-    <form className="w-full space-y-5" onSubmit={form.handleSubmit((values) => updateMutation.mutate(values))}>
+    <form className="w-full space-y-5" onSubmit={form.handleSubmit((values) => updateMutation.mutate(values, { onSettled: updateMutation.reset }))}>
       <header className="relative sticky top-12 z-30 -mx-2 flex min-h-12 items-center justify-between gap-3 bg-background px-2 py-2 lg:top-20 lg:z-40 lg:before:pointer-events-none lg:before:absolute lg:before:inset-x-0 lg:before:-top-[100vh] lg:before:h-[100vh] lg:before:bg-background lg:before:content-['']">
         <div className="min-w-0">
           <h1 className="text-xl font-medium">{t("settings.title")}</h1>
@@ -139,7 +141,7 @@ export function SettingsPage() {
               <SettingsField controlId="web-free-video-duration-cap" label={t("settings.web.freeVideoDurationCap")} description={t("settings.web.freeVideoDurationCapHelp")} error={form.formState.errors.providerWeb?.freeVideoDurationCap?.message}><Input id="web-free-video-duration-cap" type="number" min={1} max={15} {...form.register("providerWeb.freeVideoDurationCap", { valueAsNumber: true })} /></SettingsField>
               <SettingsField controlId="web-recovery-base" label={t("settings.web.recoveryBackoffBase")} description={t("settings.web.recoveryBackoffBaseHelp")} error={form.formState.errors.providerWeb?.recoveryBackoffBase?.message}><Controller control={form.control} name="providerWeb.recoveryBackoffBase" render={({ field }) => <DurationInput id="web-recovery-base" value={field.value} onChange={field.onChange} />} /></SettingsField>
               <SettingsField controlId="web-recovery-max" label={t("settings.web.recoveryBackoffMax")} description={t("settings.web.recoveryBackoffMaxHelp")} error={form.formState.errors.providerWeb?.recoveryBackoffMax?.message}><Controller control={form.control} name="providerWeb.recoveryBackoffMax" render={({ field }) => <DurationInput id="web-recovery-max" value={field.value} onChange={field.onChange} />} /></SettingsField>
-              <SettingsField controlId="web-nsfw" label={t("settings.web.allowNSFW")} description={t("settings.web.allowNSFWHelp")}><Controller control={form.control} name="providerWeb.allowNSFW" render={({ field }) => <div className="flex h-8 items-center"><Switch id="web-nsfw" checked={field.value} onCheckedChange={field.onChange} /></div>} /></SettingsField>
+              <SettingsField controlId="web-nsfw" label={t("settings.web.allowNSFW")} description={t("settings.web.allowNSFWHelp")}><Controller control={form.control} name="providerWeb.allowNSFW" render={({ field }) => <div className="flex h-8 items-center"><Switch id="web-nsfw" checked={field.value ?? false} onCheckedChange={field.onChange} /></div>} /></SettingsField>
             </div>
           </SettingsSection>
           </SettingsPane>
@@ -161,7 +163,7 @@ export function SettingsPage() {
               <SettingsField controlId="chatgpt-default-image-model" label={t("settingsChatGPT.defaultImageModel")} description={t("settingsChatGPT.defaultImageModelHelp")} error={form.formState.errors.providerChatGPT?.defaultImageModel?.message}><Input id="chatgpt-default-image-model" {...form.register("providerChatGPT.defaultImageModel")} /></SettingsField>
               <SettingsField controlId="chatgpt-output-token-limit" label={t("settingsChatGPT.outputTokenLimit")} description={t("settingsChatGPT.outputTokenLimitHelp")} error={form.formState.errors.providerChatGPT?.outputTokenLimit?.message}><Input id="chatgpt-output-token-limit" type="number" min={1} max={131_072} {...form.register("providerChatGPT.outputTokenLimit", { valueAsNumber: true })} /></SettingsField>
               <SettingsField controlId="chatgpt-vision-tokens" label={t("settingsChatGPT.visionTokens")} description={t("settingsChatGPT.visionTokensHelp")} error={form.formState.errors.providerChatGPT?.visionTokens?.message}><Input id="chatgpt-vision-tokens" type="number" min={0} max={100_000} {...form.register("providerChatGPT.visionTokens", { valueAsNumber: true })} /></SettingsField>
-              <SettingsField controlId="chatgpt-cloudflare-clearance" label={t("settingsChatGPT.cloudflareClearance")} description={t("settingsChatGPT.cloudflareClearanceHelp")}><Controller control={form.control} name="providerChatGPT.cloudflareClearance" render={({ field }) => <div className="flex h-8 items-center"><Switch id="chatgpt-cloudflare-clearance" checked={field.value} onCheckedChange={field.onChange} /></div>} /></SettingsField>
+              <SettingsField controlId="chatgpt-cloudflare-clearance" label={t("settingsChatGPT.cloudflareClearance")} description={t("settingsChatGPT.cloudflareClearanceHelp")}><Controller control={form.control} name="providerChatGPT.cloudflareClearance" render={({ field }) => <div className="flex h-8 items-center"><Switch id="chatgpt-cloudflare-clearance" checked={field.value ?? false} onCheckedChange={field.onChange} /></div>} /></SettingsField>
             </div>
           </SettingsSection>
           </SettingsPane>
@@ -187,6 +189,51 @@ export function SettingsPage() {
                   <SettingsField controlId="muse-max-pages" label={t("settingsMuse.maxPages")} description={t("settingsMuse.maxPagesHelp")} error={form.formState.errors.providerMuse?.maxPages?.message}><Input id="muse-max-pages" type="number" min={1} max={16} {...form.register("providerMuse.maxPages", { valueAsNumber: true })} /></SettingsField>
                 </>
               )}
+              <div className="mt-6 space-y-0 border-t pt-5">
+                <p className="mb-3 text-sm font-medium text-foreground">{t("settingsMuse.registrationTitle")}</p>
+                <SettingsField controlId="muse-reg-email-provider" label={t("settingsMuse.emailProvider")} description={t("settingsMuse.emailProviderHelp")} error={form.formState.errors.providerMuse?.registration?.emailProvider?.message}>
+                  <Controller control={form.control} name="providerMuse.registration.emailProvider" render={({ field }) => (
+                    <Select value={field.value ?? "manual"} onValueChange={field.onChange}>
+                      <SelectTrigger id="muse-reg-email-provider" className="w-full sm:w-64"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="manual">{t("settingsMuse.emailProviderManual")}</SelectItem>
+                        <SelectItem value="omnimail">{t("settingsMuse.emailProviderOmniMail")}</SelectItem>
+                        <SelectItem value="icloud">{t("settingsMuse.emailProviderICloud")}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  )} />
+                </SettingsField>
+                <SettingsField controlId="muse-reg-omnimail-base" label={t("settingsMuse.omnimailBaseURL")} description={t("settingsMuse.omnimailBaseURLHelp")} error={form.formState.errors.providerMuse?.registration?.omnimailBaseURL?.message}><Input id="muse-reg-omnimail-base" type="url" placeholder="https://mail.example.com" {...form.register("providerMuse.registration.omnimailBaseURL")} /></SettingsField>
+                <SettingsField controlId="muse-reg-omnimail-email" label={t("settingsMuse.omnimailEmail")} error={form.formState.errors.providerMuse?.registration?.omnimailEmail?.message}><Input id="muse-reg-omnimail-email" autoComplete="off" {...form.register("providerMuse.registration.omnimailEmail")} /></SettingsField>
+                <SettingsField controlId="muse-reg-omnimail-password" label={t("settingsMuse.omnimailPassword")}
+                  description={passwordConfigured ? t("settingsMuse.passwordHelp") : undefined}
+                  error={form.formState.errors.providerMuse?.registration?.omnimailPassword?.message}>
+                  <Input id="muse-reg-omnimail-password" type="password" autoComplete="new-password" readOnly={clearPassword}
+                    placeholder={passwordConfigured ? t(clearPassword ? "settingsMuse.passwordPendingClear" : "settingsMuse.passwordSaved") : undefined}
+                    {...form.register("providerMuse.registration.omnimailPassword")} />
+                  {passwordConfigured ? (
+                    <label className="mt-2 flex items-center gap-2 text-xs">
+                      <input type="checkbox" {...form.register("providerMuse.registration.clearOmnimailPassword", {
+                        onChange: (event) => {
+                          if (event.target.checked) form.setValue("providerMuse.registration.omnimailPassword", "", { shouldValidate: true });
+                        },
+                      })} />
+                      {t("settingsMuse.clearPassword")}
+                    </label>
+                  ) : null}
+                </SettingsField>
+                <SettingsField controlId="muse-reg-omnimail-domain" label={t("settingsMuse.omnimailDomain")} description={t("settingsMuse.omnimailDomainHelp")} error={form.formState.errors.providerMuse?.registration?.omnimailDomain?.message}><Input id="muse-reg-omnimail-domain" placeholder="example.com" {...form.register("providerMuse.registration.omnimailDomain")} /></SettingsField>
+                <SettingsField controlId="muse-reg-icloud-forward" label={t("settingsMuse.icloudForwardMailbox")} description={t("settingsMuse.icloudForwardMailboxHelp")} error={form.formState.errors.providerMuse?.registration?.icloudForwardMailbox?.message}><Input id="muse-reg-icloud-forward" placeholder="mailbox@example.com" {...form.register("providerMuse.registration.icloudForwardMailbox")} /></SettingsField>
+                <SettingsField controlId="muse-reg-icloud-account" label={t("settingsMuse.icloudAccountID")} description={t("settingsMuse.icloudAccountIDHelp")} error={form.formState.errors.providerMuse?.registration?.icloudAccountID?.message}><Input id="muse-reg-icloud-account" {...form.register("providerMuse.registration.icloudAccountID")} /></SettingsField>
+                <SettingsField controlId="muse-reg-invite-codes" label={t("settingsMuse.inviteCodes")} description={t("settingsMuse.inviteCodesHelp")} error={form.formState.errors.providerMuse?.registration?.inviteCodes?.message}><Textarea id="muse-reg-invite-codes" rows={3} placeholder={"0NOSWJ\nABC123"} {...form.register("providerMuse.registration.inviteCodes")} /></SettingsField>
+                <SettingsField controlId="muse-reg-lang" label={t("settingsMuse.defaultLang")} error={form.formState.errors.providerMuse?.registration?.defaultLang?.message}><Input id="muse-reg-lang" placeholder="en-SG" {...form.register("providerMuse.registration.defaultLang")} /></SettingsField>
+                <SettingsField controlId="muse-reg-region" label={t("settingsMuse.defaultRegion")} error={form.formState.errors.providerMuse?.registration?.defaultRegion?.message}><Input id="muse-reg-region" placeholder="SG" {...form.register("providerMuse.registration.defaultRegion")} /></SettingsField>
+                <SettingsField controlId="muse-reg-otp-timeout" label={t("settingsMuse.otpTimeout")} error={form.formState.errors.providerMuse?.registration?.otpTimeout?.message}><Controller control={form.control} name="providerMuse.registration.otpTimeout" render={({ field }) => <DurationInput id="muse-reg-otp-timeout" value={field.value} onChange={field.onChange} />} /></SettingsField>
+                <SettingsField controlId="muse-reg-session-ttl" label={t("settingsMuse.sessionTTL")} error={form.formState.errors.providerMuse?.registration?.sessionTTL?.message}><Controller control={form.control} name="providerMuse.registration.sessionTTL" render={({ field }) => <DurationInput id="muse-reg-session-ttl" value={field.value} onChange={field.onChange} />} /></SettingsField>
+                <SettingsField controlId="muse-reg-max-concurrent" label={t("settingsMuse.maxConcurrent")} description={t("settingsMuse.maxConcurrentHelp")} error={form.formState.errors.providerMuse?.registration?.maxConcurrent?.message}><Input id="muse-reg-max-concurrent" type="number" min={0} max={16} {...form.register("providerMuse.registration.maxConcurrent", { valueAsNumber: true })} /></SettingsField>
+                <SettingsField controlId="muse-reg-falco" label={t("settingsMuse.falcoEnabled")} description={t("settingsMuse.falcoEnabledHelp")}><Controller control={form.control} name="providerMuse.registration.falcoEnabled" render={({ field }) => <div className="flex h-8 items-center"><Switch id="muse-reg-falco" checked={field.value ?? false} onCheckedChange={field.onChange} /></div>} /></SettingsField>
+                <SettingsField controlId="muse-reg-caa" label={t("settingsMuse.caaEnabled")} description={t("settingsMuse.caaEnabledHelp")}><Controller control={form.control} name="providerMuse.registration.caaEnabled" render={({ field }) => <div className="flex h-8 items-center"><Switch id="muse-reg-caa" checked={field.value ?? false} onCheckedChange={field.onChange} /></div>} /></SettingsField>
+              </div>
             </div>
           </SettingsSection>
           </SettingsPane>
@@ -228,7 +275,7 @@ export function SettingsPage() {
             <div className="space-y-0">
               <SettingsField controlId="egress-clearance-mode" className="sm:col-span-2" label={t("settings.web.clearanceMode")} description={t("settings.web.clearanceModeHelp")} error={form.formState.errors.providerWeb?.clearanceMode?.message}>
                 <Controller control={form.control} name="providerWeb.clearanceMode" render={({ field }) => (
-                  <Tabs value={field.value} onValueChange={field.onChange}>
+                  <Tabs value={field.value ?? "manual"} onValueChange={field.onChange}>
                     <TabsList id="egress-clearance-mode" className="grid w-full grid-cols-3 bg-muted/55">
                       <TabsTrigger value="manual" className="font-normal">{t("settings.web.clearanceManual")}</TabsTrigger>
                       <TabsTrigger value="flaresolverr" className="font-normal">{t("settings.web.clearanceFlareSolverr")}</TabsTrigger>
@@ -350,10 +397,10 @@ export function SettingsPage() {
                   );
                 }} />
               </SettingsField>
-              <SettingsField controlId="routing-prefer-free-build" label={t("settings.routing.preferFreeBuild")} description={t("settings.routing.preferFreeBuildHelp")}><Controller control={form.control} name="routing.preferFreeBuild" render={({ field }) => <div className="flex h-9 items-center"><Switch id="routing-prefer-free-build" checked={field.value} onCheckedChange={field.onChange} /></div>} /></SettingsField>
-              <SettingsField controlId="routing-mark-build-chat-denied-as-reauth" label={t("settings.routing.markBuildChatDeniedAsReauth")} description={t("settings.routing.markBuildChatDeniedAsReauthHelp")}><Controller control={form.control} name="routing.markBuildChatDeniedAsReauth" render={({ field }) => <div className="flex h-9 items-center"><Switch id="routing-mark-build-chat-denied-as-reauth" checked={field.value} onCheckedChange={field.onChange} /></div>} /></SettingsField>
-              <SettingsField controlId="routing-account-isolated-connections" label={t("settings.routing.accountIsolatedConnections")} description={t("settings.routing.accountIsolatedConnectionsHelp")}><Controller control={form.control} name="routing.accountIsolatedConnections" render={({ field }) => <div className="flex h-9 items-center"><Switch id="routing-account-isolated-connections" checked={field.value} onCheckedChange={field.onChange} /></div>} /></SettingsField>
-              <SettingsField controlId="routing-segmented-selector-enabled" label={t("settingsRoutingSegmented.enabled")} description={t("settingsRoutingSegmented.enabledHelp")}><Controller control={form.control} name="routing.segmentedSelector.enabled" render={({ field }) => <div className="flex h-9 items-center"><Switch id="routing-segmented-selector-enabled" checked={field.value} onCheckedChange={field.onChange} /></div>} /></SettingsField>
+              <SettingsField controlId="routing-prefer-free-build" label={t("settings.routing.preferFreeBuild")} description={t("settings.routing.preferFreeBuildHelp")}><Controller control={form.control} name="routing.preferFreeBuild" render={({ field }) => <div className="flex h-9 items-center"><Switch id="routing-prefer-free-build" checked={field.value ?? false} onCheckedChange={field.onChange} /></div>} /></SettingsField>
+              <SettingsField controlId="routing-mark-build-chat-denied-as-reauth" label={t("settings.routing.markBuildChatDeniedAsReauth")} description={t("settings.routing.markBuildChatDeniedAsReauthHelp")}><Controller control={form.control} name="routing.markBuildChatDeniedAsReauth" render={({ field }) => <div className="flex h-9 items-center"><Switch id="routing-mark-build-chat-denied-as-reauth" checked={field.value ?? false} onCheckedChange={field.onChange} /></div>} /></SettingsField>
+              <SettingsField controlId="routing-account-isolated-connections" label={t("settings.routing.accountIsolatedConnections")} description={t("settings.routing.accountIsolatedConnectionsHelp")}><Controller control={form.control} name="routing.accountIsolatedConnections" render={({ field }) => <div className="flex h-9 items-center"><Switch id="routing-account-isolated-connections" checked={field.value ?? false} onCheckedChange={field.onChange} /></div>} /></SettingsField>
+              <SettingsField controlId="routing-segmented-selector-enabled" label={t("settingsRoutingSegmented.enabled")} description={t("settingsRoutingSegmented.enabledHelp")}><Controller control={form.control} name="routing.segmentedSelector.enabled" render={({ field }) => <div className="flex h-9 items-center"><Switch id="routing-segmented-selector-enabled" checked={field.value ?? false} onCheckedChange={field.onChange} /></div>} /></SettingsField>
               <SettingsField controlId="routing-segmented-min-candidates" label={t("settingsRoutingSegmented.minCandidates")} description={t("settingsRoutingSegmented.minCandidatesHelp")} error={form.formState.errors.routing?.segmentedSelector?.minCandidates?.message}><Input id="routing-segmented-min-candidates" type="number" min={100} max={1_000_000} disabled={!segmentedSelectorEnabled} {...form.register("routing.segmentedSelector.minCandidates", { valueAsNumber: true })} /></SettingsField>
               <SettingsField controlId="routing-segmented-window-size" label={t("settingsRoutingSegmented.windowSize")} description={t("settingsRoutingSegmented.windowSizeHelp")} error={form.formState.errors.routing?.segmentedSelector?.windowSize?.message}><Input id="routing-segmented-window-size" type="number" min={8} max={256} disabled={!segmentedSelectorEnabled} {...form.register("routing.segmentedSelector.windowSize", { valueAsNumber: true })} /></SettingsField>
             </div>

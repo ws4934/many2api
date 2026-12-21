@@ -116,6 +116,24 @@ export const settingsSchema = z.object({
     useBrowser: z.boolean(),
     browserURL: z.string().trim().max(2048).refine((value) => value === "" || validHTTPURL(value)),
     maxPages: z.number().int().min(1).max(16),
+    registration: z.object({
+      emailProvider: z.enum(["manual", "omnimail", "icloud"]),
+      omnimailBaseURL: z.string().trim().max(2048).refine((value) => value === "" || validHTTPURL(value)),
+      omnimailEmail: z.string().trim().max(320),
+      omnimailPassword: z.string().max(512),
+      clearOmnimailPassword: z.boolean().optional(),
+      omnimailDomain: z.string().trim().max(255),
+      icloudForwardMailbox: z.string().trim().max(320),
+      icloudAccountID: z.string().trim().max(160),
+      inviteCodes: z.string().trim().max(8192),
+      defaultLang: z.string().trim().max(32),
+      defaultRegion: z.string().trim().max(16),
+      otpTimeout: durationSchema.refine((value) => durationSeconds(value) >= 30 && durationSeconds(value) <= 15 * 60),
+      sessionTTL: durationSchema.refine((value) => durationSeconds(value) >= 60 && durationSeconds(value) <= 2 * 3600),
+      maxConcurrent: z.number().int().min(0).max(16),
+      falcoEnabled: z.boolean(),
+      caaEnabled: z.boolean(),
+    }),
   }),
   batch: z.object({
     importConcurrency: positiveInteger.max(50),
@@ -186,6 +204,18 @@ export const settingsSchema = z.object({
 
 export type SettingsForm = z.infer<typeof settingsSchema>;
 
+export function registrationForm(reg: SettingsConfigDTO["providerMuse"]["registration"]) {
+  const provider = reg.emailProvider.trim().toLowerCase();
+  return {
+    ...reg,
+    emailProvider: (provider === "icloud" || provider === "private" ? "icloud" : provider === "omnimail" ? "omnimail" : "manual") as "manual" | "omnimail" | "icloud",
+    omnimailPassword: "",
+    clearOmnimailPassword: false,
+    otpTimeout: parseDuration(!reg.otpTimeout || reg.otpTimeout === "0s" ? "3m" : reg.otpTimeout),
+    sessionTTL: parseDuration(!reg.sessionTTL || reg.sessionTTL === "0s" ? "20m" : reg.sessionTTL),
+  };
+}
+
 export function toSettingsForm(config: SettingsConfigDTO): SettingsForm {
   return {
     server: config.server,
@@ -202,7 +232,10 @@ export function toSettingsForm(config: SettingsConfigDTO): SettingsForm {
     providerChatGPT: config.providerChatGPT,
     providerAdobe: { ...config.providerAdobe, timeout: parseDuration(config.providerAdobe.timeout) },
     // The backend stores 0 for the default of 2 pages.
-    providerMuse: { ...config.providerMuse, maxPages: config.providerMuse.maxPages || 2 },
+    providerMuse: {
+      ...config.providerMuse, maxPages: config.providerMuse.maxPages || 2,
+      registration: registrationForm(config.providerMuse.registration),
+    },
     batch: { ...config.batch, randomDelay: parseDurationMilliseconds(config.batch.randomDelay) },
     media: {
       maxImageCount: config.media.maxImageCount, maxImageSize: parseByteSize(config.media.maxImageBytes), maxTotalSize: parseByteSize(config.media.maxTotalBytes),
@@ -255,7 +288,15 @@ export function toSettingsDTO(config: SettingsForm): SettingsConfigDTO {
     providerConsole: { ...config.providerConsole, chatTimeout: formatDuration(config.providerConsole.chatTimeout), streamIdleTimeout: formatDuration(config.providerConsole.streamIdleTimeout) },
     providerChatGPT: config.providerChatGPT,
     providerAdobe: { ...config.providerAdobe, timeout: formatDuration(config.providerAdobe.timeout) },
-    providerMuse: config.providerMuse,
+    providerMuse: {
+      ...config.providerMuse,
+      registration: {
+        ...config.providerMuse.registration,
+        omnimailPassword: config.providerMuse.registration.omnimailPassword || undefined,
+        otpTimeout: formatDuration(config.providerMuse.registration.otpTimeout),
+        sessionTTL: formatDuration(config.providerMuse.registration.sessionTTL),
+      },
+    },
     batch: { ...config.batch, randomDelay: `${config.batch.randomDelay}ms` },
     media: {
       maxImageCount: config.media.maxImageCount, maxImageBytes: byteSizeBytes(config.media.maxImageSize), maxTotalBytes: byteSizeBytes(config.media.maxTotalSize),

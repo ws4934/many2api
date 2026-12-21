@@ -47,6 +47,7 @@ var schemaModels = []any{
 	&mediaAssetModel{},
 	&mediaUploadTicketModel{},
 	&runtimeSettingsModel{},
+	&emailPoolEntryModel{},
 }
 
 var schemaIndexes = []string{

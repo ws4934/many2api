@@ -699,6 +699,66 @@ func TestEgressOperationsRejectsManualBindingsToDisabledOrDirectNodes(t *testing
 	}
 }
 
+func TestEgressAutoProbePolicy(t *testing.T) {
+	ctx := context.Background()
+	nodes := NewEgressRepository(openTestDatabase(t))
+	cipher := egressOperationsCipher(t)
+	service := egressapp.NewService(nodes, cipher, "test-browser")
+	service.SetNodeProber(egressProbeStub{result: egress.ProbeResult{
+		Status: egress.ProbeStatusHealthy, TestedAt: time.Now().UTC(), ExitIP: "192.0.2.1",
+	}})
+	config, err := service.OperationsConfig(ctx)
+	if err != nil || config.AutoProbeDisabled {
+		t.Fatalf("default config = %+v, err=%v", config, err)
+	}
+	save := func(enabled *bool) {
+		t.Helper()
+		if _, err := service.UpdateOperationsConfig(ctx, egressapp.OperationsConfigInput{
+			AutoProbeEnabled: enabled, ProbeIntervalSeconds: 900, AssignmentIntervalSeconds: 300,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(new(false))
+	save(nil) // A client without the new field must not undo the opt-out.
+	config, err = service.OperationsConfig(ctx)
+	if err != nil || !config.AutoProbeDisabled {
+		t.Fatalf("saved config = %+v, err=%v", config, err)
+	}
+	createDue := func(name string) uint64 {
+		t.Helper()
+		proxy, err := cipher.Encrypt("http://" + name + ".example:8080")
+		if err != nil {
+			t.Fatal(err)
+		}
+		node, err := nodes.CreateEgressNode(ctx, egress.Node{
+			Name: name, Scope: egress.ScopeBuild, Enabled: true, EncryptedProxyURL: proxy,
+			Health: 1, ProbeStatus: egress.ProbeStatusUnknown,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return node.ID
+	}
+	manual, scheduled := createDue("manual"), createDue("scheduled")
+	if err := service.RunMaintenance(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if node, err := nodes.GetEgressNode(ctx, manual); err != nil || node.LastProbedAt != nil {
+		t.Fatalf("unexpected automatic probe: %+v, err=%v", node, err)
+	}
+	if result, err := service.TestNode(ctx, manual); err != nil || result.Status != egress.ProbeStatusHealthy {
+		t.Fatalf("manual probe = %+v, err=%v", result, err)
+	}
+	save(new(true))
+	if err := service.RunMaintenance(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if node, err := nodes.GetEgressNode(ctx, scheduled); err != nil || node.LastProbedAt == nil || node.ProbeStatus != egress.ProbeStatusHealthy {
+		t.Fatalf("automatic probe did not resume: %+v, err=%v", node, err)
+	}
+}
+
 func TestEgressOperationsPersistsProbeResult(t *testing.T) {
 	ctx := context.Background()
 	database := openTestDatabase(t)

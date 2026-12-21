@@ -1,0 +1,114 @@
+package musereg
+
+import (
+	"time"
+
+	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
+	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
+)
+
+// Provider diagnostics can contain signed URLs, raw responses and contact
+// details. Only local state transitions belong in the admin session history.
+func discardProviderLog(string) {}
+
+type sessionEvent struct {
+	At    time.Time `json:"at"`
+	State string    `json:"state"`
+}
+
+var eventLabels = map[string]string{
+	"awaiting_otp":       "等待验证码",
+	"auto_waiting":       "等待验证码",
+	"confirming":         "正在确认",
+	"done":               "会话已完成",
+	"cancelled":          "会话已取消",
+	"blocked":            "请求被拒绝",
+	"failed":             "会话失败",
+	"muse_resend_failed": "验证码重发失败",
+}
+
+var errorMessages = map[string]string{
+	"otp_invalid":              "验证码无效或已过期",
+	"otp_timeout":              "等待验证码超时",
+	"geo_blocked":              "账号未通过地区或年龄验证",
+	"registration_blocked":     "Muse 拒绝了注册请求",
+	"invalid_request":          "账号资料未通过验证",
+	"account_state_failed":     "账号状态已变更或无法读取，请核对账号信息",
+	"account_save_failed":      "本地账号保存失败，请先核对账号状态，不要重复提交",
+	"muse_resend_failed":       "未能确认验证码是否重发，请先核对邮箱",
+	"muse_registration_failed": "未能完成注册，请先核对账号状态",
+	"muse_rebind_failed":       "未能确认换绑结果，请先核对账号的绑定邮箱",
+}
+
+func terminal(status string) bool {
+	switch status {
+	case "done", "failed", "blocked", "cancelled":
+		return true
+	}
+	return false
+}
+
+// Apply the same allowlist on read (including old encrypted records) and
+// before storage. No partial result is exposed if the account write failed.
+func (p *sessionPayload) stripPrivateData() {
+	if p.Status == "cancelled" || p.Status == "done" {
+		p.ErrorCode = ""
+	} else if errorMessages[p.ErrorCode] == "" && (p.ErrorCode != "" || p.Status == "failed" || p.Status == "blocked") {
+		p.ErrorCode = "muse_registration_failed"
+		if p.Kind == "rebind" {
+			p.ErrorCode = "muse_rebind_failed"
+		}
+	}
+	if !terminal(p.Status) {
+		p.Result, p.RebindResult = nil, nil
+		return
+	}
+
+	summary := sessionPayload{
+		Binding: p.Binding,
+		Kind:    p.Kind, Status: p.Status, AccountID: p.AccountID, EmailProvider: p.EmailProvider,
+		Reg:       &museregister.RegistrationState{Email: p.Reg.Email},
+		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, Events: p.Events, ErrorCode: p.ErrorCode,
+	}
+	if p.Status == "done" {
+		summary.Result = p.Result
+		if summary.Result == nil && p.RebindResult != nil {
+			summary.Result = p.RebindResult
+			summary.Result.Email = p.RebindResult.BoundEmail
+		}
+		if summary.Result != nil {
+			summary.Result.AccountID = p.AccountID
+			summary.Result.AccountCreated = p.AccountCreated || summary.Result.AccountCreated
+		}
+	}
+	*p = summary
+}
+
+func (p *sessionPayload) recordEvent() {
+	state := p.Status
+	if p.ErrorCode == "muse_resend_failed" {
+		state = p.ErrorCode
+	}
+	if eventLabels[state] == "" || (len(p.Events) > 0 && p.Events[len(p.Events)-1].State == state) {
+		return
+	}
+	p.Events = append(p.Events, sessionEvent{At: p.UpdatedAt, State: state})
+	if len(p.Events) > 200 {
+		p.Events = p.Events[len(p.Events)-200:]
+	}
+}
+
+func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) SessionView {
+	logs := make([]string, 0, len(p.Events))
+	for _, event := range p.Events {
+		if label := eventLabels[event.State]; label != "" {
+			logs = append(logs, "["+event.At.Format("15:04:05")+"] "+label)
+		}
+	}
+	return SessionView{
+		SessionID: session.ID, Kind: p.Kind, AccountID: p.AccountID, State: p.Status,
+		Email: p.Reg.Email, Mailbox: p.Reg.Mailbox, EmailProvider: p.EmailProvider,
+		ExpiresAt: session.ExpiresAt, Logs: logs, Result: p.Result,
+		ErrorCode: p.ErrorCode, ErrorMessage: errorMessages[p.ErrorCode],
+	}
+}

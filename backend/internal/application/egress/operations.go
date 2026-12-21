@@ -87,6 +87,7 @@ type ProbeBatchResult struct {
 }
 
 type OperationsConfigInput struct {
+	AutoProbeEnabled          *bool // Omitted by older clients: preserve the saved policy.
 	ProbeProvider             domain.ProbeProvider
 	ProbeIntervalSeconds      int
 	AutoAssignEnabled         bool
@@ -410,8 +411,13 @@ func (s *Service) UpdateOperationsConfig(ctx context.Context, input OperationsCo
 			return domain.OperationsConfig{}, err
 		}
 	}
+	disabled := current.AutoProbeDisabled
+	if input.AutoProbeEnabled != nil {
+		disabled = !*input.AutoProbeEnabled
+	}
 	saved, err := operations.SaveEgressOperationsConfig(ctx, domain.OperationsConfig{
-		ProbeProvider: probeProvider, ProbeIntervalSeconds: input.ProbeIntervalSeconds, AutoAssignEnabled: input.AutoAssignEnabled,
+		AutoProbeDisabled: disabled,
+		ProbeProvider:     probeProvider, ProbeIntervalSeconds: input.ProbeIntervalSeconds, AutoAssignEnabled: input.AutoAssignEnabled,
 		AutoBalanceEnabled: input.AutoBalanceEnabled, AssignmentIntervalSeconds: input.AssignmentIntervalSeconds,
 		Fallbacks: fallbacks, UpdatedAt: time.Now().UTC(),
 	})

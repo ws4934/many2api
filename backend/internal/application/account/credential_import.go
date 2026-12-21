@@ -328,7 +328,7 @@ func (s *Service) credentialFromSeed(seed provider.CredentialSeed) (accountdomai
 	if definition.Profile.DefaultMaxConcurrent > 0 {
 		maxConcurrent = definition.Profile.DefaultMaxConcurrent
 	}
-	value := accountdomain.Credential{Provider: providerValue, AuthType: authType, WebTier: seed.WebTier, Name: seed.Name, Email: seed.Email, UserID: seed.UserID, TeamID: seed.TeamID, SourceKey: sourceKey, OIDCClientID: seed.OIDCClientID, EncryptedAccessToken: accessEncrypted, EncryptedRefreshToken: refreshEncrypted, EncryptedCloudflareCookie: cloudflareEncrypted, EncryptedState: stateEncrypted, Plan: seed.Plan, ExpiresAt: seed.ExpiresAt, Enabled: true, AuthStatus: accountdomain.AuthStatusActive, Priority: accountdomain.DefaultPriority, MaxConcurrent: maxConcurrent, MinimumRemaining: accountdomain.DefaultMinimumRemaining, WebNSFWEnabledAt: seed.WebNSFWEnabledAt, WebTermsAcceptedAt: seed.WebTermsAcceptedAt, WebTermsAcceptedVersion: seed.WebTermsAcceptedVersion, WebBirthDateSetAt: seed.WebBirthDateSetAt}
+	value := accountdomain.Credential{Provider: providerValue, AuthType: authType, WebTier: seed.WebTier, Name: seed.Name, Email: seed.Email, UserID: seed.UserID, TeamID: seed.TeamID, SourceKey: sourceKey, OIDCClientID: seed.OIDCClientID, EncryptedAccessToken: accessEncrypted, EncryptedRefreshToken: refreshEncrypted, EncryptedCloudflareCookie: cloudflareEncrypted, EncryptedState: stateEncrypted, Plan: seed.Plan, ExpiresAt: seed.ExpiresAt, EgressNodeID: seed.EgressNodeID, Enabled: true, AuthStatus: accountdomain.AuthStatusActive, Priority: accountdomain.DefaultPriority, MaxConcurrent: maxConcurrent, MinimumRemaining: accountdomain.DefaultMinimumRemaining, WebNSFWEnabledAt: seed.WebNSFWEnabledAt, WebTermsAcceptedAt: seed.WebTermsAcceptedAt, WebTermsAcceptedVersion: seed.WebTermsAcceptedVersion, WebBirthDateSetAt: seed.WebBirthDateSetAt}
 	value.BuildBotFlagSource = s.credentialMetadata(value).BuildBotFlagSource
 	if providerValue == accountdomain.ProviderConsole {
 		value.ConsoleAPIKeyID = strings.TrimSpace(seed.ConsoleAPIKeyID)
@@ -343,4 +343,14 @@ func (s *Service) credentialFromSeed(seed provider.CredentialSeed) (accountdomai
 		value.EgressIdentity = "sso_" + security.HashToken(seed.AccessToken)[:32]
 	}
 	return value, nil
+}
+
+// SaveRegisteredCredential persists a credential produced by a registration
+// flow (currently Muse). It reuses the same identity upsert and refresh wake-up
+// path as imported credentials.
+func (s *Service) SaveRegisteredCredential(ctx context.Context, seed provider.CredentialSeed) (accountdomain.Credential, bool, error) {
+	if seed.Provider == "" {
+		return accountdomain.Credential{}, false, fmt.Errorf("注册凭据缺少 Provider")
+	}
+	return s.persistSeed(ctx, seed)
 }

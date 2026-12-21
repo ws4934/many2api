@@ -43,6 +43,27 @@ type importRecord struct {
 	// Browser is the account's browser identity, exported so it survives a
 	// move to another instance.
 	Browser string `json:"browser,omitempty"`
+	// FRLToken/BoundEmail and Meta cookies allow rebind without re-registering
+	// when importing accounts exported by the Python/reference tool.
+	FRLToken   string `json:"frl_access_token,omitempty"`
+	BoundEmail string `json:"bound_email,omitempty"`
+}
+
+// metaCookies keeps Meta-domain cookies (auth.meta.com / .meta.com) separate
+// from the Muse cookie jar so Accounts Center rebind can reuse them.
+func metaCookies(jar []cookie) []cookie {
+	out := make([]cookie, 0, len(jar))
+	for _, c := range jar {
+		if c.Name == "" || c.Value == "" {
+			continue
+		}
+		domain := strings.ToLower(strings.TrimPrefix(c.Domain, "."))
+		if domain != "meta.com" && !strings.HasSuffix(domain, ".meta.com") {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // ParseImportedCredentials accepts a Cookie-Editor JSON export (one account),
@@ -83,11 +104,12 @@ func (a *Adapter) ParseImportedCredentials(data []byte) ([]provider.CredentialSe
 	}
 	seeds := make([]provider.CredentialSeed, 0, len(records))
 	for _, record := range records {
-		jar := record.Cookies
-		if len(jar) == 0 {
-			jar = parseCookieHeader(record.Cookie)
+		rawJar := record.Cookies
+		if len(rawJar) == 0 {
+			rawJar = parseCookieHeader(record.Cookie)
 		}
-		jar = museCookies(jar)
+		metaJar := metaCookies(rawJar)
+		jar := museCookies(rawJar)
 		sess := cookieValue(jar, cookieSession)
 		if sess == "" {
 			continue
@@ -102,8 +124,23 @@ func (a *Adapter) ParseImportedCredentials(data []byte) ([]provider.CredentialSe
 			SourceKey:   "muse:" + security.HashToken(sess)[:24],
 			AccessToken: encoded, RefreshToken: encoded,
 		}
+		state := map[string]string{}
 		if _, ok := identityByKey(record.Browser); ok {
-			seed.State = map[string]string{stateBrowser: record.Browser}
+			state[stateBrowser] = record.Browser
+		}
+		if token := strings.TrimSpace(record.FRLToken); token != "" {
+			state["frl_access_token"] = token
+		}
+		if bound := strings.TrimSpace(record.BoundEmail); bound != "" {
+			state["bound_email"] = bound
+		}
+		if len(metaJar) > 0 {
+			if encodedMeta, err := json.Marshal(metaJar); err == nil {
+				state["meta_cookies"] = string(encodedMeta)
+			}
+		}
+		if len(state) > 0 {
+			seed.State = state
 		}
 		seeds = append(seeds, seed)
 	}
@@ -211,7 +248,15 @@ func (a *Adapter) MarshalCredentials(values []provider.CredentialSeed) ([]byte, 
 		if err != nil {
 			return nil, err
 		}
-		encoded, err := json.Marshal(importRecord{Cookies: jar, Name: seed.Name, Email: seed.Email, Browser: seed.State[stateBrowser]})
+		var metaJar []cookie
+		if raw := seed.State["meta_cookies"]; raw != "" {
+			_ = json.Unmarshal([]byte(raw), &metaJar)
+		}
+		allCookies := append(append([]cookie(nil), jar...), metaJar...)
+		encoded, err := json.Marshal(importRecord{
+			Cookies: allCookies, Name: seed.Name, Email: seed.Email, Browser: seed.State[stateBrowser],
+			FRLToken: seed.State["frl_access_token"], BoundEmail: seed.State["bound_email"],
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -239,7 +284,10 @@ func (a *Adapter) PrepareImportedCredential(ctx context.Context, seed provider.C
 	default:
 		identity = browserIdentities[rand.IntN(len(browserIdentities))]
 	}
-	seed.State = map[string]string{stateBrowser: identity.Key}
+	if seed.State == nil {
+		seed.State = map[string]string{}
+	}
+	seed.State[stateBrowser] = identity.Key
 	info, jar, expiresAt, err := a.renewSession(ctx, pending, identity, jar)
 	if err != nil {
 		return seed, err

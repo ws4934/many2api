@@ -1622,6 +1622,58 @@ func TestQualityProbeCanUseDisabledCoolingBoundNode(t *testing.T) {
 	lease.Release()
 }
 
+type probePolicyRepository struct {
+	mutableEgressRepository
+	config domain.OperationsConfig
+}
+
+func (r *probePolicyRepository) GetEgressOperationsConfig(context.Context) (domain.OperationsConfig, error) {
+	return r.config, nil
+}
+
+func TestAutoProbeOffPreservesUnboundRoutingAndPassiveCooldown(t *testing.T) {
+	ctx := context.Background()
+	cipher, err := security.NewCipher("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const proxy = "http://127.0.0.1:18888"
+	encryptedProxy, err := cipher.Encrypt(proxy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := &probePolicyRepository{config: domain.OperationsConfig{AutoProbeDisabled: true}}
+	repo.node = domain.Node{ID: 1, Name: "fixed", Scope: domain.ScopeBuild, Enabled: true, Health: 1, EncryptedProxyURL: encryptedProxy}
+	manager := NewManager(repo, cipher)
+	lease, err := manager.AcquireCredential(ctx, domain.ScopeBuild, accountdomain.Credential{ID: 42})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	if lease.NodeID != repo.node.ID || lease.ProxyURL != proxy {
+		t.Fatal("unbound account did not use the enabled proxy")
+	}
+	manager.SetFailureProber(func(context.Context, uint64) (domain.ProbeResult, error) {
+		return domain.ProbeResult{Status: domain.ProbeStatusHealthy}, nil
+	})
+	fail := func() {
+		manager.FeedbackForScope(ctx, domain.ScopeBuild, 1, 0, errors.New("connection refused"))
+	}
+	fail()
+	if repo.node.FailureCount != 1 || repo.node.CooldownUntil == nil {
+		t.Fatal("transport failure did not trigger passive cooldown")
+	}
+	if probed, err := manager.waitForFailureProbe(ctx, 1); err != nil || probed {
+		t.Fatalf("failure probe while disabled: probed=%v err=%v", probed, err)
+	}
+	repo.config.AutoProbeDisabled = false
+	manager.InvalidateOperationsConfig()
+	fail()
+	if probed, err := manager.waitForFailureProbe(ctx, 1); err != nil || !probed {
+		t.Fatalf("failure probe after re-enabling: probed=%v err=%v", probed, err)
+	}
+}
+
 func TestFixedProxyTransportFailureCoalescesRunningProbe(t *testing.T) {
 	cipher, err := security.NewCipher("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 	if err != nil {

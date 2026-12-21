@@ -6,6 +6,7 @@ import { Spinner } from "@/components/ui/spinner";
 const pageLoaders = {
   "system-logs": () => import("@/features/system-logs/system-logs-page"),
   "accounts": () => import("@/features/accounts/accounts-page"),
+  "muse-register": () => import("@/features/muse-register/muse-register-page"),
   "request-audits": () => import("@/features/audits/request-audits-page"),
   "client-keys": () => import("@/features/client-keys/client-keys-page"),
   "creative-console": () => import("@/features/creative-console/creative-console-page"),
@@ -21,6 +22,7 @@ const loadAppShell = () => import("@/app/app-shell");
 
 const SystemLogsPage = lazyNamed(pageLoaders["system-logs"], "SystemLogsPage");
 const AccountsPage = lazyNamed(pageLoaders["accounts"], "AccountsPage");
+const MuseRegisterPage = lazyNamed(pageLoaders["muse-register"], "MuseRegisterPage");
 const AppShell = lazyNamed(loadAppShell, "AppShell");
 const RequestAuditsPage = lazyNamed(pageLoaders["request-audits"], "RequestAuditsPage");
 const ClientKeysPage = lazyNamed(pageLoaders["client-keys"], "ClientKeysPage");
@@ -57,6 +59,10 @@ export function DeferredAccountsPage() {
 
 export function DeferredAppShell() {
   return <Suspense fallback={<PageLoadingFallback fullScreen />}><AppShell /></Suspense>;
+}
+
+export function DeferredMuseRegisterPage() {
+  return <DeferredPage page={MuseRegisterPage} />;
 }
 
 export function DeferredDashboardPage() {

@@ -819,6 +819,7 @@ func fromEgressSubscriptionSourceDomain(value egress.SubscriptionSource) egressS
 
 func toEgressOperationsConfigDomain(row egressOperationsConfigModel) egress.OperationsConfig {
 	return egress.OperationsConfig{
+		AutoProbeDisabled:    row.AutoProbeDisabled,
 		ProbeProvider:        egress.ProbeProvider(row.ProbeProvider).Normalized(),
 		ProbeIntervalSeconds: row.ProbeIntervalSeconds, AutoAssignEnabled: row.AutoAssignEnabled, AutoBalanceEnabled: row.AutoBalanceEnabled,
 		AssignmentIntervalSeconds: row.AssignmentIntervalSeconds,
@@ -829,7 +830,8 @@ func toEgressOperationsConfigDomain(row egressOperationsConfigModel) egress.Oper
 
 func fromEgressOperationsConfigDomain(value egress.OperationsConfig) egressOperationsConfigModel {
 	return egressOperationsConfigModel{
-		ID: 1, ProbeProvider: string(value.ProbeProvider.Normalized()), ProbeIntervalSeconds: value.ProbeIntervalSeconds, AutoAssignEnabled: value.AutoAssignEnabled,
+		AutoProbeDisabled: value.AutoProbeDisabled,
+		ID:                1, ProbeProvider: string(value.ProbeProvider.Normalized()), ProbeIntervalSeconds: value.ProbeIntervalSeconds, AutoAssignEnabled: value.AutoAssignEnabled,
 		AutoBalanceEnabled: value.AutoBalanceEnabled, AssignmentIntervalSeconds: value.AssignmentIntervalSeconds,
 		UpdatedAt: value.UpdatedAt,
 	}

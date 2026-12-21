@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { settingsSchema } from "./settings-model.ts";
+import { registrationForm, settingsSchema } from "./settings-model.ts";
 
 const chatgpt = settingsSchema.shape.providerChatGPT;
 const defaults = { imageConversationModel: "", outputTokenLimit: 16384, visionTokens: 256, defaultImageModel: "", cloudflareClearance: false };
@@ -64,25 +64,52 @@ describe("Adobe provider settings", () => {
 });
 
 const muse = settingsSchema.shape.providerMuse;
+const museRegistration = {
+  emailProvider: "manual" as const, omnimailBaseURL: "", omnimailEmail: "", omnimailPassword: "", omnimailDomain: "",
+  icloudForwardMailbox: "", icloudAccountID: "", inviteCodes: "", defaultLang: "en-SG", defaultRegion: "SG",
+  otpTimeout: { value: 180, unit: "s" as const }, sessionTTL: { value: 20, unit: "m" as const }, maxConcurrent: 2,
+  falcoEnabled: false, caaEnabled: false,
+};
 
 describe("Muse provider settings", () => {
+  const defaults = { useBrowser: false, browserURL: "", maxPages: 2, registration: museRegistration };
+
+  it("normalizes legacy timeouts and never populates a saved password", () => {
+    const form = registrationForm({
+      ...museRegistration, otpTimeout: "0s", sessionTTL: "0s", emailProvider: "private",
+      omnimailPasswordConfigured: true, omnimailPassword: "synthetic-marker",
+    });
+    assert.equal(form.omnimailPassword, "");
+    assert.equal(form.clearOmnimailPassword, false);
+    assert.equal(form.emailProvider, "icloud");
+    assert.deepEqual(form.otpTimeout, { value: 3, unit: "m" });
+    assert.deepEqual(form.sessionTTL, { value: 20, unit: "m" });
+    assert.equal(muse.shape.registration.safeParse(form).success, true);
+  });
+
   it("preserves browser settings when protocol mode is enabled", () => {
-    const config = { useBrowser: false, browserURL: "http://127.0.0.1:9222", maxPages: 5 };
+    const config = { ...defaults, browserURL: "http://127.0.0.1:9222", maxPages: 5 };
     assert.deepEqual(muse.parse(config), config);
     assert.equal(muse.safeParse({ ...config, useBrowser: "false" }).success, false);
   });
 
   it("accepts an empty, internal or public HTTPS browser URL", () => {
     for (const browserURL of ["", "http://muse-browser:9222", "http://127.0.0.1:9222", "https://browser.example.com"]) {
-      assert.equal(muse.safeParse({ useBrowser: false, browserURL, maxPages: 2 }).success, true, browserURL);
+      assert.equal(muse.safeParse({ ...defaults, browserURL }).success, true, browserURL);
     }
   });
 
   it("matches the backend URL policy and page range", () => {
     for (const browserURL of ["http://browser.example.com:9222", "muse-browser:9222"]) {
-      assert.equal(muse.safeParse({ useBrowser: false, browserURL, maxPages: 2 }).success, false, browserURL);
+      assert.equal(muse.safeParse({ ...defaults, browserURL }).success, false, browserURL);
     }
-    for (const maxPages of [0, 17, 1.5]) assert.equal(muse.safeParse({ useBrowser: false, browserURL: "", maxPages }).success, false);
-    assert.equal(muse.safeParse({ useBrowser: false, browserURL: "", maxPages: 16 }).success, true);
+    for (const maxPages of [0, 17, 1.5]) assert.equal(muse.safeParse({ ...defaults, maxPages }).success, false);
+    assert.equal(muse.safeParse({ ...defaults, maxPages: 16 }).success, true);
+  });
+
+  it("rejects invalid registration fields", () => {
+    for (const invalid of [{ emailProvider: "other" }, { otpTimeout: { value: 10, unit: "s" } }, { maxConcurrent: 17 }]) {
+      assert.equal(muse.shape.registration.safeParse({ ...museRegistration, ...invalid }).success, false);
+    }
   });
 });

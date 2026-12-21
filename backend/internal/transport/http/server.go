@@ -17,6 +17,7 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/application/gateway"
 	mediaapp "github.com/chenyme/grok2api/backend/internal/application/media"
 	modelapp "github.com/chenyme/grok2api/backend/internal/application/model"
+	museregapp "github.com/chenyme/grok2api/backend/internal/application/musereg"
 	pricingapp "github.com/chenyme/grok2api/backend/internal/application/pricing"
 	"github.com/chenyme/grok2api/backend/internal/application/providercatalog"
 	settingsapp "github.com/chenyme/grok2api/backend/internal/application/settings"
@@ -33,6 +34,7 @@ import (
 	mediahttp "github.com/chenyme/grok2api/backend/internal/transport/http/media"
 	"github.com/chenyme/grok2api/backend/internal/transport/http/middleware"
 	modelhttp "github.com/chenyme/grok2api/backend/internal/transport/http/model"
+	musereghttp "github.com/chenyme/grok2api/backend/internal/transport/http/musereg"
 	pricinghttp "github.com/chenyme/grok2api/backend/internal/transport/http/pricing"
 	providercataloghttp "github.com/chenyme/grok2api/backend/internal/transport/http/providercatalog"
 	settingshttp "github.com/chenyme/grok2api/backend/internal/transport/http/settings"
@@ -71,6 +73,7 @@ type Dependencies struct {
 	Media                  *mediaapp.Service
 	Settings               *settingsapp.Service
 	Egress                 *egressapp.Service
+	MuseRegistration       *museregapp.Service
 	QualityGuardStatePath  string
 	QualityGuardConfigPath string
 	QualityGuardToken      string
@@ -171,6 +174,9 @@ func New(deps Dependencies) *gin.Engine {
 	dashboardhttp.NewHandler(deps.Dashboard).Register(adminProtected)
 	mediaHandler.RegisterAdmin(adminProtected)
 	settingshttp.NewHandler(deps.Settings).Register(adminProtected)
+	if deps.MuseRegistration != nil {
+		musereghttp.NewHandler(deps.MuseRegistration).Register(adminProtected)
+	}
 	egressHandler := egresshttp.NewHandler(deps.Egress, deps.QualityGuardStatePath, deps.QualityGuardConfigPath).WithQualityGuardProbe(deps.QualityGuardProbe)
 	egressHandler.Register(adminProtected)
 	systemloghttp.NewHandler(deps.SystemLogs).Register(adminProtected)

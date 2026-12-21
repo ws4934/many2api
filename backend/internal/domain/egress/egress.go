@@ -268,6 +268,8 @@ func (value ProbeProvider) Normalized() ProbeProvider {
 // fallback work. It defaults to a conservative disabled state for mutations
 // and fallback routing.
 type OperationsConfig struct {
+	// The zero value retains automatic connectivity checks for existing installations.
+	AutoProbeDisabled         bool
 	ProbeProvider             ProbeProvider
 	ProbeIntervalSeconds      int
 	AutoAssignEnabled         bool

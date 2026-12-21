@@ -14,7 +14,15 @@ export type SettingsConfigDTO = {
   providerConsole: { baseURL: string; chatTimeout: string; streamIdleTimeout: string };
   providerChatGPT: { imageConversationModel: string; outputTokenLimit: number; visionTokens: number; defaultImageModel: string; cloudflareClearance: boolean };
   providerAdobe: { sherlockMintAPI: string; timeout: string };
-  providerMuse: { useBrowser: boolean; browserURL: string; maxPages: number };
+  providerMuse: {
+    useBrowser: boolean; browserURL: string; maxPages: number;
+    registration: {
+      emailProvider: string; omnimailBaseURL: string; omnimailEmail: string; omnimailPasswordConfigured?: boolean; omnimailPassword?: string; clearOmnimailPassword?: boolean;
+      omnimailDomain: string; icloudForwardMailbox: string; icloudAccountID: string; inviteCodes: string;
+      defaultLang: string; defaultRegion: string; otpTimeout: string; sessionTTL: string; maxConcurrent: number;
+      falcoEnabled: boolean; caaEnabled: boolean;
+    };
+  };
   batch: { importConcurrency: number; conversionConcurrency: number; syncConcurrency: number; refreshConcurrency: number; randomDelay: string };
   media: {
     maxImageCount: number; maxImageBytes: number; maxTotalBytes: number; cleanupThresholdPercent: number;
@@ -102,6 +110,7 @@ export type EgressSourceInput = {
   refreshIntervalSeconds: number; defaultAccountCapacity: number;
 };
 export type EgressOperationsConfigDTO = {
+  autoProbeEnabled: boolean;
   probeProvider: "ipinfo" | "cloudflare"; probeIntervalSeconds: number; autoAssignEnabled: boolean; autoBalanceEnabled: boolean;
   assignmentIntervalSeconds: number; fallbacks: Record<EgressScope, EgressFallbackConfigDTO>; updatedAt: string;
 };
@@ -131,7 +140,15 @@ const settingsConfigValidator = hasShape({
   providerConsole: hasShape({ baseURL: isString, chatTimeout: isString, streamIdleTimeout: isString }),
   providerChatGPT: hasShape({ imageConversationModel: isString, outputTokenLimit: isNumber, visionTokens: isNumber, defaultImageModel: isString, cloudflareClearance: isBoolean }),
   providerAdobe: hasShape({ sherlockMintAPI: isString, timeout: isString }),
-  providerMuse: hasShape({ useBrowser: isBoolean, browserURL: isString, maxPages: isNumber }),
+  providerMuse: hasShape({
+    useBrowser: isBoolean, browserURL: isString, maxPages: isNumber,
+    registration: hasShape({
+      emailProvider: isString, omnimailBaseURL: isString, omnimailEmail: isString, omnimailPasswordConfigured: isBoolean,
+      omnimailDomain: isString, icloudForwardMailbox: isString, icloudAccountID: isString, inviteCodes: isString,
+      defaultLang: isString, defaultRegion: isString, otpTimeout: isString, sessionTTL: isString, maxConcurrent: isNumber,
+      falcoEnabled: isBoolean, caaEnabled: isBoolean,
+    }),
+  }),
   batch: hasShape({ importConcurrency: isNumber, conversionConcurrency: isNumber, syncConcurrency: isNumber, refreshConcurrency: isNumber, randomDelay: isString }),
   media: hasShape({ maxImageCount: isNumber, maxImageBytes: isNumber, maxTotalBytes: isNumber, cleanupThresholdPercent: isNumber, cleanupInterval: isString }),
   frontend: hasShape({ publicApiBaseURL: isString }),
@@ -221,6 +238,7 @@ const decodeEgressProbeBatchResult = createObjectDecoder<EgressProbeBatchResultD
 const decodeEgressRebalanceResult = createObjectDecoder<EgressRebalanceResultDTO>("egress rebalance result", { assigned: isNumber, rebalanced: isNumber, unplaced: isNumber });
 const egressFallbackConfigValidator = hasShape({ mode: isOneOf("none", "direct", "fixed"), nodeId: isOptional(isString) });
 const decodeEgressOperationsConfig = createObjectDecoder<EgressOperationsConfigDTO>("egress operations config", {
+  autoProbeEnabled: isBoolean,
   probeProvider: isOneOf("ipinfo", "cloudflare"), probeIntervalSeconds: isNumber, autoAssignEnabled: isBoolean, autoBalanceEnabled: isBoolean, assignmentIntervalSeconds: isNumber,
   fallbacks: isRecordOf(egressFallbackConfigValidator), updatedAt: isString,
 });

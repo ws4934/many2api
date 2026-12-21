@@ -304,7 +304,11 @@ func (m *Manager) FeedbackForScope(ctx context.Context, scope domain.Scope, node
 	}
 	m.invalidateNodes(value.Scope)
 	if transportErr != nil {
-		m.scheduleFailureProbe(value)
+		// Passive health and cooldown still apply when automatic checks are off.
+		config, _, loadErr := m.loadOperationsConfig(ctx, time.Now().UTC())
+		if loadErr == nil && !config.AutoProbeDisabled {
+			m.scheduleFailureProbe(value)
+		}
 	}
 }
 

@@ -624,6 +624,23 @@ func TestNewNodeResponseIncludesIPv4AndIPv6ProbeDetails(t *testing.T) {
 	}
 }
 
+func TestOperationsAutoProbeFlag(t *testing.T) {
+	for _, body := range []string{`{}`, `{"autoProbeEnabled":false}`} {
+		var req operationsConfigRequest
+		if err := json.Unmarshal([]byte(body), &req); err != nil {
+			t.Fatal(err)
+		}
+		input, err := req.input()
+		if err != nil || (input.AutoProbeEnabled == nil) != (body == "{}") || (input.AutoProbeEnabled != nil && *input.AutoProbeEnabled) {
+			t.Fatalf("unexpected auto probe input for %s: %+v, err=%v", body, input, err)
+		}
+	}
+	if !newOperationsConfigResponse(egressdomain.DefaultOperationsConfig()).AutoProbeEnabled ||
+		newOperationsConfigResponse(egressdomain.OperationsConfig{AutoProbeDisabled: true}).AutoProbeEnabled {
+		t.Fatal("automatic probe response does not reflect the saved policy")
+	}
+}
+
 func TestOperationsConfigRequestParsesFallbacks(t *testing.T) {
 	input, err := (operationsConfigRequest{
 		ProbeProvider: "cloudflare", ProbeIntervalSeconds: 900, AssignmentIntervalSeconds: 300,

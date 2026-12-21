@@ -6,7 +6,7 @@ This mechanism reduces long retry stalls after a fixed proxy has a transient tra
 
 1. A fixed egress node reports a transport error such as connection refusal, reset, timeout, or unexpected EOF.
 2. The node enters the existing exponential cooldown and its cached transport is invalidated.
-3. After the cooldown state is persisted, the manager schedules an immediate connectivity probe for that node.
+3. After persisting the cooldown, the manager schedules an immediate connectivity probe only if automatic checks are enabled (the default). With checks off, the cooldown remains in effect and manual checks are still available.
 4. Concurrent failures for the same node join the running probe instead of starting duplicate probes.
 5. A subsequent request explicitly bound to that cooling node waits up to five seconds for the probe.
 6. A healthy probe atomically clears only transport-failure health, failure-count, and cooldown fields. The waiting request reloads the node and continues immediately.

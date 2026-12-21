@@ -1,0 +1,109 @@
+package musereg
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/repository"
+)
+
+// Keep the immutable owner, ID and deadline inside the authenticated data as
+// well as in the storage index. An intact ciphertext must not be transferable
+// to another row or become valid again by extending the outer expiry.
+type sessionBinding struct {
+	ID        string    `json:"id"`
+	AdminID   uint64    `json:"adminId"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+func (p *sessionPayload) matches(session accountdomain.AuthSession) bool {
+	if p == nil || p.Reg == nil {
+		return false
+	}
+	if b := p.Binding; b != nil {
+		return b.ID == session.ID && b.AdminID == session.AdminID && b.ExpiresAt.Equal(session.ExpiresAt)
+	}
+	// Legacy terminal summaries have no registration ID. A subsequent
+	// write always upgrades the record to the bound format.
+	return p.Reg.ID == "" || p.Reg.ID == session.ID
+}
+
+func (s *Service) sealSession(session *accountdomain.AuthSession, p *sessionPayload) error {
+	now := s.now()
+	if !now.Before(session.ExpiresAt) {
+		return ErrSessionNotFound
+	}
+	if session.ID == "" || session.AdminID == 0 || session.Provider != accountdomain.ProviderMuse ||
+		session.Kind != sessionKind || !p.matches(*session) {
+		return ErrSessionStorage
+	}
+	p.UpdatedAt = now
+	p.stripPrivateData()
+	p.recordEvent()
+	p.Binding = &sessionBinding{ID: session.ID, AdminID: session.AdminID, ExpiresAt: session.ExpiresAt}
+	data, err := json.Marshal(p)
+	if err != nil {
+		return ErrSessionStorage
+	}
+	session.EncryptedState, err = s.cipher.Encrypt(string(data))
+	if err != nil {
+		return ErrSessionStorage
+	}
+	return nil
+}
+
+func (s *Service) loadSession(ctx context.Context, sessionID string, adminID uint64) (accountdomain.AuthSession, *sessionPayload, error) {
+	if adminID == 0 {
+		return accountdomain.AuthSession{}, nil, ErrSessionForbidden
+	}
+	session, err := s.sessions.Get(ctx, sessionID, s.now())
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return accountdomain.AuthSession{}, nil, ErrSessionNotFound
+		}
+		return accountdomain.AuthSession{}, nil, ErrSessionStorage
+	}
+	if session.ID != sessionID || session.Provider != accountdomain.ProviderMuse || session.Kind != sessionKind {
+		return accountdomain.AuthSession{}, nil, ErrSessionNotFound
+	}
+	if session.AdminID != adminID {
+		return accountdomain.AuthSession{}, nil, ErrSessionForbidden
+	}
+	plain, err := s.cipher.Decrypt(session.EncryptedState)
+	if err != nil {
+		return accountdomain.AuthSession{}, nil, ErrSessionStorage
+	}
+	var payload sessionPayload
+	// Legacy summaries lose reg.id during redaction; check it first.
+	if err := json.Unmarshal([]byte(plain), &payload); err != nil || !payload.matches(session) {
+		return accountdomain.AuthSession{}, nil, ErrSessionStorage
+	}
+	payload.stripPrivateData()
+	return session, &payload, nil
+}
+
+func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload) error {
+	if err := s.sealSession(&session, payload); err != nil {
+		return err
+	}
+	if err := s.sessions.Update(ctx, session); err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return ErrSessionNotFound
+		}
+		return ErrSessionStorage
+	}
+	return nil
+}
+
+func (s *Service) createSession(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload) error {
+	if err := s.sealSession(&session, payload); err != nil {
+		return ErrNewSessionStorage
+	}
+	if err := s.sessions.Create(ctx, session); err != nil {
+		return ErrNewSessionStorage
+	}
+	return nil
+}

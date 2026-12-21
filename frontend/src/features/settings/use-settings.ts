@@ -14,10 +14,12 @@ export function useSettings() {
   const settingsQuery = useQuery({ queryKey: ["settings"], queryFn: getSettings });
   const form = useForm<SettingsForm>({ resolver: zodResolver(settingsSchema) });
   const updateMutation = useMutation({
+    gcTime: 0,
     mutationFn: (config: SettingsForm) => updateSettings(settingsQuery.data?.revision ?? "0", toSettingsDTO(config)),
     onSuccess: (snapshot) => {
       queryClient.setQueryData(["settings"], snapshot);
       void queryClient.invalidateQueries({ queryKey: ["system-info"] });
+      void queryClient.invalidateQueries({ queryKey: ["muse-registration-options"] });
       form.reset(toSettingsForm(snapshot.config));
       toast.success(t("settings.saved"));
     },

@@ -413,10 +413,6 @@ func (s *Service) RunMaintenance(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	config, err := operations.GetEgressOperationsConfig(ctx)
-	if err != nil {
-		return err
-	}
 	var resultErr error
 	sources, err := operations.ListDueEgressSources(ctx, time.Now().UTC(), 3)
 	if err != nil {
@@ -428,16 +424,22 @@ func (s *Service) RunMaintenance(ctx context.Context) error {
 			}
 		}
 	}
-	nodes, err := operations.ListDueEgressNodes(ctx, time.Now().UTC(), time.Duration(config.ProbeIntervalSeconds)*time.Second, 32)
+	config, err := operations.GetEgressOperationsConfig(ctx)
 	if err != nil {
-		resultErr = errors.Join(resultErr, err)
-	} else if len(nodes) > 0 {
-		ids := make([]uint64, 0, len(nodes))
-		for _, node := range nodes {
-			ids = append(ids, node.ID)
-		}
-		if _, probeErr := s.TestNodes(ctx, ids); probeErr != nil {
-			resultErr = errors.Join(resultErr, probeErr)
+		return errors.Join(resultErr, err)
+	}
+	if !config.AutoProbeDisabled {
+		nodes, err := operations.ListDueEgressNodes(ctx, time.Now().UTC(), time.Duration(config.ProbeIntervalSeconds)*time.Second, 32)
+		if err != nil {
+			resultErr = errors.Join(resultErr, err)
+		} else if len(nodes) > 0 {
+			ids := make([]uint64, 0, len(nodes))
+			for _, node := range nodes {
+				ids = append(ids, node.ID)
+			}
+			if _, probeErr := s.TestNodes(ctx, ids); probeErr != nil {
+				resultErr = errors.Join(resultErr, probeErr)
+			}
 		}
 	}
 	if config.AutoAssignEnabled || config.AutoBalanceEnabled {

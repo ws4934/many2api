@@ -26,6 +26,7 @@ import (
 	invalidationapp "github.com/chenyme/grok2api/backend/internal/application/invalidation"
 	mediaapp "github.com/chenyme/grok2api/backend/internal/application/media"
 	modelapp "github.com/chenyme/grok2api/backend/internal/application/model"
+	museregapp "github.com/chenyme/grok2api/backend/internal/application/musereg"
 	pricingapp "github.com/chenyme/grok2api/backend/internal/application/pricing"
 	"github.com/chenyme/grok2api/backend/internal/application/providercatalog"
 	quotarecoveryapp "github.com/chenyme/grok2api/backend/internal/application/quotarecovery"
@@ -48,6 +49,7 @@ import (
 	consoleprovider "github.com/chenyme/grok2api/backend/internal/infra/provider/grok/console"
 	webprovider "github.com/chenyme/grok2api/backend/internal/infra/provider/grok/web"
 	museprovider "github.com/chenyme/grok2api/backend/internal/infra/provider/muse"
+	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
 	infraqualityguard "github.com/chenyme/grok2api/backend/internal/infra/qualityguard"
 	"github.com/chenyme/grok2api/backend/internal/infra/runtime/memory"
 	redisruntime "github.com/chenyme/grok2api/backend/internal/infra/runtime/redis"
@@ -291,6 +293,10 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (_ *Applic
 	accountService.SetObservedModelStore(observedModelStore)
 	accountService.SetTaskPools(conversionPool, syncPool, refreshPool)
 	accountService.SetDetectPool(detectPool)
+	emailPoolRepo := relational.NewEmailPoolRepository(database)
+	museRegistrar := museregister.NewRegistrar(egressManager, museRegisterConfig(cfg))
+	museRegistrationService := museregapp.NewService(museRegistrar, emailPoolRepo, accountService, deviceSessions, cipher, museRegistrationConfig(cfg))
+	museRegistrationService.SetLogger(logger)
 	if err := accountService.RebuildBuildBotFlagIndex(ctx); err != nil {
 		return nil, fmt.Errorf("重建 Build 风控路由索引: %w", err)
 	}
@@ -429,6 +435,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (_ *Applic
 		chatgptAdapter.UpdateConfig(chatgptProviderConfig(next))
 		adobeAdapter.UpdateConfig(adobeProviderConfig(next))
 		museAdapter.UpdateConfig(museProviderConfig(next))
+		museRegistrationService.UpdateRuntime(museRegistrationConfig(next), museregister.NewRegistrar(egressManager, museRegisterConfig(next)))
 		gatewayService.UpdateMaxImageCount(next.Media.MaxImageCount)
 		gatewayService.UpdateDefaultImageModel(cmp.Or(next.Provider.ChatGPT.DefaultImageModel, chatgpt.DefaultImageModel))
 		egressManager.SetExtensionClearance(egressdomain.Scope(account.ProviderChatGPT), chatgptClearanceTarget(next))
@@ -482,7 +489,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (_ *Applic
 		}
 	}
 	egressdomain.SetExtensionScopes(extensionScopes)
-	router := httpserver.New(httpserver.Dependencies{AccountNames: accountRepo, SystemLogs: systemLogs, Providers: providerCatalog, Pricing: pricingService, Logger: logger, RequestTimeout: cfg.Server.RequestTimeout.Value(), MaxBodyBytes: cfg.Server.MaxBodyBytes, TrustedProxies: cfg.Server.TrustedProxies, ConcurrencyGate: inferenceConcurrency, SecureCookies: cfg.Auth.SecureCookies, SwaggerEnabled: cfg.Server.SwaggerEnabled, PublicAPIBaseURL: cfg.Frontend.EffectivePublicAPIBaseURL(), FrontendStaticPath: cfg.Frontend.StaticPath, Readiness: readiness, TrafficReady: startup.acceptsTraffic, AdminAuth: adminService, Accounts: accountService, AccountSync: accountSyncService, Models: modelService, ClientKeys: clientKeyService, Audits: auditService, Dashboard: dashboardService, Gateway: gatewayService, Media: mediaService, Settings: settingsService, Egress: egressService, QualityGuardStatePath: qualityGuardPath("state.json"), QualityGuardConfigPath: qualityGuardPath("runtime-config.json"), QualityGuardToken: qualityGuardToken, QualityGuardProbe: qualityGuardProbe, Updates: updateService})
+	router := httpserver.New(httpserver.Dependencies{AccountNames: accountRepo, SystemLogs: systemLogs, Providers: providerCatalog, Pricing: pricingService, Logger: logger, RequestTimeout: cfg.Server.RequestTimeout.Value(), MaxBodyBytes: cfg.Server.MaxBodyBytes, TrustedProxies: cfg.Server.TrustedProxies, ConcurrencyGate: inferenceConcurrency, SecureCookies: cfg.Auth.SecureCookies, SwaggerEnabled: cfg.Server.SwaggerEnabled, PublicAPIBaseURL: cfg.Frontend.EffectivePublicAPIBaseURL(), FrontendStaticPath: cfg.Frontend.StaticPath, Readiness: readiness, TrafficReady: startup.acceptsTraffic, AdminAuth: adminService, Accounts: accountService, AccountSync: accountSyncService, Models: modelService, ClientKeys: clientKeyService, Audits: auditService, Dashboard: dashboardService, Gateway: gatewayService, Media: mediaService, Settings: settingsService, Egress: egressService, MuseRegistration: museRegistrationService, QualityGuardStatePath: qualityGuardPath("state.json"), QualityGuardConfigPath: qualityGuardPath("runtime-config.json"), QualityGuardToken: qualityGuardToken, QualityGuardProbe: qualityGuardProbe, Updates: updateService})
 	server := &http.Server{Addr: cfg.Server.Listen, Handler: router, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: cfg.Server.ReadTimeout.Value(), IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
 	return &Application{chatgpt: chatgptAdapter,
 		logger: logger, systemLogs: systemLogs, database: database, server: server, inferenceGate: inferenceConcurrency,
@@ -542,6 +549,25 @@ func mediaQuotaSources(providers *provider.Registry) []dashboarddomain.MediaQuot
 
 func museProviderConfig(cfg config.Config) museprovider.Config {
 	return museprovider.Config{SubscriptionActionID: cfg.Provider.Muse.SubscriptionActionID, UseBrowser: cfg.Provider.Muse.UseBrowser, BrowserURL: cfg.Provider.Muse.BrowserURL, MaxPages: cfg.Provider.Muse.MaxPages}
+}
+
+func museRegisterConfig(cfg config.Config) museregister.RegisterConfig {
+	return museregister.RegisterConfig{
+		SiteURL: "https://muse.ai", BootstrapURL: "https://auth.meta.com/hatch/session/bootstrap/",
+		Lang: cfg.Provider.Muse.Registration.DefaultLang, Region: cfg.Provider.Muse.Registration.DefaultRegion,
+		FalcoEnabled: cfg.Provider.Muse.Registration.FalcoEnabled, CaaEnabled: cfg.Provider.Muse.Registration.CaaEnabled,
+	}
+}
+
+func museRegistrationConfig(cfg config.Config) museregapp.Config {
+	r := cfg.Provider.Muse.Registration
+	return museregapp.Config{
+		EmailProvider: r.EmailProvider, OmniMailBaseURL: r.OmniMailBaseURL, OmniMailEmail: r.OmniMailEmail,
+		OmniMailPassword: r.OmniMailPassword, OmniMailDomain: r.OmniMailDomain, ICloudForward: r.ICloudForwardMailbox,
+		ICloudAccountID: r.ICloudAccountID, InviteCodes: r.InviteCodes,
+		DefaultLang: r.DefaultLang, DefaultRegion: r.DefaultRegion, OTPTimeout: r.OTPTimeout.Value(),
+		SessionTTL: r.SessionTTL.Value(), MaxConcurrent: r.MaxConcurrent,
+	}
 }
 
 func adobeProviderConfig(cfg config.Config) adobe.Config {
