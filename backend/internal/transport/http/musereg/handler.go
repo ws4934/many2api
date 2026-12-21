@@ -46,6 +46,7 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 	loginGroup.DELETE("/:id", middleware.WithAdminID(h.cancel))
 
 	accountGroup := router.Group("/muse/accounts", noStore)
+	accountGroup.GET("/:id/binding", middleware.WithAdminID(h.checkBinding))
 	accountGroup.GET("/:id/invite", middleware.WithAdminID(h.accountInvite))
 	accountGroup.POST("/:id/invite/redeem", middleware.WithAdminID(h.accountRedeemInvite))
 
@@ -151,6 +152,19 @@ func parseAccountID(c *gin.Context) (uint64, bool) {
 		return 0, false
 	}
 	return id, true
+}
+
+func (h *Handler) checkBinding(c *gin.Context, _ uint64) {
+	id, ok := parseAccountID(c)
+	if !ok {
+		return
+	}
+	result, err := h.service.CheckBinding(c.Request.Context(), id)
+	if err != nil {
+		response.Error(c, http.StatusBadGateway, "museBindingUnavailable", "未能确认完整绑定信息，未修改账号或邮箱池")
+		return
+	}
+	response.Success(c, http.StatusOK, result)
 }
 
 func (h *Handler) accountInvite(c *gin.Context, _ uint64) {

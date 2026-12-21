@@ -254,8 +254,22 @@ func TestMuseDurableTasksAndEmailClaims(t *testing.T) {
 		if err := pool.ProtectReservation(ctx, "rebind:"+id, now.Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.CommitRebind(ctx, expected, entry.Email, next, "new", "rebind:"+id); err != nil {
+		commitChange := account.MuseBindingCommit{OldEmail: entry.Email, NewEmail: next, Owner: "rebind:" + id, EncryptedState: "new", EncryptedPrimary: "rotated", EncryptedRefresh: "rotated-refresh", ExpiresAt: now.Add(time.Hour)}
+		stale := expected
+		stale.EncryptedAccessToken = "stale"
+		if err := repo.CommitMuseBinding(ctx, stale, commitChange); !errors.Is(err, repository.ErrConflict) {
+			t.Fatal("stale credentials replaced", err)
+		}
+		after, err := repo.Get(ctx, accountID)
+		if err != nil || after.Email != entry.Email || after.EncryptedState != "old" {
+			t.Fatal("non-atomic rollback", err)
+		}
+		if err := repo.CommitMuseBinding(ctx, expected, commitChange); err != nil {
 			t.Fatal(err)
+		}
+		after, err = repo.Get(ctx, accountID)
+		if err != nil || after.Email != next || after.EncryptedAccessToken != "rotated" || after.EncryptedRefreshToken != "rotated-refresh" || after.EncryptedState != "new" || !after.ExpiresAt.Equal(commitChange.ExpiresAt) {
+			t.Fatal("missing binding or cookie update", err)
 		}
 		row, err := pool.GetPoolEntry(ctx, mailbox)
 		if err != nil || row.State(now) != emailpool.Available {

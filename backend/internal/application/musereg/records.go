@@ -117,6 +117,9 @@ func terminalRecord(p *sessionPayload) account.MuseRecordUpdate {
 		switch p.Status {
 		case "done":
 			step = "released"
+			if p.Result != nil && p.Result.KeptOldEmail {
+				step = "retained"
+			}
 		case "cancelled":
 			step = "rebind_cancelled"
 		default:

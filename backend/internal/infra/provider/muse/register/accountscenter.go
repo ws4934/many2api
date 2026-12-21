@@ -35,6 +35,7 @@ type AccountsCenterState struct {
 	Dyn      string `json:"dyn"`
 	Csr      string `json:"csr"`
 	Req      int    `json:"req"`
+	KeepOld  bool   `json:"keepOld,omitempty"`
 	OldEmail string `json:"oldEmail"`
 	NewEmail string `json:"newEmail"`
 	Country  string `json:"country"`
@@ -209,8 +210,8 @@ func (r *Registrar) accountsCenterGraphQL(ctx context.Context, reg *Registration
 	if err != nil {
 		return nil, regErr(http.StatusBadGateway, "accountscenter_graphql_failed", friendly+" 响应不是 JSON: "+truncate(string(data), 160), false)
 	}
-	if out["error"] != nil {
-		return nil, regErr(http.StatusBadGateway, "accountscenter_graphql_failed", fmt.Sprintf("%s error: %v", friendly, out["error"]), false)
+	if !validResponse(out) || asMap(out["data"]) == nil || boolField(out, "hasNext") {
+		return nil, regErr(http.StatusBadGateway, "accountscenter_incomplete", "账号中心未返回完整数据，请核对实际绑定", false)
 	}
 	return out, nil
 }
@@ -241,49 +242,57 @@ func contactPointID(email string) string {
 	return base64.StdEncoding.EncodeToString([]byte(email))
 }
 
-func extractContactPoints(data map[string]any) []map[string]any {
-	root := asMap(data["data"])
-	if root == nil {
-		return nil
-	}
-	fx := asMap(root["fxcal_settings"])
-	if fx == nil {
-		return nil
-	}
+// An absent branch can be looked up using the alternate query. A partial
+// list, however, can never establish that an address is no longer bound.
+func extractContactPoints(data map[string]any) ([]map[string]any, error) {
+	fx := asMap(asMap(data["data"])["fxcal_settings"])
 	for _, key := range []string{"contact_point_node", "node"} {
 		node := asMap(fx[key])
-		if node == nil {
+		raw, present := node["all_contact_points"]
+		if !present {
 			continue
 		}
-		if list := asList(node["all_contact_points"]); list != nil {
-			out := make([]map[string]any, 0, len(list))
-			for _, item := range list {
-				if m := asMap(item); m != nil {
-					out = append(out, m)
-				}
-			}
-			return out
+		list, ok := raw.([]any)
+		if !ok || boolField(asMap(node["page_info"]), "has_next_page") {
+			return nil, contactMismatch()
 		}
+		out := make([]map[string]any, 0, len(list))
+		seen := make(map[string]bool)
+		for _, item := range list {
+			point := asMap(item)
+			kind := strings.TrimSpace(strField(point, "contact_point_type"))
+			if kind == "" {
+				return nil, contactMismatch()
+			}
+			if strings.EqualFold(kind, "EMAIL") {
+				email := strings.ToLower(strings.TrimSpace(strField(point, "normalized_contact_point")))
+				if !strings.Contains(email, "@") || seen[email] || strings.TrimSpace(strField(point, "contact_point_status")) == "" {
+					return nil, contactMismatch()
+				}
+				seen[email] = true
+			}
+			out = append(out, point)
+		}
+		return out, nil
 	}
-	return nil
+	return nil, nil
 }
 
-// FetchContactPoints reads the current Accounts Center contact points for an
-// already bootstrapped Accounts Center session.
 func (r *Registrar) FetchContactPoints(ctx context.Context, reg *RegistrationState) ([]map[string]any, error) {
-	out, err := r.accountsCenterGraphQL(ctx, reg, "FXAccountsCenterUnifiedContactPointRootQuery", "26526896596904983", map[string]any{"interface": "FRL_WEB"}, "")
-	if err != nil {
-		return nil, err
+	for _, query := range []struct{ name, id string }{
+		{"FXAccountsCenterUnifiedContactPointRootQuery", "26526896596904983"},
+		{"FXAccountsCenterUnifiedContactPointManageDefaultQuery", "29058405483809367"},
+	} {
+		out, err := r.accountsCenterGraphQL(ctx, reg, query.name, query.id, map[string]any{"interface": "FRL_WEB"}, "")
+		if err != nil {
+			return nil, err
+		}
+		points, err := extractContactPoints(out)
+		if err != nil || points != nil {
+			return points, err
+		}
 	}
-	points := extractContactPoints(out)
-	if len(points) > 0 {
-		return points, nil
-	}
-	manage, err := r.accountsCenterGraphQL(ctx, reg, "FXAccountsCenterUnifiedContactPointManageDefaultQuery", "29058405483809367", map[string]any{"interface": "FRL_WEB"}, "")
-	if err != nil {
-		return nil, err
-	}
-	return extractContactPoints(manage), nil
+	return nil, contactMismatch()
 }
 
 // Never infer a destructive target from the order of contact points.
@@ -302,12 +311,7 @@ func contactMismatch() error {
 	return regErr(http.StatusConflict, "contact_mismatch", "无法确认换绑目标，请核对 Accounts Center 中的邮箱", false)
 }
 
-// StartRebind bootstraps Meta/Accounts Center sessions and adds the new email.
-// The caller then waits for the OTP (manual or OmniMail) and calls CompleteRebind.
-func (r *Registrar) StartRebind(ctx context.Context, reg *RegistrationState, oldEmail, newEmail, country string, log func(string)) error {
-	if log == nil {
-		log = func(string) {}
-	}
+func (r *Registrar) openContacts(ctx context.Context, reg *RegistrationState, log func(string)) error {
 	if reg.FrlAccessToken != "" {
 		if err := r.bootstrapSession(ctx, reg, log); err != nil {
 			// A stored third-party Meta session can still be valid even if the
@@ -324,6 +328,44 @@ func (r *Registrar) StartRebind(ctx context.Context, reg *RegistrationState, old
 	if err != nil {
 		return err
 	}
+	reg.ACS = acs
+	return nil
+}
+
+type EmailBinding struct {
+	Email     string `json:"email"`
+	Confirmed bool   `json:"confirmed"`
+}
+
+// CheckBindings only reads the account's email list. It never initiates a
+// change or derives a new primary address from the order of the contacts.
+func (r *Registrar) CheckBindings(ctx context.Context, reg *RegistrationState) ([]EmailBinding, error) {
+	if err := r.openContacts(ctx, reg, func(string) {}); err != nil {
+		return nil, err
+	}
+	points, err := r.FetchContactPoints(ctx, reg)
+	if err != nil {
+		return nil, err
+	}
+	emails := make([]EmailBinding, 0, len(points))
+	for _, v := range points {
+		if strings.EqualFold(strField(v, "contact_point_type"), "EMAIL") {
+			emails = append(emails, EmailBinding{Email: strings.TrimSpace(strField(v, "normalized_contact_point")), Confirmed: strings.EqualFold(strField(v, "contact_point_status"), "CONFIRMED")})
+		}
+	}
+	return emails, nil
+}
+
+// StartRebind bootstraps Meta/Accounts Center sessions and adds the new email.
+// The caller then waits for the OTP (manual or OmniMail) and calls CompleteRebind.
+func (r *Registrar) StartRebind(ctx context.Context, reg *RegistrationState, oldEmail, newEmail, country string, log func(string)) error {
+	if log == nil {
+		log = func(string) {}
+	}
+	if err := r.openContacts(ctx, reg, log); err != nil {
+		return err
+	}
+	acs := reg.ACS
 	acs.OldEmail = strings.TrimSpace(oldEmail)
 	acs.NewEmail = strings.TrimSpace(newEmail)
 	acs.Country = strings.TrimSpace(country)
@@ -331,7 +373,6 @@ func (r *Registrar) StartRebind(ctx context.Context, reg *RegistrationState, old
 		acs.Country = "SG"
 	}
 	reg.step("contacts_ready")
-	reg.ACS = acs
 	reg.Email = acs.NewEmail
 	log(fmt.Sprintf("accountscenter tokens: lsd=%v dtsg=%v av=%s rev=%s", acs.LSD != "", acs.Dtsg != "", acs.Av, acs.Rev))
 	points, err := r.FetchContactPoints(ctx, reg)
@@ -368,8 +409,7 @@ func (r *Registrar) StartRebind(ctx context.Context, reg *RegistrationState, old
 	return nil
 }
 
-// CompleteRebind verifies the new email's OTP, deletes the old email contact
-// point and returns the final bound email.
+// CompleteRebind verifies the new address and the chosen disposition of the old one.
 func (r *Registrar) CompleteRebind(ctx context.Context, reg *RegistrationState, code string, log func(string)) (*RebindResult, error) {
 	if log == nil {
 		log = func(string) {}
@@ -405,6 +445,10 @@ func (r *Registrar) CompleteRebind(ctx context.Context, reg *RegistrationState, 
 	}
 	if !contactMatches(before, acs.NewEmail, true) || !contactMatches(before, acs.OldEmail, true) {
 		return nil, contactMismatch()
+	}
+	if acs.KeepOld {
+		reg.step("binding_verified")
+		return &RebindResult{OldEmail: acs.OldEmail, NewEmail: acs.NewEmail, BoundEmail: acs.NewEmail, ContactPoints: before}, nil
 	}
 	del, err := r.accountsCenterGraphQL(ctx, reg, "FXAccountsCenterUnifiedDeleteContactPointMutation", "9412959315500210", map[string]any{
 		"contact_point_id": contactPointID(acs.OldEmail), "contact_point_type": "EMAIL",

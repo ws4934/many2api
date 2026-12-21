@@ -73,6 +73,7 @@ export type MuseRegistrationResultDTO = {
   ownInviteUseCount?: number;
   ownInviteRemaining?: number;
   accountId?: number;
+  keptOldEmail?: boolean;
   oldEmail?: string;
   newEmail?: string;
   boundEmail?: string;
@@ -96,6 +97,7 @@ export type MuseRegistrationSessionDTO = {
 };
 
 export type MuseRebindInput = {
+  deleteOld?: boolean;
   accountId: number;
   newEmail?: string;
   emailProvider?: RebindProvider;
@@ -154,6 +156,7 @@ const resultValidator = hasShape({
   ownInviteUseCount: isOptional(isNumber),
   ownInviteRemaining: isOptional(isNumber),
   accountId: isOptional(isNumber),
+  keptOldEmail: isOptional(isBoolean),
   oldEmail: isOptional(isString),
   newEmail: isOptional(isString),
   boundEmail: isOptional(isString),
@@ -263,6 +266,19 @@ export function startMuseRegistration(input: MuseRegistrationStartInput): Promis
 
 export function startMuseRebind(input: MuseRebindInput): Promise<MuseRegistrationSessionDTO> {
   return apiRequest("/api/admin/v1/muse/registrations/rebind", { method: "POST", retryAuth: false, body: input }, decodeSession);
+}
+
+export type MuseBinding = {
+  localEmail: string;
+  localConfirmed: boolean;
+  emails: { email: string; confirmed: boolean }[];
+};
+const decodeBinding = createObjectDecoder<MuseBinding>("Muse email binding", {
+  localEmail: isString, localConfirmed: isBoolean, emails: isArrayOf(hasShape({ email: isString, confirmed: isBoolean })),
+});
+
+export function checkMuseBinding(accountId: string, signal: AbortSignal) {
+  return apiRequest(`/api/admin/v1/muse/accounts/${encodeURIComponent(accountId)}/binding`, { signal }, decodeBinding);
 }
 
 const ownInviteValidator = hasShape({ code: isString, maxUses: isNumber, useCount: isNumber, remaining: isNumber });

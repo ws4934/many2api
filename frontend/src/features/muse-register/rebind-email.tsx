@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { Spinner } from "@/components/ui/spinner";
 import type { useOmniMailDomains, RebindProvider } from "./muse-register-api";
 
@@ -69,7 +70,7 @@ export function OmniMailDomainSelect({ id, value, onChange, query }: {
   );
 }
 
-export type RebindDraft = { provider?: RebindProvider; domain?: string; email: string; mailbox: string; country: string };
+export type RebindDraft = { deleteOld?: boolean; provider?: RebindProvider; domain?: string; email: string; mailbox: string; country: string };
 
 export function RebindEmailFields({ draft, domains, onChange }: {
   draft: RebindDraft & { provider: RebindProvider; domain: string };
@@ -80,7 +81,7 @@ export function RebindEmailFields({ draft, domains, onChange }: {
   const { provider, email, mailbox, country } = draft;
   const forwarded = provider === "icloud";
   function changeProvider(next: RebindProvider) {
-    if (next !== provider) onChange({ provider: next, email: "", mailbox: "", country });
+    if (next !== provider) onChange({ provider: next, email: "", mailbox: "", country, deleteOld: draft.deleteOld });
   }
   return (
     <>
@@ -115,6 +116,15 @@ export function RebindEmailFields({ draft, domains, onChange }: {
       <div className="space-y-1.5">
         <Label htmlFor="muse-rebind-country">{t("museRegister.country")}</Label>
         <Input id="muse-rebind-country" value={country} onChange={(event) => onChange({ ...draft, country: event.target.value })} placeholder="SG" />
+      </div>
+      <div className="flex items-start gap-3 rounded-lg border border-border/70 px-3 py-2.5 sm:col-span-2">
+        <Switch id="muse-keep-old" checked={!draft.deleteOld} onCheckedChange={(keep) => onChange({ ...draft, deleteOld: !keep })} />
+        <div className="space-y-1">
+          <Label htmlFor="muse-keep-old">{t("museRegister.keepOld")}</Label>
+          <p className={draft.deleteOld ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+            {t(draft.deleteOld ? "museRegister.removeOldHelp" : "museRegister.keepOldHelp")}
+          </p>
+        </div>
       </div>
     </>
   );

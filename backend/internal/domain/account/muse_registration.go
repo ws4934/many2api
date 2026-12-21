@@ -104,3 +104,12 @@ type MuseRecordUpdate struct {
 	ExpiresAt       time.Time
 	Finish          bool
 }
+
+// MuseBindingCommit is the atomic account and mailbox update following a
+// verified contact change. An empty credential pair preserves a legacy jar.
+type MuseBindingCommit struct {
+	OldEmail, NewEmail, Owner                          string
+	KeepOld                                            bool
+	EncryptedState, EncryptedPrimary, EncryptedRefresh string
+	ExpiresAt                                          time.Time
+}

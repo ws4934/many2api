@@ -54,6 +54,7 @@ export function MuseRegisterPage() {
   const invalidDomain = createMailbox && (domains.isError || !domains.data?.domains.length || (domain !== "" && !domains.data.domains.includes(domain)));
   const rebind = { ...draft, provider, domain };
   const rebindInput = {
+    deleteOld: rebind.deleteOld ?? false,
     emailProvider: rebind.provider, newEmail: rebind.email.trim() || undefined,
     omnimailDomain: createMailbox ? domain : undefined,
     mailbox: rebind.provider !== "manual" && !createMailbox ? rebind.mailbox.trim() || undefined : undefined,

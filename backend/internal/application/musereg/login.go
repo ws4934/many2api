@@ -138,7 +138,8 @@ func (s *Service) StartLogin(ctx context.Context, adminID uint64, input LoginInp
 	if auto {
 		status = "auto_waiting"
 	}
-	payload := &sessionPayload{
+	expectedCredential := snapshotCredential(credential)
+	payload := &sessionPayload{ExpectedCredential: &expectedCredential,
 		Baseline: baseline, Since: since, Deadline: s.now().Add(cfg.OTPTimeout),
 		Kind: "login", AccountID: input.AccountID, Reg: reg, Status: status, EmailProvider: providerName,
 		CreatedAt: s.now(), UpdatedAt: s.now(),
@@ -191,7 +192,7 @@ func (s *Service) confirmLogin(ctx context.Context, session accountdomain.AuthSe
 	if stateErr == nil && (expected.Provider != accountdomain.ProviderMuse || state == nil || !strings.EqualFold(currentEmail, payload.Reg.Email)) {
 		stateErr = repository.ErrConflict
 	}
-	if stateErr != nil {
+	if stateErr != nil || (payload.ExpectedCredential != nil && *payload.ExpectedCredential != snapshotCredential(expected)) {
 		payload.Status = "failed"
 		payload.ErrorCode = "account_state_failed"
 		return s.finishSession(ctx, session, payload)

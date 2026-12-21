@@ -90,3 +90,31 @@ func (s *Service) CommitRebind(ctx context.Context, expected accountdomain.Crede
 	s.WakeCredentialRefresh()
 	return nil
 }
+
+// CommitMuseBinding seals both rotated credential copies before the database
+// transaction. Nothing is published if encryption or the compare-and-swap fails.
+func (s *Service) CommitMuseBinding(ctx context.Context, expected accountdomain.Credential, commit accountdomain.MuseBindingCommit, state map[string]string, jar string) error {
+	updater, ok := s.accounts.(interface {
+		CommitMuseBinding(context.Context, accountdomain.Credential, accountdomain.MuseBindingCommit) error
+	})
+	if !ok || jar == "" {
+		return errors.New("无法保存换绑会话")
+	}
+	var err error
+	if commit.EncryptedState, err = s.encryptCredentialState(state); err != nil {
+		return err
+	}
+	if commit.EncryptedPrimary, err = s.cipher.Encrypt(jar); err != nil {
+		return err
+	}
+	if commit.EncryptedRefresh, err = s.cipher.Encrypt(jar); err != nil {
+		return err
+	}
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialStateWriteTimeout)
+	defer cancel()
+	if err := updater.CommitMuseBinding(saveCtx, expected, commit); err != nil {
+		return err
+	}
+	s.WakeCredentialRefresh()
+	return nil
+}

@@ -18,8 +18,15 @@ func (r *AccountRepository) UpdateEmailAndCredentialState(ctx context.Context, e
 }
 
 func (r *AccountRepository) CommitRebind(ctx context.Context, expected account.Credential, oldEmail, email, encryptedState, owner string) error {
+	return r.CommitMuseBinding(ctx, expected, account.MuseBindingCommit{OldEmail: oldEmail, NewEmail: email, Owner: owner, EncryptedState: encryptedState})
+}
+
+func (r *AccountRepository) CommitMuseBinding(ctx context.Context, expected account.Credential, commit account.MuseBindingCommit) error {
 	id := expected.ID
-	email = strings.TrimSpace(email)
+	email, oldEmail, owner := strings.TrimSpace(commit.NewEmail), strings.TrimSpace(commit.OldEmail), commit.Owner
+	if (commit.EncryptedPrimary == "") != (commit.EncryptedRefresh == "") {
+		return repository.ErrConflict
+	}
 	if id == 0 || email == "" {
 		return repository.ErrNotFound
 	}
@@ -48,9 +55,17 @@ func (r *AccountRepository) CommitRebind(ctx context.Context, expected account.C
 		if result.RowsAffected != 1 {
 			return repository.ErrConflict
 		}
-		result = tx.Model(&accountCredentialModel{}).
-			Where("account_id = ? AND encrypted_state = ?", id, expected.EncryptedState).
-			Updates(map[string]any{"encrypted_state": encryptedState, "updated_at": now})
+		updates := map[string]any{"encrypted_state": commit.EncryptedState, "updated_at": now}
+		creds := tx.Model(&accountCredentialModel{}).Where("account_id=? AND encrypted_state=?", id, expected.EncryptedState)
+		if commit.EncryptedPrimary != "" {
+			creds = creds.Where("encrypted_primary=? AND encrypted_refresh=?", expected.EncryptedAccessToken, expected.EncryptedRefreshToken)
+			updates["encrypted_primary"], updates["encrypted_refresh"] = commit.EncryptedPrimary, commit.EncryptedRefresh
+			if !commit.ExpiresAt.IsZero() {
+				updates["expires_at"] = commit.ExpiresAt.UTC()
+				updates["refresh_due_at"] = account.CredentialRefreshDueAt(account.ProviderMuse, id, commit.ExpiresAt, now)
+			}
+		}
+		result = creds.Updates(updates)
 		if result.Error != nil {
 			return result.Error
 		}
@@ -72,6 +87,12 @@ func (r *AccountRepository) CommitRebind(ctx context.Context, expected account.C
 					return err
 				}
 			}
+			if commit.KeepOld {
+				// Protect retained contacts even when the original address came from
+				// an import and was never associated with an account in the pool.
+				return tx.Model(&emailPoolEntryModel{}).Where("email=? AND reserved_until IS NULL AND account_id=0", normalizePoolEmail(oldEmail)).
+					Updates(map[string]any{"status": "used", "health": "bound", "account_id": id, "used_at": now}).Error
+			}
 			if err := tx.Model(&emailPoolEntryModel{}).Where("email=? AND status='used' AND reserved_until IS NULL AND (account_id=? OR (account_id=0 AND health=''))", normalizePoolEmail(oldEmail), id).
 				Where("NOT EXISTS (?)", tx.Model(&accountModel{}).Select("1").Where("provider=? AND LOWER(email)=? AND id<>?", account.ProviderMuse, normalizePoolEmail(oldEmail), id)).Updates(freeMailbox(now)).Error; err != nil {
 				return err
@@ -82,7 +103,11 @@ func (r *AccountRepository) CommitRebind(ctx context.Context, expected account.C
 	if err != nil {
 		return err
 	}
-	r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: repository.InvalidationAccountStateChanged, Provider: account.Provider(provider), AccountID: id})
+	kind := repository.InvalidationAccountStateChanged
+	if commit.EncryptedPrimary != "" {
+		kind = repository.InvalidationAccountCredentialChanged
+	}
+	r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: kind, Provider: account.Provider(provider), AccountID: id})
 	return nil
 }
 

@@ -2,8 +2,10 @@ package register
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/infra/security"
@@ -47,4 +49,15 @@ func (r *Registrar) NewRebindState(credential accountdomain.Credential, cipher *
 	state.Email = credential.Email
 	state.RebindAccountID = credential.ID
 	return state, nil
+}
+
+// MuseSession returns only the Muse-domain jar. Never mix Accounts Center
+// cookies into the account's primary credential.
+func (reg *RegistrationState) MuseSession() (string, time.Time, error) {
+	cookies := museCookies(reg.Cookies)
+	if strings.TrimSpace(cookieValue(cookies, cookieSession)) == "" {
+		return "", time.Time{}, errors.New("换绑后的登录会话无效")
+	}
+	raw, err := json.Marshal(cookies)
+	return string(raw), jarExpiry(cookies), err
 }

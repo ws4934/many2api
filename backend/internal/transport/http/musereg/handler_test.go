@@ -230,3 +230,24 @@ func TestRegistrationStatsAuthenticatedSiteWide(t *testing.T) {
 		}
 	}
 }
+
+func TestAccountBindingRequiresAdmin(t *testing.T) {
+	router := gin.New()
+	var id uint64
+	router.Use(func(c *gin.Context) { c.Set(middleware.AdminKey, admin.Admin{ID: id}) })
+	NewHandler(nil).Register(router.Group(""))
+	for _, tc := range []struct {
+		admin  uint64
+		path   string
+		status int
+	}{
+		{0, "/muse/accounts/1/binding", 401}, {42, "/muse/accounts/0/binding", 400},
+	} {
+		id = tc.admin
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest("GET", tc.path, nil))
+		if rec.Code != tc.status || rec.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatal(rec.Code)
+		}
+	}
+}

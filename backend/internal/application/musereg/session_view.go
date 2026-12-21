@@ -32,6 +32,9 @@ var eventLabels = map[string]string{
 }
 
 var errorMessages = map[string]string{
+	"accountscenter_incomplete":       "账号中心返回的数据不完整，未释放原邮箱，请核对绑定状态",
+	"accountscenter_graphql_failed":   "无法读取账号中心结果，未释放原邮箱，请核对绑定状态",
+	"rebind_session_invalid":          "无法确认换绑后的会话，已保留原凭据和邮箱占用，请核对绑定状态",
 	"muse_send_otp_failed":            "未能确认验证码已发送，请核对邮箱",
 	"muse_confirm_unexpected":         "验证码确认响应异常，请核对账号状态",
 	"muse_confirm_otp_failed":         "未能确认验证码，请核对账号状态",

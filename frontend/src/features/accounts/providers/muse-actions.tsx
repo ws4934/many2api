@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeftRight, Copy, Gift, LogIn, RefreshCw, Send, XCircle } from "lucide-react";
+import { ArrowLeftRight, Copy, Gift, LogIn, MailCheck, RefreshCw, Send, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
@@ -18,6 +18,7 @@ import type { AccountUIContext } from "@/features/accounts/account-ui";
 import type { AccountDTO } from "@/features/accounts/accounts-api";
 import {
   cancelMuseLogin,
+  checkMuseBinding,
   getMuseAccountInvite,
   getMuseLogin,
   redeemMuseAccountInvite,
@@ -31,7 +32,7 @@ import {
 const ACTION_EVENT = "muse-account-action";
 const terminalStates = new Set(["done", "failed", "blocked", "cancelled"]);
 
-type MuseAction = "login" | "invite";
+type MuseAction = "login" | "invite" | "binding";
 type MuseActionDetail = { action: MuseAction; account: AccountDTO };
 
 function emitAction(action: MuseAction, account: AccountDTO) {
@@ -46,6 +47,9 @@ export function MuseRowMenuItems({ account }: { account: AccountDTO; ctx: Accoun
       <DropdownMenuSeparator />
       <DropdownMenuItem onClick={() => emitAction("login", account)}>
         <LogIn />{t("accounts.muse.relogin")}
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={() => emitAction("binding", account)}>
+        <MailCheck />{t("accounts.muse.checkBinding")}
       </DropdownMenuItem>
       <DropdownMenuItem onClick={() => navigate(`/muse-register?mode=rebind&accountId=${encodeURIComponent(account.id)}`)}>
         <ArrowLeftRight />{t("accounts.muse.rebind")}
@@ -69,10 +73,64 @@ export function MuseDialogs({ ctx }: { ctx: AccountUIContext }) {
     return () => window.removeEventListener(ACTION_EVENT, handler);
   }, []);
   if (!active) return null;
+  if (active.action === "binding") {
+    return <BindingDialog key={active.account.id} account={active.account} onClose={() => setActive(null)} />;
+  }
   if (active.action === "login") {
     return <MuseLoginDialog key={`login-${active.account.id}`} account={active.account} onClose={() => setActive(null)} />;
   }
   return <MuseInviteDialog key={`invite-${active.account.id}`} account={active.account} ctx={ctx} onClose={() => setActive(null)} />;
+}
+
+function BindingDialog({ account, onClose }: { account: AccountDTO; onClose: () => void }) {
+  const { t } = useTranslation();
+  const check = useQuery({
+    queryKey: ["muse-bindings", account.id], queryFn: ({ signal }) => checkMuseBinding(account.id, signal),
+    gcTime: 0, staleTime: 0, retry: false, refetchOnReconnect: false, refetchOnWindowFocus: false,
+  });
+  const data = check.data;
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{t("accounts.muse.checkBinding")}</DialogTitle>
+          <DialogDescription>{t("accounts.muse.bindingHelp")}</DialogDescription>
+        </DialogHeader>
+        {check.isFetching ? <Spinner className="mx-auto my-6" /> :
+          check.isError || !data ? <p className="text-sm text-destructive" role="alert">{t("accounts.muse.bindingError")}</p> : (
+            <div className="min-w-0 space-y-4">
+              <div className="space-y-1.5 rounded-lg bg-muted/60 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-muted-foreground">{t("accounts.muse.localEmail")}</span>
+                  <Badge variant={data.localConfirmed ? "secondary" : "destructive"}>
+                    {t(data.localConfirmed ? "accounts.muse.matches" : "accounts.muse.notConfirmed")}
+                  </Badge>
+                </div>
+                <p className="break-all font-mono text-sm">{data.localEmail || "—"}</p>
+              </div>
+              <div>
+                <h3 className="mb-1 text-xs text-muted-foreground">{t("accounts.muse.remoteEmails")}</h3>
+                <ul className="max-h-60 divide-y overflow-y-auto">
+                  {data.emails.map((item) => (
+                    <li key={item.email} className="flex items-center justify-between gap-3 py-2">
+                      <span className="break-all font-mono text-sm">{item.email}</span>
+                      <span className={item.confirmed ? "shrink-0 text-xs text-green-700 dark:text-green-400" : "shrink-0 text-xs text-amber-600"}>
+                        {t(item.confirmed ? "accounts.muse.confirmed" : "accounts.muse.unconfirmed")}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                {!data.emails.length && <p className="py-2 text-sm">{t("accounts.muse.noBindings")}</p>}
+              </div>
+            </div>
+          )}
+        <DialogFooter>
+          <Button variant="outline" disabled={check.isFetching} onClick={() => void check.refetch()}><RefreshCw />{t("common.refresh")}</Button>
+          <Button onClick={onClose}>{t("common.close")}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 function stateLabel(state: string, t: (key: string) => string): string {

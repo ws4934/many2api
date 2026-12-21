@@ -142,6 +142,7 @@ export function SessionDetails({ session, submitting, pending, onSubmit, onResen
             {notActivated ? <><AlertCircle className="h-4 w-4 text-amber-500" />{t(`museRegister.records.status.${session.registrationResult}`)}</> :
               <><CheckCircle2 className="h-4 w-4" />{t(session.kind === "rebind" ? "museRegister.rebindDone" : "museRegister.resultTitle")}</>}
           </p>
+          {result.keptOldEmail && <p className="text-muted-foreground">{t("museRegister.records.step.retained")}</p>}
           {result.oldEmail ? <InfoRow label={t("museRegister.oldEmail")} value={result.oldEmail} /> : null}
           {result.newEmail ? <InfoRow label={t("museRegister.newEmail")} value={result.newEmail} /> : null}
           {result.boundEmail ? <InfoRow label={t("museRegister.boundEmail")} value={result.boundEmail} mono /> : <InfoRow label={t("museRegister.email")} value={result.email} />}

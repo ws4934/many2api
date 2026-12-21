@@ -199,6 +199,9 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 		_ = emailProv.Close()
 		return SessionView{}, err
 	}
+	reg.ACS.KeepOld = input.keepOld()
+	expected := snapshotCredential(credential)
+	payload.ExpectedCredential = &expected
 	payload.Status = "awaiting_otp"
 	if emailProv.SupportsAutoOTP() {
 		payload.Status = "auto_waiting"
@@ -228,7 +231,14 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 	return s.view(session, payload), nil
 }
 
+func (input RebindInput) keepOld() bool {
+	return input.DeleteOld != nil && !*input.DeleteOld || input.LegacyDeleteOld != nil && !*input.LegacyDeleteOld
+}
+
 func validateRebind(input RebindInput, cfg Config) error {
+	if input.DeleteOld != nil && input.LegacyDeleteOld != nil && *input.DeleteOld != *input.LegacyDeleteOld {
+		return InputError("原邮箱保留设置冲突")
+	}
 	providerName := cmp.Or(input.EmailProvider, cfg.EmailProvider)
 	newEmailIn := strings.TrimSpace(input.NewEmail)
 	if newEmailIn != "" && !batchEmailRe.MatchString(newEmailIn) {
@@ -276,7 +286,7 @@ func (s *Service) confirmRebind(ctx context.Context, session accountdomain.AuthS
 	if stateErr == nil && (expected.Provider != accountdomain.ProviderMuse || state == nil || !strings.EqualFold(currentEmail, payload.RebindOldEmail)) {
 		stateErr = repository.ErrConflict
 	}
-	if stateErr != nil {
+	if stateErr != nil || (payload.ExpectedCredential != nil && *payload.ExpectedCredential != snapshotCredential(expected)) {
 		payload.Status = "failed"
 		payload.ErrorCode = "account_state_failed"
 		return s.finishSession(ctx, session, payload)
@@ -306,7 +316,13 @@ func (s *Service) confirmRebind(ctx context.Context, session accountdomain.AuthS
 	if metaJSON := museregister.MetaCookiesJSON(payload.Reg); metaJSON != "" && metaJSON != "[]" {
 		state["meta_cookies"] = metaJSON
 	}
-	if err := s.accounts.CommitRebind(ctx, expected, rebindResult.OldEmail, rebindResult.BoundEmail, state, payload.Reservation); err != nil {
+	jar, expires, err := payload.Reg.MuseSession()
+	if err != nil {
+		payload.Status, payload.ErrorCode = "failed", "rebind_session_invalid"
+		return s.finishSession(ctx, session, payload)
+	}
+	commit := accountdomain.MuseBindingCommit{OldEmail: rebindResult.OldEmail, NewEmail: rebindResult.BoundEmail, Owner: payload.Reservation, KeepOld: payload.Reg.ACS.KeepOld, ExpiresAt: expires}
+	if err := s.accounts.CommitMuseBinding(ctx, expected, commit, state, jar); err != nil {
 		payload.Status = "failed"
 		payload.ErrorCode = "account_save_failed"
 		return s.finishSession(ctx, session, payload)
@@ -314,9 +330,41 @@ func (s *Service) confirmRebind(ctx context.Context, session accountdomain.AuthS
 	payload.Reservation = ""
 	payload.Result = &ResultView{
 		AccountID: payload.AccountID, Email: rebindResult.BoundEmail, BoundEmail: rebindResult.BoundEmail,
-		OldEmail: rebindResult.OldEmail, NewEmail: rebindResult.NewEmail,
+		KeptOldEmail: commit.KeepOld, OldEmail: rebindResult.OldEmail, NewEmail: rebindResult.NewEmail,
 	}
 	payload.Status = "done"
 	return s.finishSession(ctx, session, payload)
 
+}
+
+type BindingCheck struct {
+	LocalEmail     string                      `json:"localEmail"`
+	LocalConfirmed bool                        `json:"localConfirmed"`
+	Emails         []museregister.EmailBinding `json:"emails"`
+}
+
+func (s *Service) CheckBinding(ctx context.Context, id uint64) (BindingCheck, error) {
+	cfg, registrar := s.snapshot()
+	c, state, err := s.accounts.GetCredentialState(ctx, id)
+	if err != nil {
+		return BindingCheck{}, err
+	}
+	if c.Provider != accountdomain.ProviderMuse {
+		return BindingCheck{}, InputError("只能核对 Muse 账号")
+	}
+	reg, err := registrar.NewRebindState(c, s.cipher, state["frl_access_token"], state["meta_cookies"], state["browser"], cfg.DefaultLang, cfg.DefaultRegion, c.EgressNodeID, uuid.NewString())
+	if err != nil {
+		return BindingCheck{}, InputError("登录会话不可用，请重新登录后核对")
+	}
+	emails, err := registrar.CheckBindings(ctx, reg)
+	if err != nil {
+		return BindingCheck{}, err
+	}
+	result := BindingCheck{LocalEmail: cmp.Or(strings.TrimSpace(state["bound_email"]), strings.TrimSpace(c.Email)), Emails: emails}
+	for _, v := range emails {
+		if v.Confirmed && strings.EqualFold(result.LocalEmail, v.Email) {
+			result.LocalConfirmed = true
+		}
+	}
+	return result, nil
 }

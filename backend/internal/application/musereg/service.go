@@ -14,6 +14,7 @@ import (
 
 	accountapp "github.com/chenyme/grok2api/backend/internal/application/account"
 	egressapp "github.com/chenyme/grok2api/backend/internal/application/egress"
+	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 	settingsdomain "github.com/chenyme/grok2api/backend/internal/domain/settings"
 	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
@@ -107,22 +108,25 @@ type InviteRedeemView struct {
 }
 
 type RebindInput struct {
-	recordID       string
-	AccountID      uint64 `json:"accountId"`
-	NewEmail       string `json:"newEmail"`
-	EmailProvider  string `json:"emailProvider"`
-	OmniMailDomain string `json:"omnimailDomain,omitempty"`
-	Mailbox        string `json:"mailbox"`
-	Country        string `json:"country"`
-	Lang           string `json:"lang"`
-	Region         string `json:"region"`
-	EgressNodeID   uint64 `json:"egressNodeId"`
+	DeleteOld       *bool `json:"deleteOld,omitempty"`
+	LegacyDeleteOld *bool `json:"delete_old,omitempty"`
+	recordID        string
+	AccountID       uint64 `json:"accountId"`
+	NewEmail        string `json:"newEmail"`
+	EmailProvider   string `json:"emailProvider"`
+	OmniMailDomain  string `json:"omnimailDomain,omitempty"`
+	Mailbox         string `json:"mailbox"`
+	Country         string `json:"country"`
+	Lang            string `json:"lang"`
+	Region          string `json:"region"`
+	EgressNodeID    uint64 `json:"egressNodeId"`
 	// A registration follow-up explicitly supplies the task route, including
 	// "0" for direct. Standalone rebinds retain the account's routing.
 	ProxyProfileID *uint64 `json:"proxyProfileId,string,omitempty"`
 }
 
 type ResultView struct {
+	KeptOldEmail       bool   `json:"keptOldEmail,omitempty"`
 	Existing           bool   `json:"existing"`
 	Email              string `json:"email"`
 	FrlAccountID       string `json:"frlAccountId,omitempty"`
@@ -157,7 +161,16 @@ type SessionView struct {
 	ErrorMessage       string              `json:"errorMessage,omitempty"`
 }
 
+// Compared again before any contact mutation. This snapshot never leaves
+// the encrypted, non-terminal session.
+type credentialSnapshot struct{ Primary, Refresh, State string }
+
+func snapshotCredential(c accountdomain.Credential) credentialSnapshot {
+	return credentialSnapshot{Primary: c.EncryptedAccessToken, Refresh: c.EncryptedRefreshToken, State: c.EncryptedState}
+}
+
 type sessionPayload struct {
+	ExpectedCredential *credentialSnapshot `json:"expectedCredential,omitempty"`
 	AccessVerified     bool                `json:"accessVerified,omitempty"`
 	RegistrationResult string              `json:"registrationResult,omitempty"`
 	RecordID           string              `json:"recordId,omitempty"`
