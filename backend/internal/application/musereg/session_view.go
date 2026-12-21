@@ -4,6 +4,7 @@ import (
 	"time"
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
 	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
 )
 
@@ -17,6 +18,9 @@ type sessionEvent struct {
 }
 
 var eventLabels = map[string]string{
+	"resending":          "重发验证码",
+	"rebind_pending":     "账号已保存，等待换绑",
+	"rebind_starting":    "正在发起换绑",
 	"awaiting_otp":       "等待验证码",
 	"auto_waiting":       "等待验证码",
 	"confirming":         "正在确认",
@@ -28,6 +32,21 @@ var eventLabels = map[string]string{
 }
 
 var errorMessages = map[string]string{
+	"mailbox_unavailable":          "无法读取 Gmail 收件箱，邮箱暂时冷却",
+	"invalid_credentials":          "邮箱凭据无效，请重新导入",
+	"oauth_config":                 "请检查 Gmail 授权应用设置",
+	"authorization_failed":         "Gmail 授权已失效，请核对邮箱绑定状态后重新授权",
+	"identity_mismatch":            "登录结果与原账号身份不一致，未替换凭据",
+	"contact_mismatch":             "未能确认目标邮箱，请检查 Accounts Center 的实际绑定状态",
+	"accountscenter_add_failed":    "未能添加新邮箱",
+	"accountscenter_verify_failed": "新邮箱验证失败",
+	"accountscenter_delete_failed": "未能移除原邮箱，请核对绑定状态",
+	"already_registered":           "邮箱已有 Muse 账号，已停止注册和自动换绑，请使用重新登录",
+	"followup_failed":              "账号已保存，自动换绑未完成，请核对邮箱后单独换绑",
+	"interrupted":                  "操作被中断，结果尚未确认，请先核对账号和邮箱状态",
+	"pool_conflict":                "邮箱占用已变化，请核对实际绑定状态",
+
+	ErrTaskProxy.Code:          ErrTaskProxy.Message,
 	"otp_invalid":              "验证码无效或已过期",
 	"otp_timeout":              "等待验证码超时",
 	"geo_blocked":              "账号未通过地区或年龄验证",
@@ -38,6 +57,9 @@ var errorMessages = map[string]string{
 	"muse_resend_failed":       "未能确认验证码是否重发，请先核对邮箱",
 	"muse_registration_failed": "未能完成注册，请先核对账号状态",
 	"muse_rebind_failed":       "未能确认换绑结果，请先核对账号的绑定邮箱",
+	"account_not_found":        "该邮箱尚未注册 Muse 账号，请使用注册功能",
+	"muse_login_failed":        "重新登录失败，请先核对账号状态",
+	"muse_login_no_frl":        "登录响应缺少会话信息，请重试或重新导入账号",
 }
 
 func terminal(status string) bool {
@@ -65,13 +87,14 @@ func (p *sessionPayload) stripPrivateData() {
 	}
 
 	summary := sessionPayload{
-		Binding: p.Binding,
-		Kind:    p.Kind, Status: p.Status, AccountID: p.AccountID, EmailProvider: p.EmailProvider,
+		revision: p.revision, Binding: p.Binding,
+		Kind: p.Kind, Status: p.Status, AccountID: p.AccountID, EmailProvider: p.EmailProvider,
 		Reg:       &museregister.RegistrationState{Email: p.Reg.Email},
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, Events: p.Events, ErrorCode: p.ErrorCode,
 	}
 	if p.Status == "done" {
 		summary.Result = p.Result
+		summary.NextSessionID = p.NextSessionID
 		if summary.Result == nil && p.RebindResult != nil {
 			summary.Result = p.RebindResult
 			summary.Result.Email = p.RebindResult.BoundEmail
@@ -105,7 +128,11 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 			logs = append(logs, "["+event.At.Format("15:04:05")+"] "+label)
 		}
 	}
-	return SessionView{
+	next := ""
+	if p.Status == "done" {
+		next = p.NextSessionID
+	}
+	return SessionView{MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
 		SessionID: session.ID, Kind: p.Kind, AccountID: p.AccountID, State: p.Status,
 		Email: p.Reg.Email, Mailbox: p.Reg.Mailbox, EmailProvider: p.EmailProvider,
 		ExpiresAt: session.ExpiresAt, Logs: logs, Result: p.Result,

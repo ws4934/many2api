@@ -4,8 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/shared/lib/cn";
-
-const PAGE_SIZE_OPTIONS = [20, 100, 500, 1000, 2000] as const;
+import { PAGE_SIZE_OPTIONS } from "@/shared/lib/pagination";
 
 export function Pagination({ page, pageSize, total, onPageChange, onPageSizeChange, pageSizeOptions = PAGE_SIZE_OPTIONS, className }: { page: number; pageSize: number; total: number; onPageChange: (page: number) => void; onPageSizeChange?: (pageSize: number) => void; pageSizeOptions?: readonly number[]; className?: string }) {
   const { t } = useTranslation();

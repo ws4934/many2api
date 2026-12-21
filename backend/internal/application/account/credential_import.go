@@ -345,12 +345,24 @@ func (s *Service) credentialFromSeed(seed provider.CredentialSeed) (accountdomai
 	return value, nil
 }
 
-// SaveRegisteredCredential persists a credential produced by a registration
-// flow (currently Muse). It reuses the same identity upsert and refresh wake-up
-// path as imported credentials.
-func (s *Service) SaveRegisteredCredential(ctx context.Context, seed provider.CredentialSeed) (accountdomain.Credential, bool, error) {
-	if seed.Provider == "" {
-		return accountdomain.Credential{}, false, fmt.Errorf("注册凭据缺少 Provider")
+// CreateMuseRegistration keeps registration distinct from credential import:
+// it may only insert an account with its own live reservation.
+func (s *Service) CreateMuseRegistration(ctx context.Context, seed provider.CredentialSeed, owner string) (uint64, error) {
+	value, err := s.credentialFromSeed(seed)
+	if err != nil {
+		return 0, err
 	}
-	return s.persistSeed(ctx, seed)
+	creator, ok := s.accounts.(interface {
+		CreateMuseRegistration(context.Context, accountdomain.Credential, string) (uint64, error)
+	})
+	if !ok {
+		return 0, errors.New("当前存储不支持创建 Muse 账号")
+	}
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialStateWriteTimeout)
+	defer cancel()
+	id, err := creator.CreateMuseRegistration(saveCtx, value, owner)
+	if err == nil {
+		s.WakeCredentialRefresh()
+	}
+	return id, err
 }

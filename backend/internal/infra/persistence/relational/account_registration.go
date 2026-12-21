@@ -14,6 +14,10 @@ import (
 // UpdateEmailAndCredentialState updates the account email and provider state
 // together; quota, billing and request history rows stay attached to the same account ID.
 func (r *AccountRepository) UpdateEmailAndCredentialState(ctx context.Context, expected account.Credential, email, encryptedState string) error {
+	return r.CommitRebind(ctx, expected, "", email, encryptedState, "")
+}
+
+func (r *AccountRepository) CommitRebind(ctx context.Context, expected account.Credential, oldEmail, email, encryptedState, owner string) error {
 	id := expected.ID
 	email = strings.TrimSpace(email)
 	if id == 0 || email == "" {
@@ -53,6 +57,26 @@ func (r *AccountRepository) UpdateEmailAndCredentialState(ctx context.Context, e
 		if result.RowsAffected != 1 {
 			return repository.ErrConflict
 		}
+		if oldEmail != "" {
+			if strings.EqualFold(oldEmail, email) {
+				return repository.ErrConflict
+			}
+			if owner != "" {
+				if err := changedOne(tx.Model(&emailPoolEntryModel{}).Where("used_for=? AND email=? AND reserved_until>? AND account_id=0 AND status='used' AND health='reserved'", owner, normalizePoolEmail(email), now).
+					Updates(map[string]any{"account_id": id, "health": "bound", "reserved_until": nil})); err != nil {
+					return err
+				}
+			} else {
+				// A manually verified address might itself be in inventory.
+				if err := tx.Model(&emailPoolEntryModel{}).Where("email=? AND status='unused'", normalizePoolEmail(email)).Updates(map[string]any{"account_id": id, "status": "used", "used_at": now, "health": "bound"}).Error; err != nil {
+					return err
+				}
+			}
+			if err := tx.Model(&emailPoolEntryModel{}).Where("email=? AND status='used' AND reserved_until IS NULL AND (account_id=? OR (account_id=0 AND health=''))", normalizePoolEmail(oldEmail), id).
+				Where("NOT EXISTS (?)", tx.Model(&accountModel{}).Select("1").Where("provider=? AND LOWER(email)=? AND id<>?", account.ProviderMuse, normalizePoolEmail(oldEmail), id)).Updates(freeMailbox(now)).Error; err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -60,4 +84,95 @@ func (r *AccountRepository) UpdateEmailAndCredentialState(ctx context.Context, e
 	}
 	r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: repository.InvalidationAccountStateChanged, Provider: account.Provider(provider), AccountID: id})
 	return nil
+}
+
+// UpdateCredentialSession refreshes the stored session tokens/state of an
+// existing Muse account after re-login, keeping the same account ID and quota rows.
+func (r *AccountRepository) UpdateCredentialSession(ctx context.Context, expected account.Credential, encryptedAccess, encryptedRefresh string, expiresAt time.Time, encryptedState string) error {
+	id := expected.ID
+	if id == 0 {
+		return repository.ErrNotFound
+	}
+	now := time.Now().UTC()
+	var provider string
+	err := r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row accountModel
+		if err := tx.First(&row, id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return repository.ErrNotFound
+			}
+			return err
+		}
+		if row.Provider != string(account.ProviderMuse) || expected.Provider != account.ProviderMuse ||
+			row.Email != expected.Email || row.UserID != expected.UserID {
+			return repository.ErrConflict
+		}
+		provider = row.Provider
+		if err := tx.Model(&accountModel{}).Where("id = ?", id).Updates(map[string]any{
+			"auth_status": "active", "reauth_marked_at": nil, "last_error": "", "failure_count": 0,
+			"cooldown_until": nil, "updated_at": now,
+		}).Error; err != nil {
+			return err
+		}
+		var expiresPtr *time.Time
+		var refreshDuePtr *time.Time
+		if !expiresAt.IsZero() {
+			copy := expiresAt.UTC()
+			expiresPtr = &copy
+			due := account.CredentialRefreshDueAt(account.ProviderMuse, id, copy, now)
+			refreshDuePtr = &due
+		}
+		result := tx.Model(&accountCredentialModel{}).
+			Where("account_id = ? AND encrypted_state = ? AND encrypted_primary = ? AND encrypted_refresh = ?", id, expected.EncryptedState, expected.EncryptedAccessToken, expected.EncryptedRefreshToken).
+			Updates(map[string]any{
+				"encrypted_primary": encryptedAccess, "encrypted_refresh": encryptedRefresh,
+				"encrypted_state": encryptedState, "expires_at": expiresPtr, "refresh_due_at": refreshDuePtr,
+				"refresh_failures": 0, "refresh_unclassified_auth_failures": 0,
+				"last_refresh_error_status": 0, "last_refresh_error": "", "last_refresh_error_message": "",
+				"last_refresh_error_response": "", "refresh_permanent": false, "updated_at": now,
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return repository.ErrConflict
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: repository.InvalidationAccountCredentialChanged, Provider: account.Provider(provider), AccountID: id})
+	return nil
+}
+
+// CreateMuseRegistration is insert-only: a collision must not refresh or
+// mutate an existing account. Bind the reserved email in the same transaction.
+func (r *AccountRepository) CreateMuseRegistration(ctx context.Context, value account.Credential, owner string) (uint64, error) {
+	if value.Provider != account.ProviderMuse || owner == "" || value.Email == "" {
+		return 0, repository.ErrConflict
+	}
+	var id uint64
+	err := r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var count int64
+		if err := tx.Model(&accountModel{}).Where("provider=? AND (identity_key=? OR source_key=? OR LOWER(email)=?)", value.Provider, accountIdentity(value), value.SourceKey, normalizePoolEmail(value.Email)).Count(&count).Error; err != nil {
+			return err
+		}
+		if count != 0 {
+			return repository.ErrConflict
+		}
+		result, _, err := upsertKnownAccountByIdentity(tx, value, nil)
+		if err != nil {
+			return err
+		}
+		id = result.ID
+		return changedOne(tx.Model(&emailPoolEntryModel{}).
+			Where("kind='gmail' AND email=? AND used_for=? AND status='used' AND health='reserved' AND reserved_until>?", normalizePoolEmail(value.Email), owner, time.Now().UTC()).
+			Updates(map[string]any{"account_id": id, "health": "bound", "reserved_until": nil, "last_error": ""}))
+	})
+	if err != nil {
+		return 0, mapError(err)
+	}
+	r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: repository.InvalidationAccountStateChanged, Provider: account.ProviderMuse, AccountID: id})
+	return id, nil
 }

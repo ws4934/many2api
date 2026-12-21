@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+
+	"github.com/chenyme/grok2api/backend/internal/domain/account"
 )
 
 func rscText(html string) string {
@@ -114,5 +116,42 @@ func boolField(m map[string]any, key string) bool {
 	return v
 }
 
-// NewRebindState builds a RegistrationState from an existing stored Muse
-// account credential so Accounts Center can reuse its cookie jar and frl token.
+// Do not label an unspecified checkpoint as a face check.
+func checkpointType(destination string, status map[string]any) string {
+	dest := strings.ToLower(strings.TrimSpace(destination))
+	challenge := strings.ToLower(strField(status, "checkpointType"))
+	switch {
+	case dest == "face_verification" || dest == "face_check" || challenge == "face" || challenge == "face_verification" || boolField(status, "isFaceVerificationRequired"):
+		return "face"
+	case dest == "age" || dest == "age_gate" || dest == "age_verification" || challenge == "age" || boolField(status, "isAgeGated"):
+		return "age"
+	case dest == "checkpoint" || dest == "ccv" || strings.EqualFold(strField(status, "ccvStatus"), "ccv_required") || strings.EqualFold(strField(status, "ccvStatus"), "required"):
+		return "checkpoint"
+	}
+	return ""
+}
+
+// A cookie or a local account alone is not evidence of product access.
+// Keep waitlist_joined distinct from the older shared geo_blocked error.
+func accessOutcome(destination string, status map[string]any) account.MuseOutcome {
+	dest := strings.ToLower(strings.TrimSpace(destination))
+
+	waitlist := strings.ToLower(strField(status, "waitlistStatus"))
+	switch {
+	case checkpointType(dest, status) != "":
+		return account.MuseCheckpoint
+	case dest == "waitlist" || dest == "waitlist_joined" || waitlist == "waitlisted" || waitlist == "joined" || waitlist == "pending":
+		return account.MuseWaitlist
+	case boolField(status, "isGeoGated"):
+		return account.MuseFail
+	case dest == "product" || dest == "main_app":
+		if access, known := status["hasHatchAccess"].(bool); known && !access {
+			return account.MuseFail
+		}
+		return account.MuseProduct
+	case boolField(status, "hasHatchAccess"):
+		return account.MuseProduct
+	default:
+		return account.MuseFail
+	}
+}

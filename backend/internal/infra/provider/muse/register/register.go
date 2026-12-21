@@ -2,6 +2,7 @@ package register
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,21 +24,22 @@ import (
 
 const defaultTOSVersion = "ntm_create_account:default_v1_meta_account_v3+docs_v2"
 
+var ErrTaskProxy = regErr(http.StatusBadGateway, "muse_proxy_failed", "通过所选代理请求 Muse 失败，请检查代理并核对邮箱和账号状态", false)
+
 type RegisterConfig struct {
-	SiteURL       string
-	BootstrapURL  string
-	ChromeVersion string
-	Lang          string
-	Region        string
-	Timeout       time.Duration
+	SiteURL           string
+	BootstrapURL      string
+	AccountsCenterURL string
+	ChromeVersion     string
+	Lang              string
+	Region            string
+	Timeout           time.Duration
 	// FalcoEnabled/CaaEnabled opt into optional muse.ai behavior/funnel telemetry.
 	FalcoEnabled bool
 	CaaEnabled   bool
 }
 
-// Registrar performs the pure-HTTP muse.ai registration protocol. It never
-// needs Chrome; each request uses the account's egress lease and the same
-// Chrome identity (UA, client hints and matching tls-client profile).
+// Registrar uses the same Chrome identity and route throughout each HTTP session.
 type Registrar struct {
 	egress            *infraegress.Manager
 	cfg               RegisterConfig
@@ -65,12 +67,25 @@ func NewRegistrar(egress *infraegress.Manager, cfg RegisterConfig) *Registrar {
 		egress: egress, cfg: cfg,
 		siteURL:           strings.TrimRight(strings.TrimSpace(cfg.SiteURL), "/"),
 		bootstrapURL:      strings.TrimSpace(cfg.BootstrapURL),
-		accountsCenterURL: accountsCenterBase,
+		accountsCenterURL: cmp.Or(strings.TrimRight(cfg.AccountsCenterURL, "/"), accountsCenterBase),
 	}
+}
+
+// TaskProxy is a snapshot, not a node binding. The zero value means direct.
+type TaskProxy struct {
+	GroupID           string `json:"groupId,omitempty"`
+	GroupName         string `json:"groupName,omitempty"`
+	EncryptedProxyURL string `json:"encryptedProxyURL,omitempty"`
 }
 
 // RegistrationState is the encrypted state persisted between registration API calls.
 type RegistrationState struct {
+	Progress   func(string) `json:"-"`
+	Checkpoint string       `json:"-"`
+	// Captured during confirmation, never inferred from a later login or rebind.
+	Outcome            accountdomain.MuseOutcome `json:"-"`
+	waitlistCleared    bool
+	OTPSendAttempted   bool                 `json:"-"`
 	ID                 string               `json:"id"`
 	Email              string               `json:"email,omitempty"`
 	Mailbox            string               `json:"mailbox,omitempty"`
@@ -80,6 +95,7 @@ type RegistrationState struct {
 	Region             string               `json:"region,omitempty"`
 	EgressAffinity     string               `json:"egressAffinity"`
 	EgressNodeID       uint64               `json:"egressNodeId,omitempty"`
+	TaskProxy          *TaskProxy           `json:"taskProxy,omitempty"` // nil for account operations
 	CSRFToken          string               `json:"csrf,omitempty"`
 	WaterfallID        string               `json:"waterfallId,omitempty"`
 	Cookies            []cookie             `json:"cookies,omitempty"`
@@ -103,6 +119,12 @@ type RegistrationState struct {
 	FalcoUser          map[string]any       `json:"falcoUser,omitempty"`
 	// RebindAccountID makes rebind requests reuse the existing account's egress affinity.
 	RebindAccountID uint64 `json:"rebindAccountId,omitempty"`
+}
+
+func (reg *RegistrationState) step(code string) {
+	if reg.Progress != nil {
+		reg.Progress(code)
+	}
 }
 
 type RegisterStartResult struct {
@@ -208,8 +230,13 @@ func (r *Registrar) region(reg *RegistrationState) string {
 	return strings.TrimSpace(r.cfg.Region)
 }
 
-// NewRegistration creates a fresh registration state with a random browser identity.
-func (r *Registrar) NewRegistration(sessionID, identityKey, lang, region string, egressNodeID uint64) *RegistrationState {
+func (r *Registrar) NewRegistration(sessionID, identityKey, lang, region string, proxy TaskProxy) *RegistrationState {
+	state := r.newState(sessionID, identityKey, lang, region, 0)
+	state.TaskProxy = &proxy
+	return state
+}
+
+func (r *Registrar) newState(sessionID, identityKey, lang, region string, egressNodeID uint64) *RegistrationState {
 	if identityKey == "" {
 		identityKey = browserIdentities[rand.IntN(len(browserIdentities))].Key
 	} else if _, ok := identityByKey(identityKey); !ok {
@@ -254,34 +281,41 @@ func acceptLanguage(lang string) string {
 	return lang + ";q=0.9"
 }
 
-func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, target, kind string, body []byte, extra map[string]string) (*http.Response, []byte, error) {
+func (r *Registrar) acquire(ctx context.Context, reg *RegistrationState) (*infraegress.Lease, error) {
 	if r.egress == nil {
-		return nil, nil, errors.New("Muse 注册出口管理器未初始化")
+		return nil, errors.New("Muse 注册出口管理器未初始化")
 	}
-	identity := r.identity(reg)
-	version := r.chromeVersion()
-	ua := identity.userAgent(version)
-	acquireCtx := infraegress.WithUserAgent(ctx, ua)
+	if reg.TaskProxy != nil {
+		return r.egress.AcquireStandalone(ctx, scope, reg.EgressAffinity, reg.TaskProxy.EncryptedProxyURL)
+	}
 	if reg.EgressNodeID != 0 {
-		acquireCtx = infraegress.WithEgressNode(acquireCtx, reg.EgressNodeID)
+		ctx = infraegress.WithEgressNode(ctx, reg.EgressNodeID)
 	}
 	affinity := reg.EgressAffinity
 	if reg.RebindAccountID != 0 {
 		// Match AcquireCredential's account identity/affinity so rebind uses the
 		// same sticky egress node as the account's normal requests.
-		acquireCtx = infraegress.WithAccountIdentity(acquireCtx, fmt.Sprintf("%s_%d", accountdomain.ProviderMuse, reg.RebindAccountID))
+		ctx = infraegress.WithAccountIdentity(ctx, fmt.Sprintf("%s_%d", accountdomain.ProviderMuse, reg.RebindAccountID))
 		affinity = strconv.FormatUint(reg.RebindAccountID, 10)
 	} else if affinity == "" {
 		affinity = "muse_register_" + reg.ID
 	}
-	lease, err := r.egress.Acquire(acquireCtx, scope, affinity)
+	lease, err := r.egress.Acquire(ctx, scope, affinity)
+	if err == nil && reg.EgressNodeID == 0 {
+		reg.EgressNodeID = lease.NodeID
+	}
+	return lease, err
+}
+
+func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, target, kind string, body []byte, extra map[string]string) (*http.Response, []byte, error) {
+	identity := r.identity(reg)
+	version := r.chromeVersion()
+	ua := identity.userAgent(version)
+	lease, err := r.acquire(infraegress.WithUserAgent(ctx, ua), reg)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer lease.Release()
-	if reg.EgressNodeID == 0 && lease.NodeID != 0 {
-		reg.EgressNodeID = lease.NodeID
-	}
 	requestCtx := ctx
 	if r.cfg.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -378,12 +412,18 @@ func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, targ
 	}
 	response, err := lease.Do(request)
 	if err != nil {
-		r.egress.FeedbackForScope(ctx, scope, lease.NodeID, 0, err)
+		if reg.TaskProxy == nil {
+			r.egress.FeedbackForScope(ctx, scope, lease.NodeID, 0, err)
+		} else if lease.ProxyURL != "" && ctx.Err() == nil {
+			return nil, nil, ErrTaskProxy
+		}
 		return nil, nil, err
 	}
 	data, readErr := io.ReadAll(io.LimitReader(response.Body, 8<<20))
 	_ = response.Body.Close()
-	r.egress.FeedbackForScope(ctx, scope, lease.NodeID, response.StatusCode, nil)
+	if reg.TaskProxy == nil {
+		r.egress.FeedbackForScope(ctx, scope, lease.NodeID, response.StatusCode, nil)
+	}
 	reg.Cookies = applyRegistrationSetCookies(reg.Cookies, response.Header.Values("Set-Cookie"), cookieHost, time.Now())
 	if readErr != nil {
 		return response, nil, readErr
@@ -431,6 +471,7 @@ func (r *Registrar) Start(ctx context.Context, reg *RegistrationState, email str
 		return nil, regErr(homeResp.StatusCode, "muse_home_failed", fmt.Sprintf("muse.ai 首页返回 HTTP %d", homeResp.StatusCode), false)
 	}
 	reg.Cookies = seedRegistrationCookies(reg.Cookies)
+	reg.step("home")
 	log("open_home OK")
 
 	reg.WaterfallID = uuid.NewString()
@@ -449,6 +490,7 @@ func (r *Registrar) Start(ctx context.Context, reg *RegistrationState, email str
 		return nil, regErr(http.StatusBadGateway, "muse_restart_invalid", "restart 未返回 csrf_token", false)
 	}
 	savedCount := len(asList(restartData["saved_accounts"]))
+	reg.step("auth_ready")
 	log(fmt.Sprintf("restart OK（saved_accounts=%d）", savedCount))
 	if r.cfg.CaaEnabled {
 		r.caaPageShown(ctx, reg, log)
@@ -471,6 +513,7 @@ func (r *Registrar) sendOTP(ctx context.Context, reg *RegistrationState, log fun
 		body["region"] = region
 	}
 	payload, _ := json.Marshal(body)
+	reg.OTPSendAttempted = true
 	resp, data, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/auth/native/send-otp", "json", payload, r.authHeaders(reg))
 	if err != nil {
 		return nil, err
@@ -485,6 +528,7 @@ func (r *Registrar) sendOTP(ctx context.Context, reg *RegistrationState, log fun
 	}
 	reg.Flow = result.Flow
 	reg.HasMuseAccount = result.HasMuseAccount
+	reg.step("otp_sent")
 	log(fmt.Sprintf("send-otp OK flow=%s has_muse_account=%v", result.Flow, result.HasMuseAccount))
 	return result, nil
 }
@@ -532,69 +576,60 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	}
 	confirmData := r.jsonBody(data)
 	session := asMap(confirmData["auth_meta_session"])
-	if len(session) > 0 {
-		reg.Existing = true
-		reg.FrlAccessToken = strField(session, "frl_access_token")
-		reg.FrlAccountID = strField(session, "frl_account_id")
-		log(fmt.Sprintf("confirm-otp OK（登录已有账号 frl_account_id=%s）", reg.FrlAccountID))
-	} else {
-		if state := strField(confirmData, "registration_state"); state != "completion_required" {
-			return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "confirm-otp 返回了意外状态: "+state, false)
-		}
-		if tos := asMap(confirmData["tos"]); tos != nil {
-			reg.TOSContentVersion = strField(tos, "content_version")
-		}
-		if reg.TOSContentVersion == "" {
-			reg.TOSContentVersion = defaultTOSVersion
-		}
-		log(fmt.Sprintf("confirm-otp OK state=completion_required tos=%s", reg.TOSContentVersion))
+	if len(session) > 0 || reg.HasMuseAccount || reg.Existing {
+		return nil, regErr(http.StatusConflict, "already_registered", "此邮箱已有账号，已停止注册", true)
 	}
-
+	if state := strField(confirmData, "registration_state"); state != "completion_required" {
+		return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "confirm-otp 返回了意外状态: "+state, false)
+	}
+	if tos := asMap(confirmData["tos"]); tos != nil {
+		reg.TOSContentVersion = strField(tos, "content_version")
+	}
+	if reg.TOSContentVersion == "" {
+		reg.TOSContentVersion = defaultTOSVersion
+	}
+	reg.step("otp_verified")
+	log(fmt.Sprintf("confirm-otp OK state=completion_required tos=%s", reg.TOSContentVersion))
 	if r.cfg.CaaEnabled {
-		if !reg.Existing {
-			r.caaOTPSuccess(ctx, reg, log)
-		} else {
-			r.caaLoginSuccess(ctx, reg, reg.FrlAccountID, log)
+		r.caaOTPSuccess(ctx, reg, log)
+	}
+	profile = defaultProfile(profile)
+	if r.cfg.CaaEnabled {
+		r.caaBirthdayStart(ctx, reg, log)
+		r.caaBirthdayNext(ctx, reg, log)
+	}
+	completionBody, _ := json.Marshal(map[string]any{
+		"date_of_birth": profile.DateOfBirth, "first_name": profile.FirstName, "last_name": profile.LastName,
+		"tos_content_version": reg.TOSContentVersion, "remember_device": true,
+	})
+	resp, data, err = r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/auth/native/register-completion", "json", completionBody, r.authHeaders(reg))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		bodyMap := r.jsonBody(data)
+		codeName := strField(bodyMap, "type")
+		switch resp.StatusCode {
+		case http.StatusForbidden:
+			return nil, regErr(resp.StatusCode, "registration_blocked", "muse.ai 拒绝了本次注册（registrationBlocked），请更换出口后重试", false)
+		case http.StatusBadRequest:
+			return nil, regErr(resp.StatusCode, "invalid_request", "Meta 拒绝了账号资料（invalidRequest: "+truncate(string(data), 160)+"）", false)
+		default:
+			return nil, regErr(resp.StatusCode, "muse_register_completion_failed", fmt.Sprintf("register-completion 返回 HTTP %d: %s (%s)", resp.StatusCode, truncate(string(data), 160), codeName), false)
 		}
 	}
-	if !reg.Existing {
-		profile = defaultProfile(profile)
-		if r.cfg.CaaEnabled {
-			r.caaBirthdayStart(ctx, reg, log)
-			r.caaBirthdayNext(ctx, reg, log)
-		}
-		completionBody, _ := json.Marshal(map[string]any{
-			"date_of_birth": profile.DateOfBirth, "first_name": profile.FirstName, "last_name": profile.LastName,
-			"tos_content_version": reg.TOSContentVersion, "remember_device": true,
-		})
-		resp, data, err = r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/auth/native/register-completion", "json", completionBody, r.authHeaders(reg))
-		if err != nil {
-			return nil, err
-		}
-		if resp.StatusCode != http.StatusOK {
-			bodyMap := r.jsonBody(data)
-			codeName := strField(bodyMap, "type")
-			switch resp.StatusCode {
-			case http.StatusForbidden:
-				return nil, regErr(resp.StatusCode, "registration_blocked", "muse.ai 拒绝了本次注册（registrationBlocked），请更换出口后重试", false)
-			case http.StatusBadRequest:
-				return nil, regErr(resp.StatusCode, "invalid_request", "Meta 拒绝了账号资料（invalidRequest: "+truncate(string(data), 160)+"）", false)
-			default:
-				return nil, regErr(resp.StatusCode, "muse_register_completion_failed", fmt.Sprintf("register-completion 返回 HTTP %d: %s (%s)", resp.StatusCode, truncate(string(data), 160), codeName), false)
-			}
-		}
-		completionData := r.jsonBody(data)
-		session = asMap(completionData["auth_meta_session"])
-		reg.FrlAccessToken = strField(session, "frl_access_token")
-		reg.FrlAccountID = strField(session, "frl_account_id")
-		if reg.FrlAccessToken == "" {
-			return nil, regErr(http.StatusBadGateway, "muse_register_no_frl", "register-completion 未返回 frl_access_token", false)
-		}
-		log(fmt.Sprintf("register-completion OK account_id=%s", reg.FrlAccountID))
-		if r.cfg.CaaEnabled {
-			r.caaCreateSuccess(ctx, reg, reg.FrlAccountID, log)
-			r.caaLoginSuccess(ctx, reg, reg.FrlAccountID, log)
-		}
+	completionData := r.jsonBody(data)
+	session = asMap(completionData["auth_meta_session"])
+	reg.FrlAccessToken = strField(session, "frl_access_token")
+	reg.FrlAccountID = strField(session, "frl_account_id")
+	if reg.FrlAccessToken == "" {
+		return nil, regErr(http.StatusBadGateway, "muse_register_no_frl", "register-completion 未返回 frl_access_token", false)
+	}
+	reg.step("created")
+	log(fmt.Sprintf("register-completion OK account_id=%s", reg.FrlAccountID))
+	if r.cfg.CaaEnabled {
+		r.caaCreateSuccess(ctx, reg, reg.FrlAccountID, log)
+		r.caaLoginSuccess(ctx, reg, reg.FrlAccountID, log)
 	}
 
 	if err := r.bootstrapSession(ctx, reg, log); err != nil {
@@ -620,18 +655,19 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 		return nil, regErr(accessResp.StatusCode, "muse_access_failed", fmt.Sprintf("/access 返回 HTTP %d", accessResp.StatusCode), false)
 	}
 	dest, status := parseAccessStatus(string(accessBody))
+	reg.Checkpoint = checkpointType(dest, status)
+	reg.Outcome = accessOutcome(dest, status)
 	if isGeoBlocked(dest, status) {
 		return nil, regErr(http.StatusForbidden, "geo_blocked", fmt.Sprintf("账号被地区/年龄验证拦截（resolvedDestination=%s ccvStatus=%s isGeoGated=%v）", dest, strField(status, "ccvStatus"), boolField(status, "isGeoGated")), true)
 	}
+	reg.step("access")
 	log(fmt.Sprintf("access OK dest=%s ccvStatus=%s hasHatchAccess=%v", dest, strField(status, "ccvStatus"), boolField(status, "hasHatchAccess")))
 	if r.cfg.FalcoEnabled {
 		r.sendRegistrationTelemetry(ctx, reg, log)
 	}
 
-	if !reg.Existing {
-		if err := r.acceptTOS(ctx, reg, log); err != nil {
-			return nil, err
-		}
+	if err := r.acceptTOS(ctx, reg, log); err != nil {
+		return nil, err
 	}
 	if _, _, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/hatch/stateful-sharing", "json", nil, nil); err != nil {
 		log("stateful-sharing 失败: " + err.Error())
@@ -652,10 +688,15 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 		Existing: reg.Existing, Email: reg.Email, FrlAccountID: reg.FrlAccountID,
 		VMID: reg.VMID, VMName: reg.VMName, VMEndpoint: reg.VMEndpoint,
 	}
-	if len(inviteCodes) > 0 && !reg.Existing {
+	if len(inviteCodes) > 0 {
 		ok, usedCode, reason, tried := r.redeemMany(ctx, reg, inviteCodes, log)
 		result.InviteTried = tried
 		if ok {
+			// A successful redemption may explicitly clear an earlier waitlist.
+			if reg.Outcome == accountdomain.MuseWaitlist && boolField(status, "hasHatchAccess") && reg.waitlistCleared {
+				reg.Outcome = accountdomain.MuseProduct
+			}
+			reg.step("invite_applied")
 			reg.InviteCode = usedCode
 			result.InviteCode = usedCode
 			scratch := r.scratchInvite(ctx, reg, log)
@@ -678,7 +719,6 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	result.ExpiresAt = jarExpiry(finalCookies)
 	result.HatchSess = cookieValue(finalCookies, cookieSession)
 	result.FrlAccessToken = reg.FrlAccessToken
-	result.EgressNodeID = reg.EgressNodeID
 	result.MetaCookies = metaCookies(reg.Cookies)
 	return result, nil
 }
@@ -766,6 +806,7 @@ func (r *Registrar) acceptTOS(ctx context.Context, reg *RegistrationState, log f
 	if resp.StatusCode != http.StatusOK {
 		return regErr(resp.StatusCode, "muse_accept_tos_failed", fmt.Sprintf("accept-tos 返回 HTTP %d: %s", resp.StatusCode, truncate(string(data), 160)), false)
 	}
+	reg.step("terms")
 	log("accept-tos OK")
 	return nil
 }
@@ -819,11 +860,15 @@ func (r *Registrar) wakeAndReadSession(ctx context.Context, reg *RegistrationSta
 		tokenBody, _ := json.Marshal(map[string]any{"vmAddress": reg.VMEndpoint, "vmName": reg.VMName, "force_refresh": true})
 		_, _, _ = r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/hatch/token", "json", tokenBody, nil)
 	}
+	reg.step("session_ready")
 	log(fmt.Sprintf("session OK vm_id=%s vm_name=%s", reg.VMID, reg.VMName))
 	return nil
 }
 
 func (r *Registrar) redeemMany(ctx context.Context, reg *RegistrationState, codes []string, log func(string)) (bool, string, string, []InviteAttempt) {
+	if log == nil {
+		log = func(string) {}
+	}
 	tried := make([]InviteAttempt, 0, len(codes))
 	lastReason := "no_codes"
 	for _, raw := range codes {
@@ -844,6 +889,8 @@ func (r *Registrar) redeemMany(ctx context.Context, reg *RegistrationState, code
 			if reason == "" {
 				reason = "redeemed"
 			}
+			waitlist, present := payload["waitlistStatus"]
+			reg.waitlistCleared = present && waitlist == nil && strings.EqualFold(reason, "redeemed")
 			tried = append(tried, InviteAttempt{Code: code, OK: true, Reason: reason})
 			log(fmt.Sprintf("redeem %s OK reason=%s", code, reason))
 			return true, code, reason, tried

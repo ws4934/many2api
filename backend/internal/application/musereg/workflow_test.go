@@ -1,0 +1,514 @@
+package musereg
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
+	"github.com/chenyme/grok2api/backend/internal/infra/provider"
+	reg "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
+	"github.com/chenyme/grok2api/backend/internal/infra/runtime/memory"
+	"github.com/chenyme/grok2api/backend/internal/repository"
+)
+
+func TestLoginIdentityCheck(t *testing.T) {
+	for _, tc := range []struct {
+		vm, frl string
+		ok      bool
+	}{
+		{"VM", "FRL", true}, {"other", "FRL", false}, {"VM", "other", false}, {"", "FRL", true}, {"", "", false},
+	} {
+		got := sameLoginIdentity("VM", "FRL", &reg.RegistrationResult{VMID: tc.vm, FrlAccountID: tc.frl})
+		if got != tc.ok {
+			t.Errorf("identity decision: %+v", tc)
+		}
+	}
+}
+func TestStaleSessionCannotUndoCancellation(t *testing.T) {
+	for _, store := range []repository.DeviceSessionRepository{memory.NewDeviceSessionStore(), registrationTestService(t, "").sessions} {
+		s, session, p := storageFixture(t, store)
+		session.ExpiresAt = session.ExpiresAt.Truncate(time.Microsecond)
+		ctx := t.Context()
+		if err := s.createSession(ctx, session, p); err != nil {
+			t.Fatal(err)
+		}
+		stale, before, err := s.loadSession(ctx, session.ID, session.AdminID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Cancel(ctx, session.ID, session.AdminID); err != nil {
+			t.Fatal(err)
+		}
+		before.Status = "confirming"
+		if err := s.saveSession(ctx, stale, before); err == nil {
+			t.Fatal("stale update accepted")
+		}
+		if got, err := s.Get(ctx, session.ID, session.AdminID); err != nil || got.State != "cancelled" {
+			t.Fatal(got.State, err)
+		}
+	}
+}
+
+func waitBatch(t *testing.T, s *Service, id string) BatchView {
+	t.Helper()
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		view, err := s.GetBatch(t.Context(), 1, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if terminal(view.State) {
+			return view
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("batch did not settle")
+	return BatchView{}
+}
+
+var gmailLines = []string{"a@gmail.com----ya29.fixture-a", "b@gmail.com----ya29.fixture-b"}
+
+func TestFailedBatchReleasesPreflightAndRedactsSecrets(t *testing.T) {
+	ctx := t.Context()
+	s := registrationTestService(t, "http://127.0.0.1:1")
+	mockGmail(t, 401, false)
+	b, err := s.StartBatch(ctx, 1, BatchInput{Lines: gmailLines, InviteMode: "custom", InviteCodes: []string{"do-not-retain"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetBatch(ctx, 2, b.ID); !errors.Is(err, ErrSessionForbidden) {
+		t.Fatal("owner check", err)
+	}
+	b = waitBatch(t, s, b.ID)
+	records, err := s.Records(ctx, 1, "failed", 1, 10)
+	if err != nil || records.Total != 2 || records.Items[0].ErrorMessage == "" {
+		t.Fatal("preflight records missing", records, err)
+	}
+	if b.State != "failed" || b.Failed != 2 {
+		t.Fatal(b.State, b.Failed)
+	}
+	rows, err := s.ListEmailPool(ctx, "gmail")
+	if err != nil || len(rows) != 2 {
+		t.Fatal(err)
+	}
+	for _, v := range rows {
+		if v.State != "invalid" || v.Status != "unused" || v.UsedFor != "" {
+			t.Fatal("failed preflight left claimed entry", v.State)
+		}
+	}
+	stored, err := s.sessions.Get(ctx, b.ID, s.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := s.cipher.Decrypt(stored.EncryptedState)
+	if err != nil || strings.Contains(plain, "ya29.") || strings.Contains(plain, "do-not-retain") {
+		t.Fatal("credentials retained in summary")
+	}
+	refs, err := s.Recent(ctx, 1)
+	if err != nil || len(refs) != 1 || !refs[0].Finished || refs[0].ID != b.ID {
+		t.Fatal("task reference", refs, err)
+	}
+	if refs, err := s.Recent(ctx, 2); err != nil || len(refs) != 0 {
+		t.Fatal("recent tasks exposed")
+	}
+}
+func TestCancelInPreflightDoesNotConsumeRemainingMailboxes(t *testing.T) {
+	ctx := t.Context()
+	s := registrationTestService(t, "http://127.0.0.1:1")
+	hit := make(chan struct{}, 1)
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = gmailTransport(func(r *http.Request) (*http.Response, error) {
+		select {
+		case hit <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})
+	if _, err := s.ImportEmailPoolLines(ctx, gmailLines); err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.StartBatch(ctx, 1, BatchInput{UsePool: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-hit:
+	case <-time.After(time.Second):
+		t.Fatal("no mailbox read")
+	}
+	rows, err := s.ListEmailPool(ctx, "gmail")
+	if err != nil || rows[0].State != "reserved" || rows[1].State != "available" {
+		t.Fatal("batch must only reserve current item", err)
+	}
+	if err := s.ReleaseEmailPoolEntry(ctx, rows[0].ID); err == nil {
+		t.Fatal("manual release during task")
+	}
+	for _, status := range []string{"queued", "running"} {
+		page, err := s.Records(ctx, 1, status, 1, 1)
+		if err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].Timeline != nil {
+			t.Fatal("wrong active records", page, err)
+		}
+	}
+	if _, err := s.CancelBatch(ctx, 1, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	b = waitBatch(t, s, b.ID)
+	if b.State != "cancelled" || b.Completed != 2 || b.Failed != 0 {
+		t.Fatal("wrong cancellation summary", b)
+	}
+	page, err := s.Records(ctx, 1, "cancelled", 2, 1)
+	if err != nil || page.Total != 2 || len(page.Items) != 1 || page.Items[0].FinishedAt == nil {
+		t.Fatal("cancelled records missing", page, err)
+	}
+	rows, err = s.ListEmailPool(ctx, "gmail")
+	if err != nil || rows[0].State != "available" || rows[1].State != "available" {
+		t.Fatal("unused addresses not returned", err)
+	}
+}
+
+func TestUnhealthyHeadIsSkipped(t *testing.T) {
+	ctx := t.Context()
+	s := registrationTestService(t, "http://127.0.0.1:1")
+	mockGmail(t, 401, false)
+	if _, err := s.ImportEmailPoolLines(ctx, gmailLines); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Start(ctx, 1, StartInput{}); err == nil {
+		t.Fatal("expected unauthorized")
+	}
+	entry, err := s.pool.ClaimRegistrationEmail(ctx, "gmail", 0, "register:new")
+	if err != nil || entry.Email != "b@gmail.com" {
+		t.Fatal("unhealthy head blocked next entry", err)
+	}
+}
+
+func TestExistingAccountStopsBeforeLoginOrAutomaticRebind(t *testing.T) {
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			io.WriteString(w, "ok")
+		case "/api/auth/native/restart":
+			w.WriteHeader(201)
+			io.WriteString(w, `{"csrf_token":"csrf"}`)
+		case "/api/auth/native/send-otp":
+			w.WriteHeader(201)
+			io.WriteString(w, `{"flow":"login","has_muse_account":true}`)
+		default:
+			t.Error("unexpected operation", r.URL.Path)
+		}
+	}))
+	defer site.Close()
+	ctx := t.Context()
+	s := registrationTestService(t, site.URL)
+	mockGmail(t, 200, false)
+	if _, err := s.ImportEmailPoolLines(ctx, gmailLines); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Start(ctx, 1, StartInput{AutoRebind: &RebindInput{EmailProvider: "manual", NewEmail: "new@example.org"}}); err == nil || err.Error() != errorMessages["already_registered"] {
+		t.Fatal(err)
+	}
+	rows, err := s.ListEmailPool(ctx, "gmail")
+	if err != nil || rows[0].State != "review" {
+		t.Fatal("existing address must not re-enter pool")
+	}
+}
+
+// Simulate a new process attached to the same SQL store. Recovery must inspect
+// the original baseline and never send a second OTP or mutate another account.
+func TestResumeWaitingFromDurableCheckpoint(t *testing.T) {
+	ctx := t.Context()
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/auth/native/confirm-otp" {
+			t.Errorf("unexpected replay %s", r.URL.Path)
+		}
+		w.WriteHeader(400)
+		io.WriteString(w, `{"type":"invalidCode"}`)
+	}))
+	defer site.Close()
+	s := registrationTestService(t, site.URL)
+	mockGmail(t, 200, true)
+	if _, err := s.ImportEmailPoolLines(ctx, []string{"selected@gmail.com----ya29.fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	owner := "register:resume"
+	entry, err := s.pool.ClaimRegistrationEmail(ctx, "gmail", 0, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.pool.ProtectReservation(ctx, owner, s.now().Add(10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	state := s.registrar.NewRegistration("resume", "", "en", "SG", reg.TaskProxy{})
+	state.Email = entry.Email
+	session := account.AuthSession{ID: "resume", Kind: sessionKind, AdminID: 1, Provider: account.ProviderMuse, ExpiresAt: s.now().Add(5 * time.Minute).Truncate(time.Microsecond)}
+	p := &sessionPayload{Kind: "register", Status: "auto_waiting", Reg: state, EmailProvider: emailpool.KindGmail, PoolID: entry.ID, Reservation: owner, Deadline: s.now().Add(4 * time.Minute), Since: s.now().Add(-time.Second)}
+	if err := s.createSession(ctx, session, p); err != nil {
+		t.Fatal(err)
+	}
+	other := NewService(s.registrar, s.pool, s.profiles, s.accounts, s.sessions, s.cipher, Config{})
+	now := s.now().Add(75 * time.Second)
+	other.now = func() time.Time { return now }
+	if err := other.recoverTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		view, err := other.Get(ctx, session.ID, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if view.State == "failed" && view.ErrorCode == "otp_invalid" {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("recovery did not complete")
+}
+
+func TestRegistrationContinuesToRebindWithoutBrowser(t *testing.T) {
+	ctx := t.Context()
+	var verified, deleted atomic.Bool
+	var additions atomic.Int32
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			io.WriteString(w, "ok")
+		case "/api/auth/native/restart":
+			w.WriteHeader(201)
+			io.WriteString(w, `{"csrf_token":"fixture"}`)
+		case "/api/auth/native/send-otp":
+			w.WriteHeader(201)
+			io.WriteString(w, `{"flow":"register"}`)
+		case "/api/auth/native/confirm-otp":
+			io.WriteString(w, `{"registration_state":"completion_required"}`)
+		case "/api/auth/native/register-completion":
+			w.Header().Add("Set-Cookie", "hatch_sess=session; Domain=.muse.ai; Path=/; HttpOnly; Secure")
+			io.WriteString(w, `{"auth_meta_session":{"frl_access_token":"token","frl_account_id":"id"}}`)
+		case "/bootstrap":
+			w.Header().Add("Set-Cookie", "datr=meta-datr; Domain=.auth.meta.com; Path=/")
+			io.WriteString(w, `<html>"disclosureText":"ok","disclosureVersion":"HATCH_ROW_v0"</html>`)
+		case "/access":
+			io.WriteString(w, `{"resolvedDestination":"main_app","status":{"ccvStatus":"not_required","isGeoGated":false,"hasHatchAccess":true}}`)
+		case "/api/session":
+			io.WriteString(w, `{"status":"assigned","vm_id":"vm-test","vm_name":"vm-test","endpoint_url":"wss://vm-test.example"}`)
+		case "/api/hatch/token":
+			io.WriteString(w, `{"token":"fixture"}`)
+		case "/api/hatch/invite":
+			io.WriteString(w, `{"invite_state":"ELIGIBLE"}`)
+		case "/api/auth/save-account", "/api/hatch/stateful-sharing", "/api/hatch/accept-tos", "/api/hatch/vm/wake", "/access/disclosure":
+			io.WriteString(w, `{"success":true}`)
+		case "/ac/":
+			io.WriteString(w, `<html>"LSD",[],{"token":"a"};"DTSGInitialData",[],{"token":"b"};"server_revision":123</html>`)
+		case "/ac/api/graphql/":
+			switch r.FormValue("fb_api_req_friendly_name") {
+			case "FXAccountsCenterUnifiedContactPointRootQuery":
+				names := []string{"other@example.com"}
+				if !deleted.Load() {
+					names = append(names, "selected@gmail.com")
+				}
+				if verified.Load() {
+					names = append(names, "new@example.org")
+				}
+				var points []map[string]string
+				for _, name := range names {
+					points = append(points, map[string]string{"contact_point_type": "EMAIL", "contact_point_status": "CONFIRMED", "normalized_contact_point": name})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"fxcal_settings": map[string]any{"node": map[string]any{"all_contact_points": points}}}})
+			case "FXAccountsCenterUnifiedAddContactPointMutation":
+				additions.Add(1)
+				io.WriteString(w, `{"data":{"xfb_add_feta_contact_point":{"success":true}}}`)
+			case "FXAccountsCenterUnifiedVerifyContactPointMutation":
+				verified.Store(true)
+				io.WriteString(w, `{"data":{"xfb_verify_feta_contact_point":{"success":true}}}`)
+			case "FXAccountsCenterUnifiedDeleteContactPointMutation":
+				if !verified.Load() || !strings.Contains(r.FormValue("variables"), base64.StdEncoding.EncodeToString([]byte("selected@gmail.com"))) {
+					t.Error("unsafe delete")
+				}
+				deleted.Store(true)
+				io.WriteString(w, `{"data":{"xfb_delete_feta_contact_point":{"success":true}}}`)
+			default:
+				io.WriteString(w, `{"data":{}}`)
+			}
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer site.Close()
+	mockGmail(t, 200, true)
+	s := registrationTestService(t, site.URL)
+	s.cfg.MaxConcurrent = 1
+	if _, err := s.ImportEmailPoolLines(ctx, []string{"selected@gmail.com----ya29.fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.Start(ctx, 1, StartInput{AutoRebind: &RebindInput{EmailProvider: "manual", NewEmail: "new@example.org"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for additions.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	var parent SessionView
+	for time.Now().Before(deadline) {
+		parent, err = s.Get(ctx, first.SessionID, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if terminal(parent.State) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if parent.NextSessionID == "" || parent.State != "done" || additions.Load() != 1 || !parent.Result.AccountCreated {
+		t.Fatalf("missing follow-up: %s %s; adds=%d", parent.State, parent.ErrorCode, additions.Load())
+	}
+	s.continueRebind(first.SessionID, 1)
+	if additions.Load() != 1 {
+		t.Fatal("duplicate follow-up")
+	}
+	rows, err := s.ListEmailPool(ctx, "gmail")
+	if err != nil || len(rows) != 1 || rows[0].AccountID != parent.Result.AccountID || rows[0].State != "bound" {
+		t.Fatal("Gmail not bound", err)
+	}
+	done, err := s.SubmitOTP(ctx, parent.NextSessionID, 1, "123456")
+	if err != nil || done.State != "done" || done.Result.BoundEmail != "new@example.org" {
+		t.Fatal(err, done.State, done.ErrorCode)
+	}
+	rows, err = s.ListEmailPool(ctx, "gmail")
+	if err != nil || rows[0].State != "available" || rows[0].AccountID != 0 {
+		t.Fatal("Gmail not released", err)
+	}
+	page, err := s.Records(ctx, 1, "success", 1, 10)
+	if err != nil || page.Total != 1 || page.Items[0].ID != first.SessionID {
+		t.Fatal("missing combined record", page, err)
+	}
+	record, err := s.Record(ctx, 1, first.SessionID)
+	if err != nil || record.Target != "new@example.org" || record.Email != "selected@gmail.com" || record.LastStep != "released" {
+		t.Fatal("missing email change", record, err)
+	}
+	var steps []string
+	for i, event := range record.Timeline {
+		if i > 0 && event.At.Before(record.Timeline[i-1].At) {
+			t.Fatal("non-monotonic timeline")
+		}
+		steps = append(steps, event.Step)
+	}
+	for _, step := range []string{"claimed", "otp_sent", "code_received", "otp_verified", "created", "saved", "target_ready", "target_verified", "original_removed", "binding_verified", "released"} {
+		if !slices.Contains(steps, step) {
+			t.Fatalf("missing %q in %v", step, steps)
+		}
+	}
+	raw, _ := json.Marshal(record)
+	for _, token := range []string{"ya29.", "123456", "654321", "frl_access", "hatch_sess", "meta-datr"} {
+		if strings.Contains(string(raw), token) {
+			t.Fatal("unredacted timeline")
+		}
+	}
+	if _, err := s.Record(ctx, 2, first.SessionID); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatal("cross-admin access", err)
+	}
+	if n, err := s.ClearFinishedRecords(ctx, 2); err != nil || n != 0 {
+		t.Fatal("foreign clearance", err)
+	}
+	if n, err := s.ClearFinishedRecords(ctx, 1); err != nil || n != 1 {
+		t.Fatal("unable to clear history", err)
+	}
+	if _, err := s.Record(ctx, 1, first.SessionID); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatal("cleared record still available")
+	}
+	report, err := s.RegistrationStats(ctx)
+	groups := report.Groups
+	if err != nil || report.Totals.Total != 1 || report.Totals.Successes != 1 || len(groups) != 1 || groups[0].ID != "direct" || len(groups[0].Results) != 1 || groups[0].SuccessRate != 100 {
+		t.Fatal("registration and rebind must be one product outcome", groups, err)
+	}
+}
+
+func TestBatchRecoveryNeverRestartsUncertainChild(t *testing.T) {
+	ctx := t.Context()
+	s := registrationTestService(t, "http://127.0.0.1:1")
+	mockGmail(t, 401, false)
+	result, err := s.ImportEmailPoolLines(ctx, gmailLines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := s.now().Truncate(time.Microsecond)
+	task := &batchTask{ID: "checkpoint", AdminID: 1, State: "running", CreatedAt: now, ExpiresAt: now.Add(time.Hour), Items: []*batchItem{
+		{PoolID: result.Entries[0].ID, Email: result.Entries[0].Email, Provider: "gmail", State: "starting", SessionID: "uncertain"},
+		{PoolID: result.Entries[1].ID, Email: result.Entries[1].Email, Provider: "gmail", State: "pending"},
+	}}
+	session := account.AuthSession{Kind: batchKind, ID: task.ID, AdminID: 1, Provider: account.ProviderMuse, ExpiresAt: task.ExpiresAt}
+	if err := s.storeBatch(ctx, session, task, true); err != nil {
+		t.Fatal(err)
+	}
+	other := NewService(s.registrar, s.pool, nil, s.accounts, s.sessions, s.cipher, Config{})
+	other.now = func() time.Time { return now.Add(3 * time.Minute) }
+	if err := other.recoverTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	view := waitBatch(t, other, task.ID)
+	if view.Items[0].ErrorCode != "session_expired" || view.Items[1].ErrorCode != "start_failed" {
+		t.Fatal("unexpected replay", view)
+	}
+	rows, err := s.ListEmailPool(ctx, "gmail")
+	if err != nil || rows[0].State != "available" || rows[1].State != "invalid" {
+		t.Fatal("wrong child executed", err)
+	}
+}
+
+func TestOmniMailPreflightRollsBackOnlyItsReservation(t *testing.T) {
+	ctx := t.Context()
+	inbox := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/auth/token":
+			io.WriteString(w, `{"accessToken":"fixture","expiresIn":900}`)
+		case "/api/messages":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			t.Error("unexpected request", r.URL.Path)
+		}
+	}))
+	defer inbox.Close()
+	s := registrationTestService(t, "http://127.0.0.1:1")
+	s.cfg.OmniMailBaseURL, s.cfg.OmniMailEmail, s.cfg.OmniMailPassword = inbox.URL, "admin@example.org", "fixture"
+	if _, err := s.ImportEmailPoolLines(ctx, gmailLines); err != nil {
+		t.Fatal(err)
+	}
+	owner := "register:before"
+	entry, err := s.pool.ClaimRegistrationEmail(ctx, "gmail", 0, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.pool.ProtectReservation(ctx, owner, s.now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.accounts.CreateMuseRegistration(ctx, provider.CredentialSeed{
+		Provider: account.ProviderMuse, AuthType: account.AuthTypeOAuth, Email: entry.Email, UserID: "vm", Name: "fixture", AccessToken: "[]", RefreshToken: "[]", State: map[string]string{"frl_access_token": "fixture", "bound_email": entry.Email},
+	}, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartRebind(ctx, 1, RebindInput{AccountID: id, EmailProvider: "omnimail", NewEmail: "new@example.org"}); err == nil {
+		t.Fatal("preflight should fail")
+	}
+	rows, err := s.ListEmailPool(ctx, "domain")
+	if err != nil || len(rows) != 1 || rows[0].State != "available" || rows[0].UsedFor != "" {
+		t.Fatal("unusable new email was not released", err)
+	}
+	original, err := s.pool.GetPoolEntry(ctx, entry.ID)
+	if err != nil || original.AccountID != id || original.State(s.now()) != "bound" {
+		t.Fatal("original binding changed", err)
+	}
+}

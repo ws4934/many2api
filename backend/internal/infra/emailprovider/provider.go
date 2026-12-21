@@ -4,11 +4,12 @@ package emailprovider
 import (
 	"context"
 	"errors"
-	"fmt"
+	"net/mail"
+	"regexp"
 	"strings"
 	"time"
 
-	"github.com/chenyme/grok2api/backend/internal/repository"
+	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 )
 
 type Prepared struct {
@@ -28,10 +29,25 @@ type Provider interface {
 	Close() error
 }
 
+// A transport error may contain the full mailbox URL, including tokens.
+func privateRequestError(err error) error {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, cause) {
+			return cause
+		}
+	}
+	return errors.New("邮箱服务请求失败")
+}
+
 var ErrUnsupported = errors.New("email provider unsupported")
 
+type AliasPool interface {
+	ListEmailPool(ctx context.Context, kind string) ([]emailpool.Entry, error)
+	MarkEmailPoolUsed(ctx context.Context, kind, provider, email, domain, usedFor string) error
+}
+
 type Config struct {
-	// Provider is manual, omnimail (domain mailbox) or icloud (privacy aliases).
+	// Provider is the public selection key. Resolve it once into source and delivery.
 	Provider         string
 	OmniMailBaseURL  string
 	OmniMailEmail    string
@@ -39,30 +55,52 @@ type Config struct {
 	OmniMailDomain   string
 	ICloudForward    string
 	ICloudAccountID  string
-	Pool             repository.EmailPoolRepository
+	Pool             AliasPool
+	// EmailCredential carries the selected Gmail mailbox's OAuth credentials or access token.
+	EmailCredential string
+	MuseOTP         bool
+}
+
+func (cfg Config) OmniMailConfigured() bool {
+	return strings.TrimSpace(cfg.OmniMailBaseURL) != "" && strings.TrimSpace(cfg.OmniMailEmail) != "" && cfg.OmniMailPassword != ""
+}
+
+// Route separates the address inventory from the service that reads its mail.
+// "icloud" is an address source behind OmniMail, never a token pickup service.
+type Route struct {
+	Source   string `json:"source"`
+	Delivery string `json:"delivery"`
+}
+
+func MailRoute(selection string) Route {
+	switch strings.ToLower(strings.TrimSpace(selection)) {
+	case "gmail":
+		return Route{Source: emailpool.KindGmail, Delivery: "gmail"}
+	case "omnimail":
+		return Route{Source: emailpool.KindDomain, Delivery: "omnimail"}
+	case "icloud", "private":
+		return Route{Source: emailpool.KindICloud, Delivery: "omnimail"}
+	case "", "manual", "custom":
+		return Route{Source: "custom", Delivery: "manual"}
+	default:
+		return Route{}
+	}
 }
 
 func New(cfg Config) (Provider, error) {
-	name := strings.ToLower(strings.TrimSpace(cfg.Provider))
-	if name == "" {
-		name = "manual"
-	}
-	switch name {
-	case "manual", "gmail", "custom":
+	route := MailRoute(cfg.Provider)
+	switch route.Delivery {
+	case "gmail":
+		return NewGmailProvider(cfg)
+	case "manual":
 		return &ManualProvider{}, nil
-	case "omnimail", "icloud", "private":
-		if strings.TrimSpace(cfg.OmniMailBaseURL) == "" || strings.TrimSpace(cfg.OmniMailEmail) == "" || cfg.OmniMailPassword == "" {
-			return nil, fmt.Errorf("OmniMail provider requires omnimail api base, email and password")
+	case "omnimail":
+		if !cfg.OmniMailConfigured() {
+			return nil, errors.New("OmniMail provider requires omnimail api base, email and password")
 		}
-		mode := "domain"
-		if name == "icloud" || name == "private" {
-			mode = "icloud"
-		}
-		return NewOmniMailProvider(cfg, mode), nil
-	case "tempmail":
-		return nil, fmt.Errorf("%w: tempmail channel is not enabled in this build", ErrUnsupported)
+		return NewOmniMailProvider(cfg, route.Source), nil
 	default:
-		return nil, fmt.Errorf("unknown email provider %q", name)
+		return nil, ErrUnsupported
 	}
 }
 
@@ -87,3 +125,33 @@ func (m *ManualProvider) Baseline(ctx context.Context, email, mailbox string) (m
 func (m *ManualProvider) WaitOTP(ctx context.Context, email, mailbox string, baseline map[string]struct{}, since time.Time, timeout, pollInterval time.Duration, senderContains, subjectContains string) (string, map[string]any, error) {
 	return "", nil, errors.New("manual email provider requires OTP input")
 }
+
+// Muse OTP polling must not submit unrelated six-digit numbers (e.g. orders).
+var otpIntent = regexp.MustCompile(`(?i)\b(?:code|otp|passcode)\b|验证码|驗證碼|認証コード|確認コード`)
+
+func museMail(sender, subject, preview string, forwarded bool) bool {
+	from, err := mail.ParseAddress(sender)
+	if err != nil {
+		return false
+	}
+	_, domain, ok := strings.Cut(strings.ToLower(from.Address), "@")
+	if !ok {
+		return false
+	}
+	trusted := false
+	for _, suffix := range []string{"muse.ai", "meta.com", "facebookmail.com", "metamail.com", "account.meta.com"} {
+		if domain == suffix || strings.HasSuffix(domain, "."+suffix) {
+			trusted = true
+			break
+		}
+	}
+	// Apple's relay may rewrite From; require a branded subject as well as
+	// the original private alias match performed by OmniMail.
+	if forwarded && (domain == "icloud.com" || strings.HasSuffix(domain, ".icloud.com")) {
+		branded := strings.ToLower(subject + " " + from.Name)
+		trusted = strings.Contains(branded, "meta") || strings.Contains(branded, "muse")
+	}
+	return trusted && otpIntent.MatchString(subject+" "+preview)
+}
+
+var ErrAuthorization = errors.New("邮箱授权失效")

@@ -5,6 +5,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { QuotaNotSynced } from "@/features/accounts/account-cells";
 import { type ProviderAccountUI } from "@/features/accounts/account-ui";
 import type { AccountDTO } from "@/features/accounts/accounts-api";
+import { MuseDialogs, MuseRowMenuItems } from "@/features/accounts/providers/muse-actions";
 import { formatDateTime, formatNumber } from "@/shared/lib/format";
 
 function Cooldown({ until, reason, locale }: { until: string; reason?: string; locale: string }) {
@@ -76,6 +77,8 @@ function MuseQuota({ account, locale }: { account: AccountDTO; locale: string })
 
 export const museAccountUI: Partial<ProviderAccountUI> = {
   QuotaCell: MuseQuota,
+  RowMenuItems: MuseRowMenuItems,
+  Dialogs: MuseDialogs,
   importTexts: {
     quickImport: "accounts.muse.quickImport",
     file: "accounts.importFile",

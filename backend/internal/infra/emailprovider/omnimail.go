@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mathrand "math/rand/v2"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -20,11 +22,11 @@ import (
 	"github.com/bogdanfinn/tls-client/profiles"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
-	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
 // OmniMailProvider talks to a self-hosted OmniMail instance (REST).
 type OmniMailProvider struct {
+	strict      bool
 	baseURL     string
 	loginEmail  string
 	password    string
@@ -32,7 +34,7 @@ type OmniMailProvider struct {
 	domain      string
 	forward     string
 	accountID   string
-	pool        repository.EmailPoolRepository
+	pool        AliasPool
 	client      tlsclient.HttpClient
 	mu          sync.Mutex
 	accessToken string
@@ -50,7 +52,7 @@ func NewOmniMailProvider(cfg Config, mode string) *OmniMailProvider {
 		client = nil
 	}
 	forward := strings.TrimSpace(cfg.ICloudForward)
-	return &OmniMailProvider{
+	return &OmniMailProvider{strict: cfg.MuseOTP,
 		baseURL: strings.TrimRight(strings.TrimSpace(cfg.OmniMailBaseURL), "/"), loginEmail: cfg.OmniMailEmail,
 		password: cfg.OmniMailPassword, mode: mode, domain: strings.TrimSpace(cfg.OmniMailDomain),
 		forward: forward, accountID: strings.TrimSpace(cfg.ICloudAccountID), pool: cfg.Pool, client: client,
@@ -64,6 +66,28 @@ func (o *OmniMailProvider) Name() string {
 	return "omnimail"
 }
 func (o *OmniMailProvider) SupportsAutoOTP() bool { return true }
+
+// SupportsEmail reports whether this OmniMail provider can receive OTP mail
+// for the given address (self-hosted domain mailbox or forwarded iCloud alias).
+func (o *OmniMailProvider) SupportsEmail(ctx context.Context, email string) (bool, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	at := strings.LastIndex(email, "@")
+	if at <= 0 || at == len(email)-1 {
+		return false, nil
+	}
+	domain := email[at+1:]
+	if domain == "icloud.com" {
+		return o.mode == "icloud" && strings.TrimSpace(o.forward) != "", nil
+	}
+	if o.mode != "domain" {
+		return false, nil
+	}
+	if o.domain != "" && strings.EqualFold(o.domain, domain) {
+		return true, nil
+	}
+	domains, err := o.ActiveDomains(ctx)
+	return slices.Contains(domains, domain), err
+}
 func (o *OmniMailProvider) Close() error {
 	o.mu.Lock()
 	client := o.client
@@ -196,18 +220,35 @@ func asList(v any) []any {
 	return nil
 }
 
-func (o *OmniMailProvider) listDomains(ctx context.Context) ([]map[string]any, error) {
+var ErrDomainUnavailable = errors.New("所选域名已停用或不存在，请刷新后重新选择")
+var ErrNoActiveDomains = errors.New("OmniMail 没有已启用的自建域名")
+
+// ActiveDomains projects the same list for the admin picker and mailbox creation.
+// OmniMail includes disabled domains for administrator accounts.
+func (o *OmniMailProvider) ActiveDomains(ctx context.Context) ([]string, error) {
 	data, err := o.do(ctx, http.MethodGet, "/api/domains", nil, nil, true)
 	if err != nil {
 		return nil, err
 	}
-	var out []map[string]any
+	names := make([]string, 0)
+	seen := make(map[string]bool)
 	for _, item := range asList(data["domains"]) {
-		if m := asMap(item); m != nil {
-			out = append(out, m)
+		d := asMap(item)
+		if active, _ := d["isActive"].(bool); !active {
+			continue
 		}
+		name, _ := d["name"].(string)
+		if name == "" {
+			name, _ = d["domain"].(string)
+		}
+		name = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
+		if name == "" || seen[name] || strings.ContainsAny(name, "@/ \t\r\n") {
+			continue
+		}
+		seen[name] = true
+		names = append(names, name)
 	}
-	return out, nil
+	return names, nil
 }
 
 func (o *OmniMailProvider) addMailbox(ctx context.Context, address string) error {
@@ -321,38 +362,45 @@ func (o *OmniMailProvider) Prepare(ctx context.Context, email, mailbox, usedFor 
 			}
 			return Prepared{Email: email, Mailbox: mailbox, Meta: meta}, nil
 		}
-		// domain mailbox mode
-		domain := o.domain
-		if domain == "" {
-			domains, err := o.listDomains(ctx)
-			if err != nil {
-				return Prepared{}, err
-			}
-			for _, d := range domains {
-				if active, ok := d["isActive"].(bool); ok && !active {
-					continue
-				}
-				domain, _ = d["name"].(string)
-				if domain != "" {
-					break
-				}
-			}
-		}
-		if domain == "" {
-			return Prepared{}, errors.New("OmniMail 没有可用域名")
-		}
-		email = randomPrefix() + "@" + domain
-		if err := o.addMailbox(ctx, email); err != nil {
+		candidates, err := o.ActiveDomains(ctx)
+		if err != nil {
 			return Prepared{}, err
 		}
-		meta["domain"] = domain
-		if o.pool != nil {
-			if err := o.pool.MarkEmailPoolUsed(ctx, emailpool.KindDomain, "omnimail", email, domain, usedFor); err != nil {
-				return Prepared{}, err
+		if domain := strings.ToLower(o.domain); domain != "" {
+			if !slices.Contains(candidates, domain) {
+				return Prepared{}, ErrDomainUnavailable
 			}
+			candidates = []string{domain}
+		} else if len(candidates) == 0 {
+			return Prepared{}, ErrNoActiveDomains
+		} else {
+			// Each task has its own provider, so a per-instance cursor would
+			// always start at the first domain. Randomize the fallback order too.
+			mathrand.Shuffle(len(candidates), func(i, j int) {
+				candidates[i], candidates[j] = candidates[j], candidates[i]
+			})
 		}
-		mailbox = email
-		return Prepared{Email: email, Mailbox: mailbox, Meta: meta}, nil
+		var lastErr error
+		for _, domain := range candidates {
+			address := randomPrefix() + "@" + domain
+			if err := o.addMailbox(ctx, address); err != nil {
+				lastErr = err
+				continue
+			}
+			email = address
+			meta["domain"] = domain
+			if o.pool != nil {
+				if err := o.pool.MarkEmailPoolUsed(ctx, emailpool.KindDomain, "omnimail", email, domain, usedFor); err != nil {
+					return Prepared{}, err
+				}
+			}
+			mailbox = email
+			return Prepared{Email: email, Mailbox: mailbox, Meta: meta}, nil
+		}
+		if lastErr == nil {
+			lastErr = errors.New("OmniMail 创建域名邮箱失败")
+		}
+		return Prepared{}, lastErr
 	}
 	lower := strings.ToLower(email)
 	if strings.HasSuffix(lower, "@icloud.com") {
@@ -428,6 +476,18 @@ func extractOTP(texts ...string) string {
 	return ""
 }
 
+func explicitRecipient(m map[string]any) bool {
+	for _, field := range []string{"recipients", "cc"} {
+		if len(asList(m[field])) > 0 {
+			return true
+		}
+		if s, _ := m[field].(string); strings.TrimSpace(s) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func hasRecipient(msg map[string]any, recipient string) bool {
 	recipient = strings.ToLower(strings.TrimSpace(recipient))
 	foundField := false
@@ -492,22 +552,31 @@ func (o *OmniMailProvider) WaitOTP(ctx context.Context, email, mailbox string, b
 				}
 				subject, _ := m["subject"].(string)
 				sender, _ := m["senderAddress"].(string)
+				if o.strict {
+					preview, _ := m["preview"].(string)
+					date, ok := m["date"].(float64)
+					if !ok || int64(date) < sinceMS || !museMail(sender, subject, preview, o.mode == "icloud") {
+						continue
+					}
+				}
 				if subjectContains != "" && !strings.Contains(strings.ToLower(subject), strings.ToLower(subjectContains)) {
 					continue
 				}
 				if senderContains != "" && !strings.Contains(strings.ToLower(sender), strings.ToLower(senderContains)) {
 					continue
 				}
-				if !hasRecipient(m, email) {
-					continue
+				// OmniMail filters by To or Cc, but summaries only include To.
+				// Check the full recipient list before accepting a Cc-only match.
+				code := ""
+				if hasRecipient(m, email) && (!o.strict || explicitRecipient(m)) {
+					preview, _ := m["preview"].(string)
+					code = extractOTP(preview, subject)
 				}
-				preview, _ := m["preview"].(string)
-				code := extractOTP(preview, subject)
 				if code == "" {
 					detail, derr := o.do(ctx, http.MethodGet, "/api/messages/"+url.PathEscape(id), nil, nil, true)
 					if derr == nil {
 						if mm := asMap(detail["message"]); mm != nil {
-							if !hasRecipient(mm, email) {
+							if !hasRecipient(mm, email) || (o.strict && !explicitRecipient(mm)) {
 								continue
 							}
 							text, _ := mm["text"].(string)

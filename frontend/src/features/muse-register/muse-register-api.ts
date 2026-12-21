@@ -1,12 +1,64 @@
+import { useQuery } from "@tanstack/react-query";
+
 import { apiRequest } from "@/shared/api/client";
-import { createObjectDecoder, hasShape, isArrayOf, isNumber, isOptional, isString } from "@/shared/api/decoder";
+import { createPaginatedDecoder, createObjectDecoder, createValidatedDecoder, hasShape, isArrayOf, isBoolean, isNumber, isOneOf, isOptional, isString } from "@/shared/api/decoder";
+
+export type RebindProvider = "manual" | "omnimail" | "icloud";
 
 export type MuseRegistrationOptionsDTO = {
-  emailProviders: string[];
-  defaultEmailProvider: string;
+  emailProviders: "gmail"[];
+  defaultRebindEmailProvider: RebindProvider;
+  inviteCodeCount?: number;
+  batchMaxEmails?: number;
+};
+
+export type MuseBatchItemDTO = {
+  index: number;
+  email: string;
+  provider: string;
+  state: string;
+  sessionId?: string;
+  result?: MuseRegistrationResultDTO;
+  errorCode?: string;
+  errorMessage?: string;
+};
+
+export type MuseBatchDTO = {
+  id: string;
+  state: string;
+  total: number;
+  completed: number;
+  succeeded: number;
+  failed: number;
+  createdAt: string;
+  updatedAt: string;
+  items: MuseBatchItemDTO[];
+};
+
+export type InviteMode = "global" | "custom" | "none";
+type RegistrationTaskOptions = {
+  proxyProfileId?: string;
+  inviteMode?: InviteMode;
+  inviteCodes?: string[];
+};
+
+export type MuseBatchInput = RegistrationTaskOptions & {
+  lines: string[];
+  usePool?: boolean;
+};
+
+export type MuseEmailPoolEntryDTO = {
+  state?: string; accountId?: number; reservedUntil?: string; retryAt?: string; lastVerifiedAt?: string; lastError?: string;
+  id: number; kind: string; provider: string; email: string; domain?: string; status: string;
+  usedAt?: string; usedFor?: string; hasCredential: boolean; createdAt: string; updatedAt: string;
+};
+
+export type MuseEmailPoolImportResultDTO = {
+  imported: number; skipped: number; entries: MuseEmailPoolEntryDTO[];
 };
 
 export type MuseRegistrationResultDTO = {
+  existing?: boolean; accountCreated?: boolean;
   email: string;
   frlAccountId?: string;
   vmId?: string;
@@ -22,6 +74,9 @@ export type MuseRegistrationResultDTO = {
 };
 
 export type MuseRegistrationSessionDTO = {
+  nextSessionId?: string;
+  accountId?: number;
+  mailRoute?: { source: string; delivery: string };
   sessionId: string;
   kind?: string;
   state: string;
@@ -37,34 +92,53 @@ export type MuseRegistrationSessionDTO = {
 export type MuseRebindInput = {
   accountId: number;
   newEmail?: string;
-  emailProvider?: string;
+  emailProvider?: RebindProvider;
+  omnimailDomain?: string;
   mailbox?: string;
   country?: string;
   lang?: string;
   region?: string;
   egressNodeId?: number;
+  proxyProfileId?: string;
 };
 
-export type MuseRegistrationStartInput = {
-  email?: string;
+export type MuseLoginInput = {
+  accountId: number;
   emailProvider?: string;
   mailbox?: string;
-  inviteCodes?: string[];
+  lang?: string;
+  region?: string;
+  egressNodeId?: number;
+};
+
+export type MuseInviteOwnDTO = { code: string; maxUses: number; useCount: number; remaining: number };
+export type MuseInviteViewDTO = { accountId: number; email: string; inviteState?: string; ownInvite?: MuseInviteOwnDTO };
+export type MuseInviteAttemptDTO = { code: string; ok?: boolean; reason: string };
+export type MuseInviteRedeemViewDTO = {
+  accountId: number; email: string; tried?: MuseInviteAttemptDTO[]; inviteCode?: string; reason?: string; ownInvite?: MuseInviteOwnDTO;
+};
+
+export type MuseRegistrationStartInput = RegistrationTaskOptions & {
+  emailProvider: "gmail";
+  emailPoolId?: number;
+  autoRebind?: Omit<MuseRebindInput, "accountId" | "proxyProfileId" | "egressNodeId">;
   firstName?: string;
   lastName?: string;
   dateOfBirth?: string;
-  egressNodeId?: number;
   identityKey?: string;
   lang?: string;
   region?: string;
 };
 
 const decodeOptions = createObjectDecoder<MuseRegistrationOptionsDTO>("muse registration options", {
-  emailProviders: isArrayOf(isString),
-  defaultEmailProvider: isString,
+  emailProviders: isArrayOf(isOneOf("gmail")),
+  defaultRebindEmailProvider: isOneOf("manual", "omnimail", "icloud"),
+  inviteCodeCount: isOptional(isNumber),
+  batchMaxEmails: isOptional(isNumber),
 });
 
 const resultValidator = hasShape({
+  existing: isOptional(isBoolean), accountCreated: isOptional(isBoolean),
   email: isString,
   frlAccountId: isOptional(isString),
   vmId: isOptional(isString),
@@ -80,7 +154,8 @@ const resultValidator = hasShape({
 });
 
 const decodeSession = createObjectDecoder<MuseRegistrationSessionDTO>("muse registration session", {
-  sessionId: isString,
+  sessionId: isString, nextSessionId: isOptional(isString), accountId: isOptional(isNumber),
+  mailRoute: isOptional(hasShape({ source: isString, delivery: isString })),
   kind: isOptional(isString),
   state: isString,
   email: isOptional(isString),
@@ -92,8 +167,88 @@ const decodeSession = createObjectDecoder<MuseRegistrationSessionDTO>("muse regi
   errorMessage: isOptional(isString),
 });
 
+const batchItemValidator = hasShape({
+  index: isNumber, email: isString, provider: isString, state: isString,
+  sessionId: isOptional(isString), result: isOptional(resultValidator),
+  errorCode: isOptional(isString), errorMessage: isOptional(isString),
+});
+const decodeBatch = createObjectDecoder<MuseBatchDTO>("muse batch", {
+  id: isString, state: isString, total: isNumber, completed: isNumber, succeeded: isNumber, failed: isNumber,
+  createdAt: isString, updatedAt: isString, items: isArrayOf(batchItemValidator),
+});
+
+const poolEntryValidator = hasShape({
+  state: isOptional(isString), accountId: isOptional(isNumber), reservedUntil: isOptional(isString),
+  retryAt: isOptional(isString), lastVerifiedAt: isOptional(isString), lastError: isOptional(isString),
+  id: isNumber, kind: isString, provider: isString, email: isString, domain: isOptional(isString),
+  status: isString, usedAt: isOptional(isString), usedFor: isOptional(isString),
+  hasCredential: isBoolean, createdAt: isString, updatedAt: isString,
+});
+const decodePoolList = createObjectDecoder<{ items: MuseEmailPoolEntryDTO[] }>("muse email pool", { items: isArrayOf(poolEntryValidator) });
+const decodePoolImport = createObjectDecoder<MuseEmailPoolImportResultDTO>("muse email pool import", {
+  imported: isNumber, skipped: isNumber, entries: isArrayOf(poolEntryValidator),
+});
+const decodeReleased = createObjectDecoder<{ released: boolean }>("muse email pool release", { released: isBoolean });
+const decodeDeleted = createObjectDecoder<{ deleted: boolean }>("muse email pool delete", { deleted: isBoolean });
+
+export function listMuseEmailPool(kind = "", signal?: AbortSignal): Promise<{ items: MuseEmailPoolEntryDTO[] }> {
+  const query = kind ? `?kind=${encodeURIComponent(kind)}` : "";
+  return apiRequest(`/api/admin/v1/muse/email-pool${query}`, { signal }, decodePoolList);
+}
+
+export function importMuseEmailPool(lines: string[]): Promise<MuseEmailPoolImportResultDTO> {
+  return apiRequest("/api/admin/v1/muse/email-pool", { method: "POST", retryAuth: false, body: { lines } }, decodePoolImport);
+}
+
+export function releaseMuseEmailPoolEntry(id: number): Promise<{ released: boolean }> {
+  return apiRequest(`/api/admin/v1/muse/email-pool/${id}/release`, { method: "POST", retryAuth: false, body: {} }, decodeReleased);
+}
+
+export function deleteMuseEmailPoolEntry(id: number): Promise<{ deleted: boolean }> {
+  return apiRequest(`/api/admin/v1/muse/email-pool/${id}`, { method: "DELETE", retryAuth: false }, decodeDeleted);
+}
+
+const decodeGmailOAuthStart = createObjectDecoder<{ authorizeUrl: string }>("gmail oauth start", { authorizeUrl: isString });
+const decodeGmailOAuthEntry = createValidatedDecoder<MuseEmailPoolEntryDTO>("gmail oauth entry", poolEntryValidator);
+
+export function startGmailOAuth(): Promise<{ authorizeUrl: string }> {
+  return apiRequest("/api/admin/v1/muse/email-pool/oauth/gmail/start", { method: "POST", retryAuth: false, body: { manualCallback: true } }, decodeGmailOAuthStart);
+}
+
+export function completeGmailOAuth(callbackUrl: string): Promise<MuseEmailPoolEntryDTO> {
+  return apiRequest("/api/admin/v1/muse/email-pool/oauth/gmail/complete", { method: "POST", retryAuth: false, body: { callbackUrl } }, decodeGmailOAuthEntry);
+}
+
+export function startMuseBatch(input: MuseBatchInput): Promise<MuseBatchDTO> {
+  return apiRequest("/api/admin/v1/muse/batches", { method: "POST", retryAuth: false, body: input }, decodeBatch);
+}
+
+export function getMuseBatch(batchId: string, signal?: AbortSignal): Promise<MuseBatchDTO> {
+  return apiRequest(`/api/admin/v1/muse/batches/${encodeURIComponent(batchId)}`, { signal }, decodeBatch);
+}
+
+export function cancelMuseBatch(batchId: string): Promise<MuseBatchDTO> {
+  return apiRequest(`/api/admin/v1/muse/batches/${encodeURIComponent(batchId)}`, { method: "DELETE", retryAuth: false }, decodeBatch);
+}
+
 export function getMuseRegistrationOptions(): Promise<MuseRegistrationOptionsDTO> {
   return apiRequest("/api/admin/v1/muse/registrations/options", {}, decodeOptions);
+}
+
+const decodeDomains = createObjectDecoder<{ domains: string[]; defaultDomain: string }>("OmniMail domains", {
+  domains: isArrayOf(isString), defaultDomain: isString,
+});
+
+export function listOmniMailDomains(signal?: AbortSignal) {
+  return apiRequest("/api/admin/v1/muse/registrations/omnimail-domains", { signal }, decodeDomains);
+}
+
+export function useOmniMailDomains(enabled: boolean) {
+  return useQuery({
+    queryKey: ["muse-registration-options", "omnimail-domains"],
+    queryFn: ({ signal }) => listOmniMailDomains(signal),
+    enabled, staleTime: 30_000, retry: false,
+  });
 }
 
 export function startMuseRegistration(input: MuseRegistrationStartInput): Promise<MuseRegistrationSessionDTO> {
@@ -102,6 +257,44 @@ export function startMuseRegistration(input: MuseRegistrationStartInput): Promis
 
 export function startMuseRebind(input: MuseRebindInput): Promise<MuseRegistrationSessionDTO> {
   return apiRequest("/api/admin/v1/muse/registrations/rebind", { method: "POST", retryAuth: false, body: input }, decodeSession);
+}
+
+const ownInviteValidator = hasShape({ code: isString, maxUses: isNumber, useCount: isNumber, remaining: isNumber });
+const decodeInviteView = createObjectDecoder<MuseInviteViewDTO>("muse account invite", {
+  accountId: isNumber, email: isString, inviteState: isOptional(isString), ownInvite: isOptional(ownInviteValidator),
+});
+const inviteAttemptValidator = hasShape({ code: isString, ok: isOptional(isBoolean), reason: isString });
+const decodeInviteRedeemView = createObjectDecoder<MuseInviteRedeemViewDTO>("muse account invite redeem", {
+  accountId: isNumber, email: isString, tried: isOptional(isArrayOf(inviteAttemptValidator)),
+  inviteCode: isOptional(isString), reason: isOptional(isString), ownInvite: isOptional(ownInviteValidator),
+});
+
+export function startMuseLogin(input: MuseLoginInput): Promise<MuseRegistrationSessionDTO> {
+  return apiRequest("/api/admin/v1/muse/logins", { method: "POST", retryAuth: false, body: input }, decodeSession);
+}
+
+export function getMuseLogin(sessionId: string, signal?: AbortSignal): Promise<MuseRegistrationSessionDTO> {
+  return apiRequest(`/api/admin/v1/muse/logins/${encodeURIComponent(sessionId)}`, { signal }, decodeSession);
+}
+
+export function submitMuseLoginOTP(sessionId: string, code: string): Promise<MuseRegistrationSessionDTO> {
+  return apiRequest(`/api/admin/v1/muse/logins/${encodeURIComponent(sessionId)}/otp`, { method: "POST", retryAuth: false, body: { code } }, decodeSession);
+}
+
+export function resendMuseLoginOTP(sessionId: string): Promise<MuseRegistrationSessionDTO> {
+  return apiRequest(`/api/admin/v1/muse/logins/${encodeURIComponent(sessionId)}/resend`, { method: "POST", retryAuth: false, body: {} }, decodeSession);
+}
+
+export function cancelMuseLogin(sessionId: string): Promise<MuseRegistrationSessionDTO> {
+  return apiRequest(`/api/admin/v1/muse/logins/${encodeURIComponent(sessionId)}`, { method: "DELETE", retryAuth: false }, decodeSession);
+}
+
+export function getMuseAccountInvite(accountId: string): Promise<MuseInviteViewDTO> {
+  return apiRequest(`/api/admin/v1/muse/accounts/${encodeURIComponent(accountId)}/invite`, {}, decodeInviteView);
+}
+
+export function redeemMuseAccountInvite(accountId: string, codes: string[]): Promise<MuseInviteRedeemViewDTO> {
+  return apiRequest(`/api/admin/v1/muse/accounts/${encodeURIComponent(accountId)}/invite/redeem`, { method: "POST", retryAuth: false, body: { codes } }, decodeInviteRedeemView);
 }
 
 export function getMuseRegistration(sessionId: string, signal?: AbortSignal): Promise<MuseRegistrationSessionDTO> {
@@ -118,4 +311,89 @@ export function resendMuseRegistrationOTP(sessionId: string): Promise<MuseRegist
 
 export function cancelMuseRegistration(sessionId: string): Promise<MuseRegistrationSessionDTO> {
   return apiRequest(`/api/admin/v1/muse/registrations/${encodeURIComponent(sessionId)}`, { method: "DELETE", retryAuth: false }, decodeSession);
+}
+
+export type RecentTask = { id: string; type: "register" | "batch" | "rebind"; createdAt: string; finished: boolean };
+const decodeRecent = createObjectDecoder<{ items: RecentTask[] }>("recent tasks", {
+  items: isArrayOf(hasShape({ id: isString, type: isOneOf("register", "batch", "rebind"), createdAt: isString, finished: isBoolean })),
+});
+
+export function getRecentTasks({ signal }: { signal: AbortSignal }) {
+  return apiRequest("/api/admin/v1/muse/registrations/recent", { signal }, decodeRecent);
+}
+
+const decodeDisabled = createObjectDecoder<{ disabled: boolean }>("mailbox state", { disabled: isBoolean });
+export function toggleMailbox({ id, disabled }: { id: number; disabled: boolean }) {
+  return apiRequest(`/api/admin/v1/muse/email-pool/${id}/disabled`, { method: "PUT", retryAuth: false, body: { disabled } }, decodeDisabled);
+}
+
+const outcomes = ["PRODUCT", "AGE_CHECKPOINT", "WAITLIST", "FAIL"] as const;
+export type RegistrationOutcome = typeof outcomes[number];
+export type RegistrationStatsGroup = {
+  id: string;
+  name: string;
+  successes: number;
+  successRate: number;
+  results: { outcome: RegistrationOutcome; finishedAt: string }[];
+};
+
+export type RegistrationTotals = {
+  total: number; successes: number; unsuccessful: number; failures: number;
+  checkpoints: number; waitlisted: number; successRate: number;
+};
+
+const decodeStats = createObjectDecoder<{ groups: RegistrationStatsGroup[]; totals: RegistrationTotals }>("Muse registration statistics", {
+  totals: hasShape({
+    total: isNumber, successes: isNumber, unsuccessful: isNumber, failures: isNumber,
+    checkpoints: isNumber, waitlisted: isNumber, successRate: isNumber,
+  }),
+  groups: isArrayOf(hasShape({
+    id: isString, name: isString, successes: isNumber, successRate: isNumber,
+    results: isArrayOf(hasShape({ outcome: isOneOf(...outcomes), finishedAt: isString })),
+  })),
+});
+
+export function getRegistrationStats({ signal }: { signal: AbortSignal }) {
+  return apiRequest("/api/admin/v1/muse/registrations/stats", { signal }, decodeStats);
+}
+
+export const recordStates = ["queued", "running", "success", "age", "waitlist", "face", "checkpoint", "failed", "cancelled"] as const;
+export type RecordStatus = typeof recordStates[number];
+export type RegistrationRecord = {
+  id: string;
+  email: string;
+  target?: string;
+  proxy: string;
+  batch: boolean;
+  accountId?: string;
+  status: RecordStatus;
+  result?: string;
+  lastStep: string;
+  errorMessage?: string;
+  createdAt: string;
+  finishedAt?: string;
+  timeline?: { step: string; at: string }[];
+};
+
+const validRecord = hasShape({
+  id: isString, email: isString, proxy: isString, batch: isBoolean, target: isOptional(isString), accountId: isOptional(isString),
+  status: isOneOf(...recordStates), result: isOptional(isString), lastStep: isString, errorMessage: isOptional(isString),
+  createdAt: isString, finishedAt: isOptional(isString), timeline: isOptional(isArrayOf(hasShape({ step: isString, at: isString }))),
+});
+const decodeRecords = createPaginatedDecoder<RegistrationRecord>(validRecord);
+const decodeRecord = createValidatedDecoder<RegistrationRecord>("registration record", validRecord);
+const decodeCleared = createObjectDecoder<{ deleted: number }>("clear records", { deleted: isNumber });
+const recordsPath = "/api/admin/v1/muse/registrations/records";
+
+export function listRegistrationRecords(status: string, page: number, pageSize: number, signal: AbortSignal) {
+  const query = new URLSearchParams({ status, page: String(page), pageSize: String(pageSize) });
+  return apiRequest(`${recordsPath}?${query}`, { signal }, decodeRecords);
+}
+
+export function getRegistrationRecord(id: string, signal: AbortSignal) {
+  return apiRequest(`${recordsPath}/${encodeURIComponent(id)}`, { signal }, decodeRecord);
+}
+
+export function clearRegistrationRecords() {
+  return apiRequest(`${recordsPath}/finished`, { method: "DELETE", retryAuth: false }, decodeCleared);
 }

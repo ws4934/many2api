@@ -175,7 +175,9 @@ func New(deps Dependencies) *gin.Engine {
 	mediaHandler.RegisterAdmin(adminProtected)
 	settingshttp.NewHandler(deps.Settings).Register(adminProtected)
 	if deps.MuseRegistration != nil {
-		musereghttp.NewHandler(deps.MuseRegistration).Register(adminProtected)
+		museRegistrationHandler := musereghttp.NewHandler(deps.MuseRegistration)
+		museRegistrationHandler.Register(adminProtected)
+		museRegistrationHandler.RegisterOAuthCallback(adminRoot)
 	}
 	egressHandler := egresshttp.NewHandler(deps.Egress, deps.QualityGuardStatePath, deps.QualityGuardConfigPath).WithQualityGuardProbe(deps.QualityGuardProbe)
 	egressHandler.Register(adminProtected)

@@ -4,13 +4,18 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
 	museregapp "github.com/chenyme/grok2api/backend/internal/application/musereg"
+	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/admin"
+	"github.com/chenyme/grok2api/backend/internal/infra/persistence/relational"
+	"github.com/chenyme/grok2api/backend/internal/infra/security"
 	"github.com/chenyme/grok2api/backend/internal/transport/http/middleware"
 )
 
@@ -22,6 +27,7 @@ func TestSessionErrorsAreRedacted(t *testing.T) {
 		code   string
 	}{
 		{museregapp.ErrNewSessionStorage, http.StatusInternalServerError, "museNewSessionStorage"},
+		{museregapp.ErrTaskProxy, http.StatusBadGateway, "museProxyFailed"},
 		{museregapp.ErrSessionStorage, http.StatusInternalServerError, "museSessionStorage"},
 		{museregapp.ErrSessionNotFound, http.StatusNotFound, "museRegistrationNotFound"},
 		{museregapp.ErrSessionForbidden, http.StatusForbidden, "museRegistrationForbidden"},
@@ -38,7 +44,7 @@ func TestSessionErrorsAreRedacted(t *testing.T) {
 }
 
 func TestOptionsAuthenticatedAndUncached(t *testing.T) {
-	svc := museregapp.NewService(nil, nil, nil, nil, nil, museregapp.Config{
+	svc := museregapp.NewService(nil, nil, nil, nil, nil, nil, museregapp.Config{
 		OmniMailPassword: "private-marker", ICloudForward: "private-marker", OmniMailDomain: "private-marker",
 	})
 	for id, status := range map[uint64]int{0: http.StatusUnauthorized, 42: http.StatusOK} {
@@ -49,6 +55,178 @@ func TestOptionsAuthenticatedAndUncached(t *testing.T) {
 		router.ServeHTTP(rec, httptest.NewRequest("GET", "/muse/registrations/options", nil))
 		if rec.Code != status || rec.Header().Get("Cache-Control") != "private, no-store" || strings.Contains(rec.Body.String(), "private-marker") {
 			t.Fatalf("options returned HTTP %d or exposed private fields", rec.Code)
+		}
+	}
+}
+
+func TestRegistrationProxySelectionReachesService(t *testing.T) {
+	// A missing library must reject explicit IDs, not silently use direct.
+	router := gin.New()
+	router.Use(func(c *gin.Context) { c.Set(middleware.AdminKey, admin.Admin{ID: 42}) })
+	NewHandler(museregapp.NewService(nil, nil, nil, nil, nil, nil, museregapp.Config{})).Register(router.Group(""))
+	for _, tc := range []struct{ path, body, reason string }{
+		{"/muse/registrations", `{"proxyProfileId":"9007199254740995"}`, "代理地址库不可用"},
+		{"/muse/batches", `{"proxyProfileId":"2","usePool":true}`, "代理地址库不可用"},
+		{"/muse/registrations/rebind", `{"accountId":1,"proxyProfileId":"0","egressNodeId":3}`, "不能同时指定"},
+		{"/muse/registrations", `{"proxyProfileId":"invalid"}`, "invalidRequest"},
+	} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body)))
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), tc.reason) {
+			t.Errorf("%s returned HTTP %d: %s", tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestOAuthResultIsPrivate(t *testing.T) {
+	for status, err := range map[int]error{http.StatusOK: nil, http.StatusBadRequest: errors.New("private-marker")} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		writeOAuthResult(c, err)
+		if rec.Code != status || strings.Contains(rec.Body.String(), "private-marker") ||
+			rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("Referrer-Policy") != "no-referrer" {
+			t.Fatalf("unsafe public callback response: HTTP %d", rec.Code)
+		}
+	}
+}
+
+func TestOmniMailDomainsArePrivateAndOnlyExposeEnabledNames(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/auth/token":
+			_, _ = w.Write([]byte(`{"accessToken":"private-marker","expiresIn":900}`))
+		case "/api/domains":
+			if r.Header.Get("Authorization") != "Bearer private-marker" {
+				t.Error("expected OmniMail authorization")
+			}
+			_, _ = w.Write([]byte(`{"domains":[{"name":"A.example","isActive":true,"mailboxCount":10},{"name":"b.example","isActive":true},{"name":"a.example","isActive":true},{"name":"hidden.example","isActive":false}]}`))
+		default:
+			t.Error("unexpected OmniMail request")
+		}
+	}))
+	defer server.Close()
+	svc := museregapp.NewService(nil, nil, nil, nil, nil, nil, museregapp.Config{
+		OmniMailBaseURL: server.URL, OmniMailEmail: "owner@example.org", OmniMailPassword: "private-marker",
+	})
+	for id, status := range map[uint64]int{0: http.StatusUnauthorized, 42: http.StatusOK} {
+		router := gin.New()
+		router.Use(func(c *gin.Context) { c.Set(middleware.AdminKey, admin.Admin{ID: id}) })
+		NewHandler(svc).Register(router.Group(""))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/muse/registrations/omnimail-domains", nil))
+		body := rec.Body.String()
+		if rec.Code != status || rec.Header().Get("Cache-Control") != "private, no-store" || strings.Contains(body, "private-marker") || strings.Contains(body, "hidden.example") || strings.Contains(body, "mailboxCount") {
+			t.Fatalf("unexpected or unsafe response: HTTP %d", rec.Code)
+		}
+		if id != 0 && !strings.Contains(body, `"domains":["a.example","b.example"]`) {
+			t.Fatal("wrong domain options")
+		}
+	}
+}
+
+func TestGmailCallbackPasteIsAuthenticatedAndRedacted(t *testing.T) {
+	svc := museregapp.NewService(nil, nil, nil, nil, nil, nil, museregapp.Config{})
+	for id, status := range map[uint64]int{0: http.StatusUnauthorized, 9: http.StatusBadRequest} {
+		router := gin.New()
+		router.Use(func(c *gin.Context) { c.Set(middleware.AdminKey, admin.Admin{ID: id}) })
+		NewHandler(svc).Register(router.Group(""))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/muse/email-pool/oauth/gmail/complete", strings.NewReader(`{"callbackUrl":"http://127.0.0.1/?code=private-marker&state=unknown"}`)))
+		if rec.Code != status || rec.Header().Get("Cache-Control") != "private, no-store" || strings.Contains(rec.Body.String(), "private-marker") {
+			t.Fatalf("bad paste response: HTTP %d", rec.Code)
+		}
+	}
+}
+
+func TestRegistrationRecordsArePrivate(t *testing.T) {
+	ctx := t.Context()
+	db, err := relational.OpenSQLite(ctx, filepath.Join(t.TempDir(), "records.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.InitializeSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cipher, err := security.NewCipher("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	email, err := cipher.Encrypt("owner@example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := relational.NewMuseTaskStore(db)
+	now := time.Now()
+	if err := store.CreateRecords(ctx, []account.MuseRegistrationRecord{{
+		ID: "record-1", AdminID: 1, EncryptedEmail: email, Status: "failed",
+		CreatedAt: now, FinishedAt: &now, LastStep: "failed", Timeline: `[{"step":"failed","at":"2026-01-01T00:00:00Z"}]`,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	svc := museregapp.NewService(nil, nil, nil, nil, store, cipher, museregapp.Config{})
+	var id uint64
+	router := gin.New()
+	router.Use(func(c *gin.Context) { c.Set(middleware.AdminKey, admin.Admin{ID: id}) })
+	NewHandler(svc).Register(router.Group(""))
+	for _, tc := range []struct {
+		admin        uint64
+		method, path string
+		status       int
+		want         string
+	}{
+		{0, "GET", "", 401, ""},
+		{2, "GET", "", 200, `"total":0`},
+		{2, "GET", "/record-1", 404, ""},
+		{2, "DELETE", "/finished", 200, `"deleted":0`},
+		{1, "GET", "?status=unknown", 400, ""},
+		{1, "GET", "?pageSize=101", 400, ""},
+		{1, "GET", "?status=failed", 200, "owner@example.org"},
+		{1, "GET", "/record-1", 200, `"step":"failed"`},
+		{1, "DELETE", "/finished", 200, `"deleted":1`},
+		{1, "GET", "/record-1", 404, ""},
+	} {
+		id = tc.admin
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(tc.method, "/muse/registrations/records"+tc.path, nil))
+		body := rec.Body.String()
+		if rec.Code != tc.status || !strings.Contains(body, tc.want) || rec.Header().Get("Cache-Control") != "private, no-store" ||
+			strings.Contains(body, email) || (id != 1 && strings.Contains(body, "owner@example.org")) ||
+			(tc.path != "/record-1" && strings.Contains(body, `"timeline"`)) {
+			t.Fatalf("admin %d %s %s: unexpected HTTP %d response", id, tc.method, tc.path, rec.Code)
+		}
+	}
+}
+
+func TestRegistrationStatsAuthenticatedSiteWide(t *testing.T) {
+	ctx := t.Context()
+	db, err := relational.OpenSQLite(ctx, filepath.Join(t.TempDir(), "stats.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.InitializeSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	store := relational.NewMuseTaskStore(db)
+	if err := store.RecordRegistration(ctx, account.MuseRegistrationSample{TaskID: "private-marker", GroupID: "12", GroupName: "example", FinishedAt: time.Now(), Outcome: account.MuseProduct}); err != nil {
+		t.Fatal(err)
+	}
+	svc := museregapp.NewService(nil, nil, nil, nil, store, nil, museregapp.Config{})
+	for _, id := range []uint64{0, 1, 2} {
+		router := gin.New()
+		router.Use(func(c *gin.Context) { c.Set(middleware.AdminKey, admin.Admin{ID: id}) })
+		NewHandler(svc).Register(router.Group(""))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/muse/registrations/stats", nil))
+		if id == 0 {
+			if rec.Code != 401 {
+				t.Fatal("anonymous access")
+			}
+			continue
+		}
+		if rec.Code != 200 || rec.Header().Get("Cache-Control") != "private, no-store" || !strings.Contains(rec.Body.String(), `"totals":{"total":1,"successes":1,"unsuccessful":0,"failures":0`) || !strings.Contains(rec.Body.String(), `"successRate":100`) || strings.Contains(rec.Body.String(), "private-marker") {
+			t.Fatal("unexpected stats response", rec.Code, rec.Body.String())
 		}
 	}
 }

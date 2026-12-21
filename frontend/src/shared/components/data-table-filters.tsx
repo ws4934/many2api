@@ -1,4 +1,4 @@
-import { Check, ListFilter, Search, X } from "lucide-react";
+import { Check, ListFilter, RotateCcw, Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
@@ -70,7 +70,11 @@ function findSelectedLabel(options: DataTableFilterOption[], value: string): str
   return undefined;
 }
 
-export function DataTableFilters({ filters }: { filters: DataTableFilter[] }) {
+export function DataTableFilters({ filters, label, onResetView }: {
+  filters: DataTableFilter[];
+  label?: string;
+  onResetView?: () => void;
+}) {
   const { t } = useTranslation();
   const activeCount = filters.filter((filter) => filter.value !== "").length;
 
@@ -79,7 +83,7 @@ export function DataTableFilters({ filters }: { filters: DataTableFilter[] }) {
       <DropdownMenuTrigger asChild>
         <Button variant="secondary" size="sm" className="text-muted-foreground">
           <ListFilter />
-          {t("common.filter")}
+          {label ?? t("common.filter")}
           {activeCount > 0 ? <span className="min-w-4 text-center text-[11px] tabular-nums text-foreground">{activeCount}</span> : null}
         </Button>
       </DropdownMenuTrigger>
@@ -194,12 +198,9 @@ export function DataTableFilters({ filters }: { filters: DataTableFilter[] }) {
             </DropdownMenuSub>
           );
         })}
-        {activeCount > 0 ? (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => filters.forEach((filter) => filter.onChange(""))}><X />{t("common.clearFilters")}</DropdownMenuItem>
-          </>
-        ) : null}
+        {(activeCount > 0 || onResetView) && <DropdownMenuSeparator />}
+        {activeCount > 0 && <DropdownMenuItem onSelect={() => filters.forEach((filter) => filter.onChange(""))}><X />{t("common.clearFilters")}</DropdownMenuItem>}
+        {onResetView && <DropdownMenuItem onSelect={onResetView}><RotateCcw />{t("common.resetView")}</DropdownMenuItem>}
       </DropdownMenuContent>
     </DropdownMenu>
   );

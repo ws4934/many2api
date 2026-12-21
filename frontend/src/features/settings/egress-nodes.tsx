@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronLeft, ChevronRight, ChevronsUpDown, CircleAlert, CircleHelp, Eye, EyeOff, MoreHorizontal, Network, Pencil, Plus, Power, PowerOff, RefreshCw, Search, Trash2, Upload } from "lucide-react";
+import { CircleAlert, CircleHelp, Eye, EyeOff, MoreHorizontal, Network, Pencil, Plus, Power, PowerOff, RefreshCw, Search, Trash2, Upload } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -12,7 +12,6 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
@@ -22,8 +21,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useProviders } from "@/entities/provider/provider-api";
 import { extensionEgressScopes, providerLabel } from "@/entities/provider/provider-presentation";
 import { EgressAutomation, EgressSources } from "@/features/settings/egress-operations";
-import { EgressProxyProfiles } from "@/features/settings/egress-proxy-profiles";
-import { cleanupUnhealthyEgressNodes, createEgressNode, deleteEgressNode, deleteEgressNodes, getEgressNodeProxyURL, getEgressProxyProfile, importEgressText, listEgressProxyProfiles, listEgressNodes, previewUnhealthyEgressNodes, refreshEgressClearance, testEgressNode, updateEgressNode, updateEgressNodesEnabled, type ClearanceMode, type EgressIPProbeDTO, type EgressNodeDTO, type EgressNodeInput, type EgressScope } from "@/features/settings/settings-api";
+import { EgressProxyProfiles, ProxyProfilePicker } from "@/features/settings/egress-proxy-profiles";
+import { cleanupUnhealthyEgressNodes, createEgressNode, deleteEgressNode, deleteEgressNodes, getEgressNodeProxyURL, importEgressText, listEgressNodes, previewUnhealthyEgressNodes, refreshEgressClearance, testEgressNode, updateEgressNode, updateEgressNodesEnabled, type ClearanceMode, type EgressIPProbeDTO, type EgressNodeDTO, type EgressNodeInput, type EgressScope } from "@/features/settings/settings-api";
 import { ErrorState, TableLoadingRow } from "@/shared/components/data-state";
 import { DataTableShell } from "@/shared/components/data-table-shell";
 import { DataTableFilters } from "@/shared/components/data-table-filters";
@@ -434,10 +433,10 @@ export function EgressNodes({ title, clearanceMode }: { title: string; clearance
               </div>
             ) : null}
             {!editing?.sourceId ? <Field label={t("egressProxyProfiles.assignment")} controlId="egress-proxy-profile" help={t("egressProxyProfiles.assignmentHelp")}>
-              <ProxyProfilePicker value={form.proxyProfileId && form.proxyProfileId !== "0" ? form.proxyProfileId : "manual"} onChange={(value) => {
+              <ProxyProfilePicker id="egress-proxy-profile" usage="node" emptyLabel={t("egressProxyProfiles.independent")} value={form.proxyProfileId && form.proxyProfileId !== "0" ? form.proxyProfileId : ""} onChange={(value) => {
                 setProxyVisible(false);
                 setRevealedProxyURL("");
-                setForm({ ...form, proxyProfileId: value === "manual" ? (editing?.proxyProfileId ? "0" : undefined) : value, proxyURL: "" });
+                setForm({ ...form, proxyProfileId: value || (editing?.proxyProfileId ? "0" : undefined), proxyURL: "" });
               }} onCreate={() => { setProfileLibraryCreate(true); setProfileLibraryOpen(true); }} />
             </Field> : null}
             <Field label={t("settings.egress.proxyURL")} controlId="egress-proxy" help={t("settings.egress.proxyProtocols")}>
@@ -512,74 +511,6 @@ export function EgressNodes({ title, clearanceMode }: { title: string; clearance
         }}
       /> : null}
     </div>
-  );
-}
-
-function ProxyProfilePicker({ value, onChange, onCreate }: { value: string; onChange: (value: string) => void; onCreate: () => void }) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const [page, setPage] = useState(1);
-  const debouncedSearch = useDebouncedValue(search);
-  const pageSize = 20;
-  const profiles = useQuery({
-    queryKey: ["egress-proxy-profiles", "picker", page, debouncedSearch],
-    queryFn: () => listEgressProxyProfiles({ page, pageSize, search: debouncedSearch }),
-    enabled: open,
-    staleTime: 30_000,
-  });
-  const selected = useQuery({
-    queryKey: ["egress-proxy-profiles", "selected", value],
-    queryFn: () => getEgressProxyProfile(value),
-    enabled: value !== "manual",
-    staleTime: 30_000,
-  });
-  const selectedLabel = value === "manual"
-    ? t("egressProxyProfiles.independent")
-    : selected.data
-      ? `${selected.data.name} · ${selected.data.proxyDisplay || "—"}`
-      : selected.isError
-        ? t("egressProxyProfiles.selectionUnavailable", { id: value })
-        : t("egressProxyProfiles.loadingSelection");
-  const pages = Math.max(1, Math.ceil((profiles.data?.total ?? 0) / pageSize));
-
-  function choose(next: string) {
-    onChange(next);
-    setOpen(false);
-  }
-
-  return (
-    <Popover open={open} onOpenChange={(next) => { setOpen(next); if (next) setPage(1); }}>
-      <PopoverTrigger asChild>
-        <Button id="egress-proxy-profile" type="button" variant="outline" role="combobox" aria-expanded={open} className="w-full justify-between px-3 font-normal">
-          <span className="truncate text-left">{selectedLabel}</span>
-          <ChevronsUpDown className="ml-2 size-4 shrink-0 text-muted-foreground" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-[var(--radix-popover-trigger-width)] p-2">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input type="search" autoComplete="off" data-1p-ignore data-lpignore="true" data-form-type="other" className="h-8 pl-8 text-xs" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder={t("egressProxyProfiles.search")} aria-label={t("egressProxyProfiles.search")} />
-        </div>
-        <div className="mt-2 max-h-56 space-y-0.5 overflow-y-auto overscroll-contain" role="listbox" aria-label={t("egressProxyProfiles.assignment")}>
-          <button type="button" role="option" aria-selected={value === "manual"} className={cn("flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left text-xs hover:bg-accent", value === "manual" && "bg-accent/60")} onClick={() => choose("manual")}>
-            <Check className={cn("size-3.5 shrink-0", value !== "manual" && "invisible")} />
-            <span className="truncate">{t("egressProxyProfiles.independent")}</span>
-          </button>
-          {profiles.isPending ? <div className="flex min-h-16 items-center justify-center"><Spinner /></div> : null}
-          {profiles.isError ? <p className="p-3 text-center text-xs text-destructive">{profiles.error.message}</p> : null}
-          {!profiles.isPending && !profiles.isError && profiles.data?.items.length === 0 ? <p className="p-3 text-center text-xs text-muted-foreground">{t("egressProxyProfiles.noMatches")}</p> : null}
-          {profiles.data?.items.map((profile) => <button key={profile.id} type="button" role="option" aria-selected={value === profile.id} className={cn("flex min-h-11 w-full items-center gap-2 rounded-md px-2 text-left hover:bg-accent", value === profile.id && "bg-accent/60")} onClick={() => choose(profile.id)}>
-            <Check className={cn("size-3.5 shrink-0", value !== profile.id && "invisible")} />
-            <span className="min-w-0 flex-1"><span className="block truncate text-xs font-medium">{profile.name}</span><span className="block truncate text-[11px] text-muted-foreground">{profile.proxyDisplay || "—"} · {t("egressProxyProfiles.nodeCount", { count: profile.boundNodeCount })}</span></span>
-          </button>)}
-        </div>
-        {profiles.data && profiles.data.total > pageSize ? <div className="mt-2 flex h-8 items-center justify-between border-t px-1 pt-2"><span className="text-[11px] text-muted-foreground">{t("common.pageOf", { page, pages })}</span><div className="flex gap-0.5"><Button type="button" variant="ghost" size="icon" className="size-7" disabled={page <= 1} onClick={() => setPage(page - 1)} aria-label={t("common.previousPage")}><ChevronLeft /></Button><Button type="button" variant="ghost" size="icon" className="size-7" disabled={page >= pages} onClick={() => setPage(page + 1)} aria-label={t("common.nextPage")}><ChevronRight /></Button></div></div> : null}
-        <div className="mt-2 border-t pt-2">
-          <Button type="button" variant="ghost" size="sm" className="w-full justify-start text-muted-foreground" onClick={() => { setOpen(false); onCreate(); }}><Plus />{t("egressProxyProfiles.createFromPicker")}</Button>
-        </div>
-      </PopoverContent>
-    </Popover>
   );
 }
 

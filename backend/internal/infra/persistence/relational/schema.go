@@ -48,9 +48,19 @@ var schemaModels = []any{
 	&mediaUploadTicketModel{},
 	&runtimeSettingsModel{},
 	&emailPoolEntryModel{},
+	&museTaskModel{},
+	&museRegistrationSampleModel{},
+	&museRegistrationArchiveModel{},
+	&museRegistrationRecordModel{},
 }
 
 var schemaIndexes = []string{
+	"CREATE INDEX IF NOT EXISTS idx_muse_records_admin ON muse_registration_records(admin_id,created_at DESC,id DESC)",
+	"CREATE INDEX IF NOT EXISTS idx_muse_records_status ON muse_registration_records(admin_id,status,created_at DESC,id DESC)",
+	"CREATE INDEX IF NOT EXISTS idx_muse_records_expire ON muse_registration_records(expires_at) WHERE finished_at IS NULL",
+	"CREATE INDEX IF NOT EXISTS idx_muse_sample_group ON muse_registration_samples(group_id, finished_at DESC, id DESC)",
+	"CREATE INDEX IF NOT EXISTS idx_pool_claim ON registration_email_pools(kind, status, id)",
+	"CREATE INDEX IF NOT EXISTS idx_pool_owner ON registration_email_pools(used_for) WHERE status = 'used'",
 	"CREATE INDEX IF NOT EXISTS idx_system_logs_created ON system_logs(created_at)",
 	"CREATE INDEX IF NOT EXISTS idx_system_logs_level_id ON system_logs(level, id DESC)",
 	"CREATE INDEX IF NOT EXISTS idx_system_logs_account_id ON system_logs(account_id, id DESC)",

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 	settingsdomain "github.com/chenyme/grok2api/backend/internal/domain/settings"
 	"github.com/chenyme/grok2api/backend/internal/infra/config"
 	"github.com/chenyme/grok2api/backend/internal/repository"
@@ -69,23 +70,29 @@ type ProviderAdobeConfig struct {
 
 // ProviderMuseRegistrationConfig 是管理接口使用的 Muse 注册配置输入。
 type ProviderMuseRegistrationConfig struct {
-	EmailProvider              string
-	OmniMailBaseURL            string
-	OmniMailEmail              string
-	OmniMailPassword           string
-	OmniMailPasswordConfigured bool
-	ClearOmniMailPassword      bool
-	OmniMailDomain             string
-	ICloudForwardMailbox       string
-	ICloudAccountID            string
-	InviteCodes                string
-	DefaultLang                string
-	DefaultRegion              string
-	OTPTimeout                 string
-	SessionTTL                 string
-	MaxConcurrent              int
-	FalcoEnabled               bool
-	CaaEnabled                 bool
+	EmailProvider                    string
+	OmniMailBaseURL                  string
+	OmniMailEmail                    string
+	OmniMailPassword                 string
+	OmniMailPasswordConfigured       bool
+	ClearOmniMailPassword            bool
+	OmniMailDomain                   string
+	ICloudForwardMailbox             string
+	ICloudAccountID                  string
+	InviteCodes                      string
+	DefaultLang                      string
+	DefaultRegion                    string
+	OTPTimeout                       string
+	SessionTTL                       string
+	MaxConcurrent                    int
+	BatchMaxEmails                   int
+	GmailOAuthClientID               string
+	GmailOAuthClientSecret           string
+	GmailOAuthClientSecretConfigured bool
+	ClearGmailOAuthClientSecret      bool
+	GmailOAuthRedirectURI            string
+	FalcoEnabled                     bool
+	CaaEnabled                       bool
 }
 
 // ProviderMuseConfig 是管理接口使用的 Muse Provider 可编辑输入。
@@ -199,9 +206,16 @@ type EditableConfig struct {
 	Accounts          AccountsConfig
 }
 
+// MuseRuntime 只描述本实例对新请求生效的连接方式，不包含连接地址或注册配置。
+type MuseRuntime struct {
+	Mode     string
+	MaxPages int
+}
+
 // Snapshot 表示当前运行设置和需要重启才能生效的字段。
 type Snapshot struct {
 	Config                   EditableConfig
+	MuseRuntime              MuseRuntime
 	RecommendedProviderBuild ProviderBuildRecommendation
 	UpdatedAt                time.Time
 	Revision                 uint64
@@ -222,6 +236,7 @@ type Service struct {
 	apply                  func(config.Config)
 	testAdobeMint          func(context.Context, string) error
 	testMuseBrowser        func(context.Context, string) error
+	readEmailInventory     func(context.Context) ([]emailpool.Inventory, error)
 }
 
 func NewService(cfg config.Config, updatedAt time.Time, revision uint64, repository repository.RuntimeSettingsRepository, notify func(context.Context), apply func(config.Config)) *Service {
@@ -250,6 +265,17 @@ func (s *Service) TestAdobeMint(ctx context.Context, base string) (time.Duration
 		return 0, err
 	}
 	return time.Since(started), nil
+}
+
+func (s *Service) SetEmailInventoryReader(read func(context.Context) ([]emailpool.Inventory, error)) {
+	s.readEmailInventory = read
+}
+
+func (s *Service) EmailInventory(ctx context.Context) ([]emailpool.Inventory, error) {
+	if s.readEmailInventory == nil {
+		return nil, errors.New("邮箱资源统计未配置")
+	}
+	return s.readEmailInventory(ctx)
 }
 
 // SetMuseBrowserTester 注入 Muse 浏览器测试：连接给定的 DevTools 地址。
@@ -297,6 +323,20 @@ func (s *Service) Get() Snapshot {
 	return s.snapshotLocked()
 }
 
+func (s *Service) MuseRuntime() MuseRuntime {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.museRuntimeLocked()
+}
+
+func (s *Service) museRuntimeLocked() MuseRuntime {
+	muse := s.cfg.Provider.Muse
+	if !muse.UseBrowser {
+		return MuseRuntime{Mode: "protocol"}
+	}
+	return MuseRuntime{Mode: "browser", MaxPages: settingsdomain.NormalizeMuseMaxPages(muse.MaxPages)}
+}
+
 // PublicAPIBaseURL 返回运行设置、配置文件或内置默认值解析后的公开 API 根地址。
 func (s *Service) PublicAPIBaseURL() string {
 	s.mu.RLock()
@@ -306,6 +346,12 @@ func (s *Service) PublicAPIBaseURL() string {
 
 // Update 校验并持久化运行设置，再原子替换进程内配置。
 func (s *Service) Update(ctx context.Context, expectedRevision uint64, input EditableConfig) (Snapshot, error) {
+	return s.update(ctx, expectedRevision, func(current config.Config) (config.Config, error) {
+		return mergeEditable(current, input)
+	})
+}
+
+func (s *Service) update(ctx context.Context, expectedRevision uint64, change func(config.Config) (config.Config, error)) (Snapshot, error) {
 	s.updateMu.Lock()
 	defer s.updateMu.Unlock()
 
@@ -316,7 +362,7 @@ func (s *Service) Update(ctx context.Context, expectedRevision uint64, input Edi
 	if expectedRevision != currentRevision {
 		return Snapshot{}, ErrConflict
 	}
-	next, err := mergeEditable(current, input)
+	next, err := change(current)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
@@ -328,17 +374,8 @@ func (s *Service) Update(ctx context.Context, expectedRevision uint64, input Edi
 		return Snapshot{}, err
 	}
 
-	s.mu.Lock()
-	s.cfg = next
-	s.updatedAt = updatedAt
-	s.revision = revision
-	result := s.snapshotLocked()
-	apply := s.apply
-	s.mu.Unlock()
-
-	if apply != nil {
-		apply(next)
-	}
+	s.applyAndPublish(next, updatedAt, revision)
+	result := s.Get()
 	if s.notify != nil {
 		s.notify(ctx)
 	}
@@ -364,16 +401,20 @@ func (s *Service) ReloadPersisted(ctx context.Context) error {
 	if err := next.Validate(); err != nil {
 		return fmt.Errorf("校验重载运行设置: %w", err)
 	}
+	s.applyAndPublish(next, updatedAt, revision)
+	return nil
+}
+
+// 调用方已持有 updateMu。同步热更新完成后再发布新快照，回调期间允许读取旧版本。
+func (s *Service) applyAndPublish(next config.Config, updatedAt time.Time, revision uint64) {
+	if s.apply != nil {
+		s.apply(next)
+	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.cfg = next
 	s.updatedAt = updatedAt
 	s.revision = revision
-	apply := s.apply
-	s.mu.Unlock()
-	if apply != nil {
-		apply(next)
-	}
-	return nil
 }
 
 func applyDomainConfig(base config.Config, value settingsdomain.Config) config.Config {
@@ -415,8 +456,9 @@ func applyDomainConfig(base config.Config, value settingsdomain.Config) config.C
 			ICloudAccountID: reg.ICloudAccountID, InviteCodes: slices.Clone(reg.InviteCodes),
 			DefaultLang: reg.DefaultLang, DefaultRegion: reg.DefaultRegion,
 			OTPTimeout: config.Duration(reg.OTPTimeout), SessionTTL: config.Duration(reg.SessionTTL),
-			MaxConcurrent: reg.MaxConcurrent,
-			FalcoEnabled:  reg.FalcoEnabled, CaaEnabled: reg.CaaEnabled,
+			MaxConcurrent: reg.MaxConcurrent, BatchMaxEmails: reg.BatchMaxEmails,
+			GmailOAuthClientID: reg.GmailOAuthClientID, GmailOAuthClientSecret: reg.GmailOAuthClientSecret, GmailOAuthRedirectURI: reg.GmailOAuthRedirectURI,
+			FalcoEnabled: reg.FalcoEnabled, CaaEnabled: reg.CaaEnabled,
 		}
 	}
 	randomDelay := time.Duration(-1)
@@ -514,8 +556,9 @@ func toDomainConfig(value config.Config) settingsdomain.Config {
 				ICloudAccountID: reg.ICloudAccountID, InviteCodes: slices.Clone(reg.InviteCodes),
 				DefaultLang: reg.DefaultLang, DefaultRegion: reg.DefaultRegion,
 				OTPTimeout: reg.OTPTimeout.Value(), SessionTTL: reg.SessionTTL.Value(),
-				MaxConcurrent: reg.MaxConcurrent,
-				FalcoEnabled:  reg.FalcoEnabled, CaaEnabled: reg.CaaEnabled,
+				MaxConcurrent: reg.MaxConcurrent, BatchMaxEmails: reg.BatchMaxEmails,
+				GmailOAuthClientID: reg.GmailOAuthClientID, GmailOAuthClientSecret: reg.GmailOAuthClientSecret, GmailOAuthRedirectURI: reg.GmailOAuthRedirectURI,
+				FalcoEnabled: reg.FalcoEnabled, CaaEnabled: reg.CaaEnabled,
 			},
 		},
 		Batch: settingsdomain.BatchConfig{
@@ -571,7 +614,8 @@ func (s *Service) snapshotLocked() Snapshot {
 		restartRequired = append(restartRequired, "providerWeb.mediaConcurrency")
 	}
 	return Snapshot{
-		Config: toEditable(s.cfg),
+		Config:      toEditable(s.cfg),
+		MuseRuntime: s.museRuntimeLocked(),
 		RecommendedProviderBuild: ProviderBuildRecommendation{
 			ClientVersion: config.RecommendedBuildClientVersion,
 			UserAgent:     config.RecommendedBuildUserAgent,
@@ -611,23 +655,19 @@ func mergeEditable(current config.Config, input EditableConfig) (config.Config, 
 	next.Provider.Muse.MaxPages = input.ProviderMuse.MaxPages
 	if in := input.ProviderMuse.Registration; in != (ProviderMuseRegistrationConfig{}) {
 		reg := config.MuseRegistrationConfig{
-			EmailProvider: strings.ToLower(strings.TrimSpace(in.EmailProvider)), OmniMailBaseURL: strings.TrimSpace(in.OmniMailBaseURL),
-			OmniMailEmail: strings.TrimSpace(in.OmniMailEmail), OmniMailPassword: in.OmniMailPassword,
+			EmailProvider:  strings.ToLower(strings.TrimSpace(in.EmailProvider)),
 			OmniMailDomain: strings.TrimSpace(in.OmniMailDomain), ICloudForwardMailbox: strings.TrimSpace(in.ICloudForwardMailbox),
 			ICloudAccountID: strings.TrimSpace(in.ICloudAccountID), DefaultLang: strings.TrimSpace(in.DefaultLang),
 			DefaultRegion: strings.TrimSpace(in.DefaultRegion), MaxConcurrent: in.MaxConcurrent,
-			FalcoEnabled: in.FalcoEnabled, CaaEnabled: in.CaaEnabled,
+			BatchMaxEmails: in.BatchMaxEmails,
+			FalcoEnabled:   in.FalcoEnabled, CaaEnabled: in.CaaEnabled,
 		}
 		previous := current.Provider.Muse.Registration
-		switch {
-		case in.ClearOmniMailPassword && in.OmniMailPassword != "":
-			return config.Config{}, errors.New("不能同时清除并设置 OmniMail 密码")
-		case !in.ClearOmniMailPassword && in.OmniMailPassword == "" && previous.OmniMailPassword != "":
-			if strings.TrimRight(reg.OmniMailBaseURL, "/") != strings.TrimRight(strings.TrimSpace(previous.OmniMailBaseURL), "/") ||
-				reg.OmniMailEmail != strings.TrimSpace(previous.OmniMailEmail) {
-				return config.Config{}, errors.New("修改 OmniMail 地址或登录邮箱时，请重新输入密码或清除已保存的密码")
-			}
-			reg.OmniMailPassword = previous.OmniMailPassword
+		if err := setOmniMail(&reg, previous, MuseCredentialEdit{Identity: in.OmniMailEmail, Endpoint: in.OmniMailBaseURL, Secret: in.OmniMailPassword, ClearSecret: in.ClearOmniMailPassword}); err != nil {
+			return config.Config{}, err
+		}
+		if err := setGmailClient(&reg, previous, MuseCredentialEdit{Identity: in.GmailOAuthClientID, Endpoint: in.GmailOAuthRedirectURI, Secret: in.GmailOAuthClientSecret, ClearSecret: in.ClearGmailOAuthClientSecret}); err != nil {
+			return config.Config{}, err
 		}
 		seen := map[string]bool{}
 		for _, line := range strings.FieldsFunc(in.InviteCodes, func(r rune) bool { return r == '\n' || r == '\r' || r == ',' || r == ';' || r == ' ' || r == '\t' }) {
@@ -779,8 +819,9 @@ func toEditable(cfg config.Config) EditableConfig {
 				ICloudAccountID: reg.ICloudAccountID, InviteCodes: strings.Join(reg.InviteCodes, "\n"),
 				DefaultLang: reg.DefaultLang, DefaultRegion: reg.DefaultRegion,
 				OTPTimeout: reg.OTPTimeout.String(), SessionTTL: reg.SessionTTL.String(),
-				MaxConcurrent: reg.MaxConcurrent,
-				FalcoEnabled:  reg.FalcoEnabled, CaaEnabled: reg.CaaEnabled,
+				MaxConcurrent: reg.MaxConcurrent, BatchMaxEmails: reg.BatchMaxEmails,
+				GmailOAuthClientID: reg.GmailOAuthClientID, GmailOAuthClientSecretConfigured: reg.GmailOAuthClientSecret != "", GmailOAuthRedirectURI: reg.GmailOAuthRedirectURI,
+				FalcoEnabled: reg.FalcoEnabled, CaaEnabled: reg.CaaEnabled,
 			},
 		},
 		Batch: BatchConfig{

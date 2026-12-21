@@ -4,26 +4,52 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/chenyme/grok2api/backend/internal/domain/account"
-	egressdomain "github.com/chenyme/grok2api/backend/internal/domain/egress"
-	infraegress "github.com/chenyme/grok2api/backend/internal/infra/egress"
-	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
+	"github.com/chenyme/grok2api/backend/internal/infra/persistence/relational"
 	"github.com/chenyme/grok2api/backend/internal/infra/runtime/memory"
-	"github.com/chenyme/grok2api/backend/internal/repository"
 )
+
+func TestInviteCodeSelection(t *testing.T) {
+	defaults, custom := []string{"default"}, []string{"custom"}
+	cfg := Config{InviteCodes: defaults}
+	for _, tc := range []struct {
+		mode        string
+		input, want []string
+	}{
+		{"", nil, defaults},
+		{"", custom, custom},
+		{"global", custom, defaults},
+		{"custom", custom, custom},
+		{"none", custom, nil},
+		{"none", nil, nil},
+	} {
+		got, err := cfg.resolveInviteCodes(tc.mode, tc.input)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("unexpected invite selection for %q: %v", tc.mode, err)
+		}
+	}
+	for _, mode := range []string{"custom", "invalid"} {
+		if _, err := cfg.resolveInviteCodes(mode, []string{"  "}); err == nil {
+			t.Errorf("%q must not silently use global codes", mode)
+		}
+	}
+}
 
 func TestConfigReloadAndAdmission(t *testing.T) {
 	cfg := Config{MaxConcurrent: 2, InviteCodes: []string{"fixture"}}
-	s := NewService(nil, nil, nil, memory.NewDeviceSessionStore(), nil, cfg)
+	s := NewService(nil, nil, nil, nil, memory.NewDeviceSessionStore(), nil, cfg)
 	var wg sync.WaitGroup
 	var accepted atomic.Int32
 	for range 32 {
@@ -164,34 +190,32 @@ func TestLegacyResultsAreRedactedOnRead(t *testing.T) {
 	}
 }
 
-type museregEgressStub struct{}
+type gmailTransport func(*http.Request) (*http.Response, error)
 
-func (museregEgressStub) ListEgressNodes(context.Context, egressdomain.Scope, repository.SortQuery) ([]egressdomain.Node, error) {
-	return nil, nil
-}
-func (museregEgressStub) GetEgressNode(context.Context, uint64) (egressdomain.Node, error) {
-	return egressdomain.Node{}, errors.New("not found")
-}
-func (museregEgressStub) CreateEgressNode(context.Context, egressdomain.Node) (egressdomain.Node, error) {
-	return egressdomain.Node{}, errors.New("unsupported")
-}
-func (museregEgressStub) UpdateEgressNode(context.Context, egressdomain.Node) (egressdomain.Node, error) {
-	return egressdomain.Node{}, errors.New("unsupported")
-}
-func (museregEgressStub) DeleteEgressNode(context.Context, uint64) error {
-	return errors.New("unsupported")
+func (fn gmailTransport) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
+
+func mockGmail(t *testing.T, status int, sendCode bool) {
+	t.Helper()
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	var polls atomic.Int32
+	http.DefaultTransport = gmailTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "gmail.googleapis.com" || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ya29.") {
+			return nil, errors.New("unexpected mailbox request")
+		}
+		body := `{"messages":[]}`
+		if sendCode && polls.Add(1) > 1 {
+			body = `{"messages":[{"id":"new"}]}`
+			if strings.HasSuffix(r.URL.Path, "/new") {
+				body = fmt.Sprintf(`{"internalDate":"%d","payload":{"headers":[{"name":"From","value":"no-reply@muse.ai"},{"name":"To","value":"selected@gmail.com"}]},"snippet":"Your confirmation code is 654321"}`, time.Now().UnixMilli())
+			}
+		}
+		return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
 }
 
 func TestAutoOTPRegistrationPersistsAndRunsWorker(t *testing.T) {
 	ctx := t.Context()
-	scopes := egressdomain.ExtensionScopes()
-	egressdomain.SetExtensionScopes([]egressdomain.Scope{egressdomain.Scope(account.ProviderMuse)})
-	t.Cleanup(func() { egressdomain.SetExtensionScopes(scopes) })
-	cipher := sessionTestCipher(t)
-
-	var mu sync.Mutex
-	mailbox := ""
-	messageCalls := 0
 	museServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		switch {
@@ -201,7 +225,7 @@ func TestAutoOTPRegistrationPersistsAndRunsWorker(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{"csrf_token":"csrf1","saved_accounts":[]}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/auth/native/send-otp":
-			if !strings.Contains(string(body), "@vlcase.com") {
+			if !strings.Contains(string(body), "selected@gmail.com") {
 				t.Errorf("send-otp body = %s", body)
 			}
 			w.WriteHeader(http.StatusCreated)
@@ -215,55 +239,30 @@ func TestAutoOTPRegistrationPersistsAndRunsWorker(t *testing.T) {
 		}
 	}))
 	defer museServer.Close()
-	mailServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		body, _ := io.ReadAll(r.Body)
-		switch r.URL.Path {
-		case "/api/auth/token":
-			_, _ = io.WriteString(w, `{"accessToken":"tok","expiresIn":900}`)
-		case "/api/domains":
-			_, _ = io.WriteString(w, `{"domains":[{"name":"vlcase.com","isActive":true}]}`)
-		case "/api/mailboxes":
-			var payload map[string]any
-			_ = json.Unmarshal(body, &payload)
-			mu.Lock()
-			mailbox, _ = payload["address"].(string)
-			mu.Unlock()
-			_, _ = io.WriteString(w, `{"mailbox":{}}`)
-		case "/api/messages":
-			mu.Lock()
-			messageCalls++
-			call := messageCalls
-			box := mailbox
-			mu.Unlock()
-			if call == 1 {
-				_, _ = io.WriteString(w, `{"messages":[]}`)
-				return
-			}
-			payload, _ := json.Marshal(map[string]any{"messages": []map[string]any{{
-				"id": "m1", "date": time.Now().UnixMilli(), "subject": "Your confirmation code",
-				"preview": "code 654321", "recipients": []string{box},
-			}}})
-			_, _ = w.Write(payload)
-		default:
-			t.Errorf("unexpected mail request %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer mailServer.Close()
-
-	manager := infraegress.NewManager(museregEgressStub{}, cipher)
-	registrar := museregister.NewRegistrar(manager, museregister.RegisterConfig{SiteURL: museServer.URL, Lang: "zh-CN", Region: "SG"})
-	s := NewService(registrar, nil, nil, memory.NewDeviceSessionStore(), cipher, Config{
-		EmailProvider: "omnimail", OmniMailBaseURL: mailServer.URL, OmniMailEmail: "admin@example.com", OmniMailPassword: "pw",
-		OTPTimeout: 5 * time.Second, SessionTTL: time.Minute, MaxConcurrent: 2,
+	mockGmail(t, http.StatusOK, true)
+	s := registrationTestService(t, museServer.URL)
+	result, err := s.ImportEmailPoolLines(ctx, []string{
+		"first@gmail.com----ya29.first",
+		"selected@gmail.com----ya29.private-marker",
 	})
-	view, err := s.Start(ctx, 1, StartInput{})
+	if err != nil || result.Imported != 2 {
+		t.Fatalf("import: %v", err)
+	}
+	input := StartInput{EmailProvider: "gmail", EmailPoolID: result.Entries[1].ID}
+	view, err := s.Start(ctx, 1, input)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if view.State != "auto_waiting" || view.SessionID == "" {
-		t.Fatalf("start view = %#v", view)
+	raw, _ := json.Marshal(view)
+	if view.State != "auto_waiting" || view.SessionID == "" || view.Email != "selected@gmail.com" || strings.Contains(string(raw), "private-marker") {
+		t.Fatal("unexpected pooled session or credential leak")
+	}
+	if _, err := s.Start(ctx, 1, input); err == nil {
+		t.Fatal("already claimed address must not fall back to another one")
+	}
+	entries, err := s.ListEmailPool(ctx, "gmail")
+	if err != nil || entries[0].Status != "unused" || entries[1].UsedFor != "register:"+view.SessionID {
+		t.Fatal("unexpected pool reservation", err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -278,4 +277,192 @@ func TestAutoOTPRegistrationPersistsAndRunsWorker(t *testing.T) {
 	}
 	got, _ := s.Get(ctx, view.SessionID, 1)
 	t.Fatalf("auto worker did not complete: %#v", got)
+}
+
+func TestRegistrationRejectsRebindSourcesAndReleasesFailedPreflight(t *testing.T) {
+	ctx := t.Context()
+	mockGmail(t, http.StatusUnauthorized, false)
+	s := registrationTestService(t, "http://127.0.0.1:1")
+	for _, kind := range []string{"manual", "omnimail", "icloud", "domain", "icloud_relay", "icloud_token"} {
+		var invalid InputError
+		if _, err := s.Start(ctx, 1, StartInput{EmailProvider: kind}); !errors.As(err, &invalid) {
+			t.Fatalf("%q should not be a registration provider: %v", kind, err)
+		}
+	}
+	result, err := s.ImportEmailPoolLines(ctx, []string{"user@gmail.com----ya29.private-marker"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var invalid InputError
+	if _, err := s.Start(ctx, 1, StartInput{EmailProvider: "gmail", EmailPoolID: result.Entries[0].ID}); !errors.As(err, &invalid) || strings.Contains(err.Error(), "private-marker") {
+		t.Fatal("expected safe validation or mailbox error")
+	}
+	entries, err := s.ListEmailPool(ctx, "")
+	if err != nil || len(entries) != 1 || entries[0].Status != "unused" || entries[0].UsedFor != "" {
+		t.Fatal("failed preflight consumed an email")
+	}
+}
+
+func TestBatchParsingAndLimitValidation(t *testing.T) {
+	if item, err := parseBatchLine("user@gmail.com----cid----secret----refresh"); err != nil || item.Provider != "gmail" || item.Email != "user@gmail.com" {
+		t.Fatalf("gmail oauth line: %#v err=%v", item, err)
+	}
+	if item, err := parseBatchLine("user@googlemail.com----ya29.token"); err != nil || item.Provider != "gmail" {
+		t.Fatalf("gmail access token line: %#v err=%v", item, err)
+	}
+	for _, line := range []string{"user@outlook.com----a----b----c", "user@gmail.com", "alias@icloud.com----https://relay.example/token/alias@icloud.com", "bad-email"} {
+		if _, err := parseBatchLine(line); err == nil {
+			t.Fatalf("expected invalid batch line: %q", line)
+		}
+	}
+	s := NewService(nil, nil, nil, nil, memory.NewDeviceSessionStore(), nil, Config{BatchMaxEmails: 2})
+	_, err := s.StartBatch(t.Context(), 1, BatchInput{Lines: []string{
+		"a@gmail.com----cid----secret----refresh",
+		"b@gmail.com----cid----secret----refresh",
+		"c@gmail.com----cid----secret----refresh",
+	}})
+	var inputErr InputError
+	if !errors.As(err, &inputErr) || !strings.Contains(inputErr.Error(), "最多支持 2") {
+		t.Fatalf("limit error = %#v", err)
+	}
+	_, err = s.StartBatch(t.Context(), 1, BatchInput{Lines: []string{"a@yahoo.com----cid----secret----refresh"}})
+	if !errors.As(err, &inputErr) {
+		t.Fatalf("provider error = %#v", err)
+	}
+	_, err = s.StartBatch(t.Context(), 1, BatchInput{Lines: []string{
+		"a@gmail.com----cid----secret----refresh",
+		"a@gmail.com----cid----secret----refresh",
+	}})
+	if !errors.As(err, &inputErr) || !strings.Contains(inputErr.Error(), "重复") {
+		t.Fatalf("duplicate error = %#v", err)
+	}
+	if batchLimit(Config{}) != 20 {
+		t.Fatal("default batch limit should be 20")
+	}
+}
+
+func TestGmailOAuthAuthorizationStoresPoolCredential(t *testing.T) {
+	ctx := t.Context()
+	cipher := sessionTestCipher(t)
+	db, err := relational.OpenSQLite(ctx, filepath.Join(t.TempDir(), "pool.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InitializeSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	pool := relational.NewEmailPoolRepository(db)
+	var gotVerifier, gotCode, gotClient, gotRedirect string
+	oauthServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/token":
+			_ = r.ParseForm()
+			gotVerifier = r.Form.Get("code_verifier")
+			gotCode = r.Form.Get("code")
+			gotClient = r.Form.Get("client_id")
+			gotRedirect = r.Form.Get("redirect_uri")
+			_, _ = io.WriteString(w, `{"access_token":"ya29.access","refresh_token":"1//refresh-token","expires_in":3600}`)
+		case "/userinfo":
+			if r.Header.Get("Authorization") != "Bearer ya29.access" {
+				t.Errorf("userinfo auth = %q", r.Header.Get("Authorization"))
+			}
+			_, _ = io.WriteString(w, `{"email":"User@Gmail.com"}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer oauthServer.Close()
+	oldToken, oldUserInfo := gmailOAuthTokenURL, gmailOAuthUserInfoURL
+	gmailOAuthTokenURL, gmailOAuthUserInfoURL = oauthServer.URL+"/token", oauthServer.URL+"/userinfo"
+	t.Cleanup(func() { gmailOAuthTokenURL, gmailOAuthUserInfoURL = oldToken, oldUserInfo })
+
+	s := NewService(nil, pool, nil, nil, relational.NewMuseTaskStore(db), cipher, Config{
+		GmailOAuthClientID: "client-id", GmailOAuthClientSecret: "client-secret",
+		GmailOAuthRedirectURI: "https://gateway.example/api/admin/v1/muse/email-pool/oauth/gmail/callback",
+	})
+	authorizeURL, err := s.StartGmailOAuth(ctx, 9, GmailOAuthStartInput{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(authorizeURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := u.Query().Get("state")
+	if state == "" || u.Query().Get("client_id") != "client-id" || u.Query().Get("code_challenge") == "" || u.Query().Get("access_type") != "offline" {
+		t.Fatalf("authorize url = %s", authorizeURL)
+	}
+	entry, err := s.CompleteGmailOAuth(ctx, state, "auth-code", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.Email != "user@gmail.com" || entry.Kind != "gmail" || entry.Status != "unused" || !entry.HasCredential {
+		t.Fatalf("entry = %#v", entry)
+	}
+	if gotCode != "auth-code" || gotClient != "client-id" || gotVerifier == "" {
+		t.Fatalf("token exchange code=%q client=%q verifier=%q", gotCode, gotClient, gotVerifier)
+	}
+	rawEntries, err := pool.ListEmailPool(ctx, "gmail")
+	if err != nil || len(rawEntries) != 1 || !strings.HasPrefix(rawEntries[0].Metadata, "enc:") || strings.Contains(rawEntries[0].Metadata, "1//refresh-token") {
+		t.Fatalf("stored pool entry = %#v err=%v", rawEntries, err)
+	}
+	raw, err := s.decryptPoolCredential(rawEntries[0].Metadata)
+	if err != nil || strings.Contains(raw, "client-secret") {
+		t.Fatal("managed credential embeds application secret")
+	}
+	resolved, err := s.mailboxCredential(rawEntries[0], Config{GmailOAuthClientID: "client-id", GmailOAuthClientSecret: "rotated"})
+	if err != nil || resolved != "client-id----rotated----1//refresh-token" {
+		t.Fatal("rotation not applied")
+	}
+	if _, err := s.mailboxCredential(rawEntries[0], Config{GmailOAuthClientID: "client-id"}); err == nil {
+		t.Fatal("cleared secret still usable")
+	}
+	if _, err := s.CompleteGmailOAuth(ctx, state, "auth-code", ""); err == nil {
+		t.Fatal("OAuth state must be single-use")
+	}
+
+	// A loopback callback may never reach the server. Copying the full URL
+	// must use the same verifier and the exact redirect URI sent to Google.
+	oldVerifier := gotVerifier
+	s.UpdateRuntime(Config{GmailOAuthClientID: "client-id", GmailOAuthClientSecret: "client-secret"}, nil)
+	manual, err := s.StartGmailOAuth(ctx, 9, GmailOAuthStartInput{ManualCallback: true}, "https://gateway.example/automatic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := url.Parse(manual)
+	if err != nil || m.Query().Get("redirect_uri") != "http://127.0.0.1" {
+		t.Fatal("wrong loopback redirect")
+	}
+	state = m.Query().Get("state")
+	callback := "http://127.0.0.1/?state=" + state + "&code=4%2Fprivate-marker%2B1&scope=openid+email"
+	if _, err = s.CompleteGmailOAuth(ctx, state, "private-marker", ""); !errors.Is(err, ErrGmailOAuthPasteRequired) {
+		t.Fatal("public GET must not consume manual state")
+	}
+	for _, tc := range []struct {
+		admin uint64
+		raw   string
+	}{
+		{0, callback}, {10, callback}, {9, "private-marker"}, {9, "http://127.0.0.1/?state=" + state},
+		{9, callback + "&code=other"}, {9, callback + "&state=other"}, {9, callback + "&error=denied"},
+		{9, strings.Replace(callback, "127.0.0.1", "127.0.0.1:9000", 1)},
+		{9, strings.Replace(callback, "127.0.0.1", "127.0.0.1@other.example", 1)},
+		{9, strings.Replace(callback, "127.0.0.1", "other.example", 1)},
+		{9, strings.Replace(callback, "/?", "/not-the-redirect?", 1)},
+	} {
+		if _, err := s.CompleteGmailOAuthURL(ctx, tc.admin, tc.raw); err == nil || strings.Contains(err.Error(), "private-marker") || gotVerifier != oldVerifier {
+			t.Fatal("invalid callback accepted, leaked or exchanged")
+		}
+	}
+	cfg, _ := s.snapshot()
+	s = NewService(nil, pool, nil, nil, relational.NewMuseTaskStore(db), cipher, cfg)
+	entry, err = s.CompleteGmailOAuthURL(ctx, 9, " "+callback+" ")
+	if err != nil || entry.Email != "user@gmail.com" || gotCode != "4/private-marker+1" || gotRedirect != "http://127.0.0.1" || gotVerifier == oldVerifier || gotVerifier == "" {
+		t.Fatal("manual callback did not exchange the original code with the correct session", err)
+	}
+	if _, err := s.CompleteGmailOAuthURL(ctx, 9, callback); err == nil {
+		t.Fatal("replayed manual callback accepted")
+	}
+
 }

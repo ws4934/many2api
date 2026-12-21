@@ -7,6 +7,7 @@ import (
 	"time"
 
 	settingsapp "github.com/chenyme/grok2api/backend/internal/application/settings"
+	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 	"github.com/chenyme/grok2api/backend/internal/shared/response"
 	"github.com/gin-gonic/gin"
 )
@@ -18,6 +19,10 @@ func NewHandler(service *settingsapp.Service) *Handler { return &Handler{service
 func (h *Handler) Register(router *gin.RouterGroup) {
 	router.GET("/settings", h.get)
 	router.PUT("/settings", h.update)
+	router.GET("/settings/muse/runtime", h.museRuntime)
+	router.GET("/settings/muse/resources", h.emailInventory)
+	router.GET("/settings/muse/credentials", h.museBindings)
+	router.PUT("/settings/muse/credentials/:service", h.updateMuseCredential)
 	router.POST("/settings/adobe/mint-test", h.testAdobeMint)
 	router.POST("/settings/muse/browser-test", h.testMuseBrowser)
 }
@@ -113,23 +118,29 @@ type providerAdobeConfigDTO struct {
 }
 
 type providerMuseRegistrationConfigDTO struct {
-	EmailProvider              string `json:"emailProvider"`
-	OmniMailBaseURL            string `json:"omnimailBaseURL"`
-	OmniMailEmail              string `json:"omnimailEmail"`
-	OmniMailPassword           string `json:"omnimailPassword,omitempty"`
-	OmniMailPasswordConfigured bool   `json:"omnimailPasswordConfigured"`
-	ClearOmniMailPassword      bool   `json:"clearOmnimailPassword,omitempty"`
-	OmniMailDomain             string `json:"omnimailDomain"`
-	ICloudForwardMailbox       string `json:"icloudForwardMailbox"`
-	ICloudAccountID            string `json:"icloudAccountID"`
-	InviteCodes                string `json:"inviteCodes"`
-	DefaultLang                string `json:"defaultLang"`
-	DefaultRegion              string `json:"defaultRegion"`
-	OTPTimeout                 string `json:"otpTimeout"`
-	SessionTTL                 string `json:"sessionTTL"`
-	MaxConcurrent              int    `json:"maxConcurrent"`
-	FalcoEnabled               bool   `json:"falcoEnabled"`
-	CaaEnabled                 bool   `json:"caaEnabled"`
+	EmailProvider                    string `json:"emailProvider"`
+	OmniMailBaseURL                  string `json:"omnimailBaseURL"`
+	OmniMailEmail                    string `json:"omnimailEmail"`
+	OmniMailPassword                 string `json:"omnimailPassword,omitempty"`
+	OmniMailPasswordConfigured       bool   `json:"omnimailPasswordConfigured"`
+	ClearOmniMailPassword            bool   `json:"clearOmnimailPassword,omitempty"`
+	OmniMailDomain                   string `json:"omnimailDomain"`
+	ICloudForwardMailbox             string `json:"icloudForwardMailbox"`
+	ICloudAccountID                  string `json:"icloudAccountID"`
+	InviteCodes                      string `json:"inviteCodes"`
+	DefaultLang                      string `json:"defaultLang"`
+	DefaultRegion                    string `json:"defaultRegion"`
+	OTPTimeout                       string `json:"otpTimeout"`
+	SessionTTL                       string `json:"sessionTTL"`
+	MaxConcurrent                    int    `json:"maxConcurrent"`
+	BatchMaxEmails                   int    `json:"batchMaxEmails"`
+	GmailOAuthClientID               string `json:"gmailOAuthClientID"`
+	GmailOAuthClientSecret           string `json:"gmailOAuthClientSecret,omitempty"`
+	GmailOAuthClientSecretConfigured bool   `json:"gmailOAuthClientSecretConfigured"`
+	ClearGmailOAuthClientSecret      bool   `json:"clearGmailOAuthClientSecret,omitempty"`
+	GmailOAuthRedirectURI            string `json:"gmailOAuthRedirectURI"`
+	FalcoEnabled                     bool   `json:"falcoEnabled"`
+	CaaEnabled                       bool   `json:"caaEnabled"`
 }
 
 type providerMuseConfigDTO struct {
@@ -144,6 +155,9 @@ func museConfigToDTO(value settingsapp.ProviderMuseConfig) providerMuseConfigDTO
 	reg.OmniMailPasswordConfigured = reg.OmniMailPasswordConfigured || reg.OmniMailPassword != ""
 	reg.OmniMailPassword = ""
 	reg.ClearOmniMailPassword = false
+	reg.GmailOAuthClientSecretConfigured = reg.GmailOAuthClientSecretConfigured || reg.GmailOAuthClientSecret != ""
+	reg.GmailOAuthClientSecret = ""
+	reg.ClearGmailOAuthClientSecret = false
 	return providerMuseConfigDTO{
 		UseBrowser: value.UseBrowser, BrowserURL: value.BrowserURL, MaxPages: value.MaxPages, Registration: reg,
 	}
@@ -152,6 +166,7 @@ func museConfigToDTO(value settingsapp.ProviderMuseConfig) providerMuseConfigDTO
 func museDTOToApp(value providerMuseConfigDTO) settingsapp.ProviderMuseConfig {
 	reg := settingsapp.ProviderMuseRegistrationConfig(value.Registration)
 	reg.OmniMailPasswordConfigured = false // Derived from stored credentials, never trusted from the request.
+	reg.GmailOAuthClientSecretConfigured = false
 	return settingsapp.ProviderMuseConfig{
 		UseBrowser: value.UseBrowser, BrowserURL: value.BrowserURL, MaxPages: value.MaxPages, Registration: reg,
 	}
@@ -251,8 +266,14 @@ type accountsConfigDTO struct {
 	AutoCleanIncludeDisabled             bool     `json:"autoCleanIncludeDisabled"`
 }
 
+type museRuntimeDTO struct {
+	Mode     string `json:"mode"`
+	MaxPages int    `json:"maxPages,omitempty"`
+}
+
 type settingsResponse struct {
 	Config                   settingsConfigDTO              `json:"config"`
+	MuseRuntime              museRuntimeDTO                 `json:"museRuntime"`
 	RecommendedProviderBuild providerBuildRecommendationDTO `json:"recommendedProviderBuild"`
 	UpdatedAt                time.Time                      `json:"updatedAt"`
 	Revision                 uint64                         `json:"revision,string"`
@@ -274,14 +295,106 @@ func (h *Handler) get(c *gin.Context) {
 	response.Success(c, http.StatusOK, newSettingsResponse(h.service.Get()))
 }
 
+func (h *Handler) museRuntime(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	response.Success(c, http.StatusOK, museRuntimeDTO(h.service.MuseRuntime()))
+}
+
+// Allow-list public binding metadata. Neither secrets nor unrelated gateway
+// configuration belong in the access manager's response.
+type museBindingsResponse struct {
+	Revision                         uint64 `json:"revision,string"`
+	OmniMailBaseURL                  string `json:"omnimailBaseURL"`
+	OmniMailEmail                    string `json:"omnimailEmail"`
+	OmniMailPasswordConfigured       bool   `json:"omnimailPasswordConfigured"`
+	GmailOAuthClientID               string `json:"gmailOAuthClientID"`
+	GmailOAuthRedirectURI            string `json:"gmailOAuthRedirectURI"`
+	GmailOAuthClientSecretConfigured bool   `json:"gmailOAuthClientSecretConfigured"`
+}
+
+func newMuseBindingsResponse(snapshot settingsapp.Snapshot) museBindingsResponse {
+	reg := snapshot.Config.ProviderMuse.Registration
+	return museBindingsResponse{
+		Revision:        snapshot.Revision,
+		OmniMailBaseURL: reg.OmniMailBaseURL, OmniMailEmail: reg.OmniMailEmail,
+		OmniMailPasswordConfigured: reg.OmniMailPasswordConfigured,
+		GmailOAuthClientID:         reg.GmailOAuthClientID, GmailOAuthRedirectURI: reg.GmailOAuthRedirectURI,
+		GmailOAuthClientSecretConfigured: reg.GmailOAuthClientSecretConfigured,
+	}
+}
+
+func (h *Handler) museBindings(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	response.Success(c, http.StatusOK, newMuseBindingsResponse(h.service.Get()))
+}
+
+func (h *Handler) emailInventory(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	items, err := h.service.EmailInventory(c.Request.Context())
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "emailInventoryFailed", "读取邮箱资源统计失败")
+		return
+	}
+	type counts struct {
+		Total  int64 `json:"total"`
+		Used   int64 `json:"used"`
+		Stored int64 `json:"stored"`
+	}
+	data := make(map[string]counts)
+	for _, item := range items {
+		kind := item.Kind
+		switch kind {
+		case emailpool.KindICloudRelay:
+			continue
+		case emailpool.KindGmail, emailpool.KindICloud, emailpool.KindDomain:
+		default:
+			kind = "other"
+		}
+		prev := data[kind]
+		data[kind] = counts{Total: prev.Total + item.Total, Used: prev.Used + item.Used, Stored: prev.Stored + item.Stored}
+	}
+	response.Success(c, http.StatusOK, data)
+}
+
 func (h *Handler) update(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
 	var request updateRequest
+	// Global edits omit service bindings. Older consoles may still submit them.
+	// Decode over the redacted snapshot and verify the same revision on write.
+	request.Config.ProviderMuse.Registration = museConfigToDTO(h.service.Get().Config.ProviderMuse).Registration
 	if err := c.ShouldBindJSON(&request); err != nil {
 		response.Error(c, http.StatusBadRequest, "invalidRequest", "请求参数无效")
 		return
 	}
 	result, err := h.service.Update(c.Request.Context(), request.Revision, request.Config.toApplication())
+	writeUpdate(c, result, err)
+}
+
+func (h *Handler) updateMuseCredential(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	var request struct {
+		Revision    *uint64 `json:"revision,string" binding:"required"`
+		Identity    *string `json:"identity" binding:"required"`
+		Endpoint    *string `json:"endpoint" binding:"required"`
+		Secret      string  `json:"secret"`
+		ClearSecret bool    `json:"clearSecret"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.Error(c, http.StatusBadRequest, "invalidRequest", "请求参数无效")
+		return
+	}
+	result, err := h.service.UpdateMuseCredential(c.Request.Context(), *request.Revision, c.Param("service"), settingsapp.MuseCredentialEdit{
+		Identity: *request.Identity, Endpoint: *request.Endpoint, Secret: request.Secret, ClearSecret: request.ClearSecret,
+	})
+	// Preserve the full settings snapshot expected by older clients.
+	if err == nil && c.Query("view") == "bindings" {
+		response.Success(c, http.StatusOK, newMuseBindingsResponse(result))
+		return
+	}
+	writeUpdate(c, result, err)
+}
+
+func writeUpdate(c *gin.Context, result settingsapp.Snapshot, err error) {
 	if err != nil {
 		if errors.Is(err, settingsapp.ErrInvalidInput) {
 			response.Error(c, http.StatusBadRequest, "settingsUpdateFailed", err.Error())
@@ -372,6 +485,7 @@ func (value settingsConfigDTO) toApplication() settingsapp.EditableConfig {
 func newSettingsResponse(value settingsapp.Snapshot) settingsResponse {
 	config := value.Config
 	return settingsResponse{
+		MuseRuntime: museRuntimeDTO(value.MuseRuntime),
 		Config: settingsConfigDTO{
 			Server: serverConfigDTO{MaxConcurrentRequests: config.Server.MaxConcurrentRequests},
 			ProviderBuild: providerBuildConfigDTO{

@@ -86,19 +86,20 @@ func TestMuseSettingsPasswordMigration(t *testing.T) {
 	ctx := t.Context()
 	db := openTestDatabase(t)
 	repo := NewEncryptedRuntimeSettingsRepository(db, egressOperationsCipher(t))
-	const marker = "synthetic-marker"
 	row := runtimeSettingsModel{Key: runtimeSettingsKey, Revision: 7, UpdatedAt: time.Now().UTC(),
-		ValueJSON: `{"config":{"ProviderMuse":{"Registration":{"OmniMailPassword":"synthetic-marker","MaxConcurrent":1}}}}`}
+		ValueJSON: `{"config":{"ProviderMuse":{"Registration":{"OmniMailPassword":"synthetic-marker","gmailOAuthClientSecret":"gmail-marker","MaxConcurrent":1}}}}`}
 	if err := db.db.Create(&row).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, rev := range []uint64{7, 8} {
 		value, _, revision, found, err := repo.Get(ctx)
-		if err != nil || !found || revision != rev || value.ProviderMuse.Registration.OmniMailPassword != marker || value.ProviderMuse.Registration.MaxConcurrent != 1 {
+		reg := value.ProviderMuse.Registration
+		if err != nil || !found || revision != rev || reg.OmniMailPassword != "synthetic-marker" || reg.GmailOAuthClientSecret != "gmail-marker" || reg.MaxConcurrent != 1 {
 			t.Fatal("settings changed during migration", err)
 		}
-		if err := db.db.First(&row).Error; err != nil || strings.Contains(row.ValueJSON, marker) || !strings.Contains(row.ValueJSON, "encryptedOmniMailPassword") {
-			t.Fatal("password not encrypted", err)
+		if err := db.db.First(&row).Error; err != nil || strings.Contains(row.ValueJSON, "-marker") ||
+			!strings.Contains(row.ValueJSON, "encryptedOmniMailPassword") || !strings.Contains(row.ValueJSON, "encryptedGmailOAuthClientSecret") {
+			t.Fatal("both secrets must be encrypted on first read", err)
 		}
 		if rev == 8 {
 			value.ProviderMuse.Registration.OmniMailPassword = ""
@@ -108,7 +109,7 @@ func TestMuseSettingsPasswordMigration(t *testing.T) {
 		}
 	}
 	value, _, _, _, err := repo.Get(ctx)
-	if err != nil || value.ProviderMuse.Registration.OmniMailPassword != "" {
+	if err != nil || value.ProviderMuse.Registration.OmniMailPassword != "" || value.ProviderMuse.Registration.GmailOAuthClientSecret != "gmail-marker" {
 		t.Fatal("clear not persisted", err)
 	}
 }
@@ -158,5 +159,48 @@ func TestMusePasswordMigrationRereadsAfterConflict(t *testing.T) {
 	value, _, rev, found, err := repo.Get(t.Context())
 	if err != nil || !found || rev != 3 || value.ProviderMuse.Registration.OmniMailPassword != "" || value.ProviderMuse.Registration.MaxConcurrent != 3 {
 		t.Fatalf("stale settings published after migration conflict, rev=%d, err=%v", rev, err)
+	}
+}
+
+func TestMuseSettingsMixedSecrets(t *testing.T) {
+	db := openTestDatabase(t)
+	cipher := egressOperationsCipher(t)
+	repo := NewEncryptedRuntimeSettingsRepository(db, cipher)
+	encrypted, err := cipher.Encrypt("existing-marker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := runtimeSettingsModel{Key: runtimeSettingsKey, Revision: 1, UpdatedAt: time.Now().UTC(),
+		ValueJSON: `{"encryptedGmailOAuthClientSecret":"` + encrypted + `","config":{"ProviderMuse":{"Registration":{"OmniMailPassword":"legacy-marker"}}}}`}
+	if err := db.db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, err := NewRuntimeSettingsRepository(db).Get(t.Context()); err == nil {
+		t.Fatal("accepted credentials without a cipher")
+	}
+	cfg, _, _, _, err := repo.Get(t.Context())
+	if err != nil || cfg.ProviderMuse.Registration.GmailOAuthClientSecret != "existing-marker" || cfg.ProviderMuse.Registration.OmniMailPassword != "legacy-marker" {
+		t.Fatal("mixed credentials failed to load", err)
+	}
+	var stored runtimeSettingsModel
+	if err := db.db.First(&stored).Error; err != nil || !strings.Contains(stored.ValueJSON, encrypted) || strings.Contains(stored.ValueJSON, "-marker") {
+		t.Fatal("migration modified an existing ciphertext or exposed a secret", err)
+	}
+}
+
+func TestMuseSettingsRejectBrokenSecretBeforeMigration(t *testing.T) {
+	db := openTestDatabase(t)
+	repo := NewEncryptedRuntimeSettingsRepository(db, egressOperationsCipher(t))
+	row := runtimeSettingsModel{Key: runtimeSettingsKey, Revision: 1, UpdatedAt: time.Now().UTC(),
+		ValueJSON: `{"encryptedGmailOAuthClientSecret":"bad","config":{"ProviderMuse":{"Registration":{"OmniMailPassword":"legacy-marker"}}}}`}
+	if err := db.db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, err := repo.Get(t.Context()); err == nil || strings.Contains(err.Error(), "legacy-marker") {
+		t.Fatal("broken credential must fail without exposing the legacy value")
+	}
+	var stored runtimeSettingsModel
+	if err := db.db.First(&stored).Error; err != nil || stored.ValueJSON != row.ValueJSON {
+		t.Fatal("failed read partially migrated credentials", err)
 	}
 }

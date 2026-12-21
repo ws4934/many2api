@@ -28,7 +28,7 @@ func TestTelemetryDisabledByDefault(t *testing.T) {
 	defer server.Close()
 	registrar := NewRegistrar(manager, RegisterConfig{SiteURL: server.URL, Lang: "zh-CN", Region: "SG"})
 	registrar.cookieHost = "muse.ai"
-	reg := registrar.NewRegistration("s", "", "zh-CN", "SG", 0)
+	reg := registrar.NewRegistration("s", "", "zh-CN", "SG", TaskProxy{})
 	reg.WaterfallID = "wf1"
 	logs := []string{}
 	logFn := func(s string) { logs = append(logs, s) }
@@ -75,7 +75,7 @@ func TestTelemetryEnabledSendsCAAAndFalco(t *testing.T) {
 	defer server.Close()
 	registrar := NewRegistrar(manager, RegisterConfig{SiteURL: server.URL, Lang: "zh-CN", Region: "SG", CaaEnabled: true, FalcoEnabled: true})
 	registrar.cookieHost = "muse.ai"
-	reg := registrar.NewRegistration("s", "", "zh-CN", "SG", 0)
+	reg := registrar.NewRegistration("s", "", "zh-CN", "SG", TaskProxy{})
 	reg.WaterfallID = "wf1"
 	reg.FalcoUser = map[string]any{"kind": "user", "identifier": "123", "claims": []string{"at.test"}}
 	var logs []string

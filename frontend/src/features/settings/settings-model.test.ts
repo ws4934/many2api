@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { registrationForm, settingsSchema } from "./settings-model.ts";
+import { registrationForm, serviceBindingSchema, settingsSchema } from "./settings-model.ts";
 
 const chatgpt = settingsSchema.shape.providerChatGPT;
 const defaults = { imageConversationModel: "", outputTokenLimit: 16384, visionTokens: 256, defaultImageModel: "", cloudflareClearance: false };
@@ -65,9 +65,9 @@ describe("Adobe provider settings", () => {
 
 const muse = settingsSchema.shape.providerMuse;
 const museRegistration = {
-  emailProvider: "manual" as const, omnimailBaseURL: "", omnimailEmail: "", omnimailPassword: "", omnimailDomain: "",
+  emailProvider: "manual" as const, omnimailDomain: "",
   icloudForwardMailbox: "", icloudAccountID: "", inviteCodes: "", defaultLang: "en-SG", defaultRegion: "SG",
-  otpTimeout: { value: 180, unit: "s" as const }, sessionTTL: { value: 20, unit: "m" as const }, maxConcurrent: 2,
+  otpTimeout: { value: 180, unit: "s" as const }, sessionTTL: { value: 20, unit: "m" as const }, maxConcurrent: 2, batchMaxEmails: 20,
   falcoEnabled: false, caaEnabled: false,
 };
 
@@ -77,10 +77,10 @@ describe("Muse provider settings", () => {
   it("normalizes legacy timeouts and never populates a saved password", () => {
     const form = registrationForm({
       ...museRegistration, otpTimeout: "0s", sessionTTL: "0s", emailProvider: "private",
-      omnimailPasswordConfigured: true, omnimailPassword: "synthetic-marker",
+      omnimailBaseURL: "", omnimailEmail: "", omnimailPasswordConfigured: true,
+      gmailOAuthClientID: "sample", gmailOAuthRedirectURI: "", gmailOAuthClientSecretConfigured: true,
     });
-    assert.equal(form.omnimailPassword, "");
-    assert.equal(form.clearOmnimailPassword, false);
+    assert.deepEqual(Object.keys(form).sort(), Object.keys(museRegistration).sort());
     assert.equal(form.emailProvider, "icloud");
     assert.deepEqual(form.otpTimeout, { value: 3, unit: "m" });
     assert.deepEqual(form.sessionTTL, { value: 20, unit: "m" });
@@ -105,6 +105,14 @@ describe("Muse provider settings", () => {
     }
     for (const maxPages of [0, 17, 1.5]) assert.equal(muse.safeParse({ ...defaults, maxPages }).success, false);
     assert.equal(muse.safeParse({ ...defaults, maxPages: 16 }).success, true);
+  });
+
+  it("keeps service endpoints out of global edits and rejects embedded credentials", () => {
+    for (const endpoint of ["https://example.org/?token=private", "https://user:pass@example.org/"]) {
+      assert.equal(serviceBindingSchema.safeParse({ endpoint, identity: "", secret: "", clearSecret: false }).success, false);
+    }
+    const edited = muse.shape.registration.parse({ ...museRegistration, gmailOAuthClientID: "value", omnimailPassword: "synthetic" });
+    assert.deepEqual(edited, museRegistration);
   });
 
   it("rejects invalid registration fields", () => {

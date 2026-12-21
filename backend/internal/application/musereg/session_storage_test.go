@@ -25,7 +25,7 @@ func sessionTestCipher(t *testing.T) *security.Cipher {
 
 func storageFixture(t *testing.T, store repository.DeviceSessionRepository) (*Service, account.AuthSession, *sessionPayload) {
 	t.Helper()
-	s := NewService(nil, nil, nil, store, sessionTestCipher(t), Config{})
+	s := NewService(nil, nil, nil, nil, store, sessionTestCipher(t), Config{})
 	session := account.AuthSession{
 		ID: "fixture", AdminID: 19, Kind: sessionKind, Provider: account.ProviderMuse,
 		ExpiresAt: time.Now().UTC().Add(time.Minute),

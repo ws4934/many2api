@@ -144,7 +144,7 @@ func TestRegistrationFlowWithFakeServer(t *testing.T) {
 	manager := infraegress.NewManager(egressRepositoryStub{}, cipher)
 	registrar := NewRegistrar(manager, RegisterConfig{SiteURL: server.URL, BootstrapURL: server.URL + "/hatch/session/bootstrap/", Lang: "zh-CN", Region: "SG"})
 	registrar.cookieHost = "muse.ai"
-	reg := registrar.NewRegistration("session-1", "", "zh-CN", "SG", 0)
+	reg := registrar.NewRegistration("session-1", "", "zh-CN", "SG", TaskProxy{})
 	var logs []string
 	logFn := func(s string) { logs = append(logs, s) }
 	start, err := registrar.Start(context.Background(), reg, "test@example.com", logFn)
@@ -157,6 +157,9 @@ func TestRegistrationFlowWithFakeServer(t *testing.T) {
 	result, err := registrar.ConfirmAndComplete(context.Background(), reg, "123456", RegistrationProfile{FirstName: "Daniel", LastName: "Brooks", DateOfBirth: "1991-06-12"}, []string{"USED", "GOOD"}, logFn)
 	if err != nil {
 		t.Fatalf("ConfirmAndComplete: %v logs=%v", err, logs)
+	}
+	if reg.Outcome != "PRODUCT" {
+		t.Fatal("verified redemption cleared waitlist but outcome was", reg.Outcome)
 	}
 	if result.FrlAccountID != "acct1" || result.VMID != "vm-1" || result.HatchSess != "sess123" || result.OwnInviteCode != "OWN1" || result.OwnInviteRemaining != 3 || result.InviteCode != "GOOD" {
 		t.Fatalf("result = %#v", result)
@@ -234,5 +237,28 @@ func TestParseRegistrationCookiesJSON(t *testing.T) {
 	raw, _ := json.Marshal([]cookie{{Name: "hatch_sess", Value: "sess", Domain: ".muse.ai", Path: "/"}})
 	if !strings.Contains(string(raw), `"name":"hatch_sess"`) {
 		t.Fatalf("cookie json = %s", raw)
+	}
+}
+
+func TestAccessOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		dest   string
+		status map[string]any
+		want   string
+	}{
+		{"main_app", map[string]any{"hasHatchAccess": true}, "PRODUCT"},
+		{"product", nil, "PRODUCT"},
+		{"product", map[string]any{"hasHatchAccess": false}, "FAIL"},
+		{"waitlist_joined", nil, "WAITLIST"},
+		{"waitlist", map[string]any{"hasHatchAccess": true}, "WAITLIST"},
+		{"activation", map[string]any{"waitlistStatus": "waitlisted", "hasHatchAccess": true}, "WAITLIST"},
+		{"checkpoint", nil, "AGE_CHECKPOINT"},
+		{"activation", map[string]any{"ccvStatus": "ccv_required", "hasHatchAccess": true}, "AGE_CHECKPOINT"},
+		{"main_app", map[string]any{"isGeoGated": true}, "FAIL"},
+		{"", nil, "FAIL"},
+	} {
+		if got := accessOutcome(tc.dest, tc.status); string(got) != tc.want {
+			t.Errorf("dest=%s: got %q want %q", tc.dest, got, tc.want)
+		}
 	}
 }

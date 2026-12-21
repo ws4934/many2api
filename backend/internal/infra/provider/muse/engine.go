@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	settingsdomain "github.com/chenyme/grok2api/backend/internal/domain/settings"
 	infraegress "github.com/chenyme/grok2api/backend/internal/infra/egress"
 )
 
@@ -201,8 +202,5 @@ func (c Config) browserURL() string {
 }
 
 func (c Config) maxPages() int {
-	if c.MaxPages > 0 {
-		return c.MaxPages
-	}
-	return 2
+	return settingsdomain.NormalizeMuseMaxPages(c.MaxPages)
 }

@@ -70,11 +70,18 @@ func TestAccountsCenterRebindFlowWithFakeServer(t *testing.T) {
 				mu.Lock()
 				done := verified
 				mu.Unlock()
-				email := "old@example.com"
-				if done {
-					email = "new@vlcase.com"
+				contacts := []string{"other@example.com"}
+				if deleteVars == nil {
+					contacts = append(contacts, "old@example.com")
 				}
-				_, _ = io.WriteString(w, `{"data":{"fxcal_settings":{"node":{"all_contact_points":[{"contact_point_type":"EMAIL","normalized_contact_point":"`+email+`","contact_point_status":"CONFIRMED"}]}}}}`)
+				if done {
+					contacts = append(contacts, "new@vlcase.com")
+				}
+				var points []map[string]string
+				for _, email := range contacts {
+					points = append(points, map[string]string{"contact_point_type": "EMAIL", "normalized_contact_point": email, "contact_point_status": "CONFIRMED"})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"fxcal_settings": map[string]any{"node": map[string]any{"all_contact_points": points}}}})
 			default:
 				_, _ = io.WriteString(w, `{"data":{}}`)
 			}

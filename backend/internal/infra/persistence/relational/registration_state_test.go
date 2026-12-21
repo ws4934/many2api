@@ -2,11 +2,32 @@ package relational
 
 import (
 	"errors"
+	"strings"
+	"testing"
+	"time"
+
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 	"github.com/chenyme/grok2api/backend/internal/repository"
-	"testing"
+	"github.com/google/uuid"
 )
+
+func TestEmailInventorySeparatesUsageAndLocalStorage(t *testing.T) {
+	db := openTestDatabase(t)
+	rows := []emailPoolEntryModel{
+		{Kind: emailpool.KindGmail, Email: "one@example.test", Status: emailpool.StatusUsed},
+		{Kind: emailpool.KindGmail, Email: "two@example.test", Status: emailpool.StatusUnused, Metadata: emailpool.CredentialPrefix + "synthetic"},
+		{Kind: emailpool.KindDomain, Email: "three@example.test", Status: emailpool.StatusUsed, Metadata: "{}"},
+	}
+	if err := db.db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err := NewEmailPoolRepository(db).EmailInventory(t.Context())
+	if err != nil || len(got) != 2 || got[0] != (emailpool.Inventory{Kind: emailpool.KindDomain, Total: 1, Used: 1}) ||
+		got[1] != (emailpool.Inventory{Kind: emailpool.KindGmail, Total: 2, Used: 1, Stored: 1}) {
+		t.Fatalf("counts: %+v, err=%v", got, err)
+	}
+}
 
 func TestEmailPoolCannotOverwriteClaim(t *testing.T) {
 	ctx := t.Context()
@@ -49,4 +70,281 @@ func TestStaleAccountStateRollsBackEmail(t *testing.T) {
 	if err != nil || after.Email != prev.Email || after.EncryptedState != "new-state" {
 		t.Fatal("concurrent state overwritten", err)
 	}
+}
+
+func TestUpdateCredentialSessionKeepsAccountAndRefreshesTokens(t *testing.T) {
+	ctx := t.Context()
+	repo := NewAccountRepository(openTestDatabase(t))
+	prev, _, err := repo.UpsertByIdentity(ctx, account.Credential{
+		Provider: account.ProviderMuse, AuthType: account.AuthTypeOAuth, Email: "a@example.com", Name: "test",
+		SourceKey: "test", EncryptedAccessToken: testEncryptedToken, EncryptedRefreshToken: testEncryptedToken,
+		EncryptedState: "old-state", Enabled: true, AuthStatus: account.AuthStatusReauthRequired,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Now().UTC().Add(24 * time.Hour)
+	if err := repo.UpdateCredentialSession(ctx, prev, "new-access", "new-refresh", expires, "new-state"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := repo.Get(ctx, prev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.ID != prev.ID || after.Email != prev.Email || after.AuthStatus != account.AuthStatusActive ||
+		after.EncryptedAccessToken != "new-access" || after.EncryptedRefreshToken != "new-refresh" || after.EncryptedState != "new-state" {
+		t.Fatalf("updated credential = %#v", after)
+	}
+	if err := repo.UpdateCredentialSession(ctx, prev, "stale-access", "stale-refresh", expires, "stale-state"); !errors.Is(err, repository.ErrConflict) {
+		t.Fatalf("stale update err = %v", err)
+	}
+	unchanged, _ := repo.Get(ctx, prev.ID)
+	if unchanged.EncryptedState != "new-state" || unchanged.EncryptedAccessToken != "new-access" {
+		t.Fatalf("stale update mutated credential: %#v", unchanged)
+	}
+}
+
+func TestEmailPoolReleaseByEmailAndDelete(t *testing.T) {
+	ctx := t.Context()
+	pool := NewEmailPoolRepository(openTestDatabase(t))
+	if err := pool.AddEmailPoolEntry(ctx, emailpool.Entry{Kind: emailpool.KindGmail, Provider: "gmail", Email: "A@example.com", Domain: "example.com", Metadata: "enc:secret"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.MarkEmailPoolUsed(ctx, emailpool.KindGmail, "gmail", "a@example.com", "example.com", "batch:1"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := pool.ListEmailPool(ctx, emailpool.KindGmail)
+	if err != nil || len(entries) != 1 || entries[0].Status != emailpool.StatusUsed || entries[0].Metadata != "enc:secret" {
+		t.Fatalf("after claim = %#v err=%v", entries, err)
+	}
+	if err := pool.ReleaseEmailPoolByEmail(ctx, "A@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ = pool.ListEmailPool(ctx, emailpool.KindGmail)
+	if len(entries) != 1 || entries[0].Status != emailpool.StatusUnused || entries[0].UsedAt != nil || entries[0].UsedFor != "" {
+		t.Fatalf("after release = %#v", entries)
+	}
+	if err := pool.DeleteEmailPoolEntry(ctx, entries[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ = pool.ListEmailPool(ctx, emailpool.KindGmail)
+	if len(entries) != 0 {
+		t.Fatalf("after delete = %#v", entries)
+	}
+}
+
+func TestClaimRegistrationEmail(t *testing.T) {
+	ctx := t.Context()
+	pool := NewEmailPoolRepository(openTestDatabase(t))
+	for _, entry := range []emailpool.Entry{
+		{Email: "missing@gmail.com", Kind: emailpool.KindGmail},
+		{Email: "first@gmail.com", Kind: emailpool.KindGmail, Metadata: "enc:first"},
+		{Email: "second@gmail.com", Kind: emailpool.KindGmail, Metadata: "enc:second"},
+	} {
+		if err := pool.AddEmailPoolEntry(ctx, entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := pool.ClaimRegistrationEmail(ctx, emailpool.KindGmail, 0, "register:1")
+	if err != nil || first.Email != "first@gmail.com" || first.Metadata != "enc:first" || first.Status != "used" {
+		t.Fatalf("wrong first eligible address: %s %v", first.Email, err)
+	}
+	if err := pool.MarkEmailPoolUsed(ctx, first.Kind, "gmail", first.Email, "", "batch:1"); !errors.Is(err, repository.ErrConflict) {
+		t.Fatal("batch reused an in-flight registration", err)
+	}
+	if err := pool.ReleaseRegistrationEmail(ctx, first.ID, "register:other"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.ClaimRegistrationEmail(ctx, first.Kind, first.ID, "register:2"); !errors.Is(err, repository.ErrNotFound) {
+		t.Fatal("wrong session released email or fixed selection fell back", err)
+	}
+	second, err := pool.ClaimRegistrationEmail(ctx, first.Kind, 0, "register:2")
+	if err != nil || second.Email != "second@gmail.com" {
+		t.Fatal("did not skip unavailable address", err)
+	}
+}
+
+func TestMuseDurableTasksAndEmailClaims(t *testing.T) {
+	accountStateDatabases(t, func(t *testing.T, db *Database) {
+		ctx := t.Context()
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		id := uuid.NewString()
+		store := NewMuseTaskStore(db)
+		session := account.AuthSession{ID: id, AdminID: 829, Kind: "muse_register", Provider: account.ProviderMuse, ExpiresAt: now.Add(time.Hour), EncryptedState: "fixture", TaskType: "register"}
+		if err := store.Create(ctx, session); err != nil {
+			t.Fatal(err)
+		}
+		defer store.Delete(ctx, id)
+		if err := store.Create(ctx, session); !errors.Is(err, repository.ErrConflict) {
+			t.Fatal("duplicate task accepted", err)
+		}
+		tasks, err := store.Due(ctx, now.Add(2*time.Minute), nil)
+		if err != nil || len(tasks) != 1 || tasks[0].ID != id {
+			t.Fatal("unable to recover stale task", err)
+		}
+		record, err := store.Get(ctx, id, now)
+		if err != nil || !record.SameBinding(session) {
+			t.Fatal("binding changed", err)
+		}
+		record.EncryptedState = "second"
+		if err := store.Update(ctx, record); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Update(ctx, session); !errors.Is(err, repository.ErrConflict) {
+			t.Fatal("stale write", err)
+		}
+		pool := NewEmailPoolRepository(db)
+		owner := "register:" + id
+		values := []emailpool.Entry{{Email: id + "@gmail.com", Provider: "gmail", Domain: "gmail.com", Metadata: "enc:one"}}
+		items, count, err := pool.ImportGmail(ctx, values, true)
+		if err != nil || count != 1 || len(items) != 1 || items[0].Metadata != "" {
+			t.Fatal("import", err)
+		}
+		mailbox := items[0].ID
+		candidates, err := pool.AvailableGmail(ctx, 20)
+		if err != nil || len(candidates) == 0 || candidates[0].Metadata != "" {
+			t.Fatal("batch projection must omit credentials", err)
+		}
+		entry, err := pool.ClaimRegistrationEmail(ctx, "gmail", mailbox, owner)
+		if err != nil || entry.Metadata != "enc:one" || entry.State(now) != emailpool.Reserved {
+			t.Fatal("claim", err)
+		}
+		if _, _, err = pool.ImportGmail(ctx, values, true); !errors.Is(err, repository.ErrConflict) {
+			t.Fatal("overwrote live reservation", err)
+		}
+		if err = pool.ProtectReservation(ctx, owner, now.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		repo := NewAccountRepository(db)
+		value := account.Credential{Provider: account.ProviderMuse, AuthType: account.AuthTypeOAuth, Email: entry.Email, Name: "test", UserID: id, SourceKey: id, EncryptedAccessToken: testEncryptedToken, EncryptedRefreshToken: testEncryptedToken, EncryptedState: "old"}
+		if _, err := repo.CreateMuseRegistration(ctx, value, owner+"-stale"); err == nil {
+			t.Fatal("wrong owner created account")
+		}
+		accountID, err := repo.CreateMuseRegistration(ctx, value, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		value.EncryptedState = "overwritten"
+		if _, err := repo.CreateMuseRegistration(ctx, value, owner); err == nil {
+			t.Fatal("duplicate login accepted")
+		}
+		expected, err := repo.Get(ctx, accountID)
+		if err != nil || expected.EncryptedState != "old" {
+			t.Fatal("credential replaced")
+		}
+		if err := pool.ReleaseEmailPoolByID(ctx, mailbox); err == nil {
+			t.Fatal("bound email released")
+		}
+		next := id + "@example.org"
+		if err := pool.MarkEmailPoolUsed(ctx, emailpool.KindDomain, "omnimail", next, "example.org", "rebind:"+id); err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.ProtectReservation(ctx, "rebind:"+id, now.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.CommitRebind(ctx, expected, entry.Email, next, "new", "rebind:"+id); err != nil {
+			t.Fatal(err)
+		}
+		row, err := pool.GetPoolEntry(ctx, mailbox)
+		if err != nil || row.State(now) != emailpool.Available {
+			t.Fatal("old address still bound", err)
+		}
+		if err := pool.SetPoolDisabled(ctx, mailbox, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.ClaimRegistrationEmail(ctx, "gmail", mailbox, "second"); !errors.Is(err, repository.ErrNotFound) {
+			t.Fatal("disabled address available", err)
+		}
+	})
+}
+
+func TestMuseRegistrationHistory(t *testing.T) {
+	accountStateDatabases(t, func(t *testing.T, db *Database) {
+		ctx := t.Context()
+		store := NewMuseTaskStore(db)
+		_, before, err := store.RegistrationHistory(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		group := uuid.NewString()[:12]
+		now := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+		sample := account.MuseRegistrationSample{GroupID: group, GroupName: "example", FinishedAt: now, Outcome: account.MuseProduct}
+		for i := 0; i < 34; i++ {
+			sample.TaskID = uuid.NewString()
+			if i == 33 {
+				sample.Outcome = account.MuseWaitlist
+			}
+			if err := store.RecordRegistration(ctx, sample); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sample.Outcome = account.MuseFail
+		if err := store.RecordRegistration(ctx, sample); err != nil {
+			t.Fatal(err)
+		}
+		rows, counts, err := NewMuseTaskStore(db).RegistrationHistory(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := 0
+		for _, row := range rows {
+			if row.GroupID != group {
+				continue
+			}
+			if found == 0 && row.Outcome != account.MuseWaitlist {
+				t.Fatal("tie-break or duplicate handling failed")
+			}
+			if row.TaskID != "" {
+				t.Fatal("read should not include private task IDs")
+			}
+			found++
+		}
+		if counts[account.MuseProduct]-before[account.MuseProduct] != 33 || counts[account.MuseWaitlist]-before[account.MuseWaitlist] != 1 || counts[account.MuseFail] != before[account.MuseFail] {
+			t.Fatalf("cumulative outcomes incorrect after rotation, replay and reopen: before=%v after=%v", before, counts)
+		}
+		if found != 30 {
+			t.Fatal("history lost or unbounded", found)
+		}
+	})
+}
+
+func TestMuseRecordIsolationAndRetention(t *testing.T) {
+	accountStateDatabases(t, func(t *testing.T, db *Database) {
+		ctx := t.Context()
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		store := NewMuseTaskStore(db)
+		first, second, third := uuid.NewString(), uuid.NewString(), uuid.NewString()
+		rows := []account.MuseRegistrationRecord{}
+		for i, id := range []string{first, second, third} {
+			admin := uint64(42)
+			if i == 2 {
+				admin++
+			}
+			rows = append(rows, account.MuseRegistrationRecord{ID: id, AdminID: admin, EncryptedEmail: "sealed", Status: "queued", Timeline: "[]", ExpiresAt: now.Add(time.Hour), CreatedAt: now})
+		}
+		if err := store.CreateRecords(ctx, rows); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.UpdateRecord(ctx, 42, first, account.MuseRecordUpdate{Event: account.MuseRecordEvent{Step: "saved", At: now}, Result: "success", AccountID: 203}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.UpdateRecord(ctx, 42, first, account.MuseRecordUpdate{Event: account.MuseRecordEvent{Step: "rebind_failed", At: now.Add(time.Second)}, Finish: true, ErrorCode: "followup_failed"}); err != nil {
+			t.Fatal(err)
+		}
+		s := NewMuseTaskStore(db)
+		got, err := s.GetRecord(ctx, 42, first)
+		if err != nil || got.Status != "success" || got.AccountID != 203 || got.FinishedAt == nil || !strings.Contains(got.Timeline, "rebind_failed") {
+			t.Fatal(got, err)
+		}
+		if n, err := s.ClearFinishedRecords(ctx, 42); err != nil || n != 1 {
+			t.Fatal(n, err)
+		}
+		active, n, err := s.ListRecords(ctx, 42, "", 1, 20)
+		if err != nil || n != 1 || active[0].ID != second || active[0].Timeline != "" {
+			t.Fatal(active, n, err)
+		}
+		if _, err := s.GetRecord(ctx, 43, third); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

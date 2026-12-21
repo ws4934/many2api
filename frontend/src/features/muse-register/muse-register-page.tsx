@@ -1,10 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, CheckCircle2, Copy, RefreshCw, Send, UserPlus, XCircle } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { AlertCircle, RefreshCw, Send, UserPlus, XCircle } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
-
 import { ApiError } from "@/shared/api/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,54 +11,80 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { listAccounts } from "@/features/accounts/accounts-api";
-import { listEgressNodes } from "@/features/settings/settings-api";
-import {
-  cancelMuseRegistration,
-  getMuseRegistration,
-  getMuseRegistrationOptions,
-  resendMuseRegistrationOTP,
-  startMuseRebind,
-  startMuseRegistration,
-  submitMuseRegistrationOTP,
-  type MuseRegistrationSessionDTO,
-} from "@/features/muse-register/muse-register-api";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { RebindEmailFields, type RebindDraft } from "./rebind-email";
+import { AccountPicker, RecentTasks } from "./task-pickers";
+import { BatchPanel, SessionDetails } from "./task-progress";
+import { RegistrationRecords } from "./registration-records";
+import { RegistrationStats } from "./registration-stats";
+import { MuseEmailPoolPanel } from "./email-pool";
+import { RegistrationProxy, RebindEgressNode } from "./task-route";
+import { gmailPoolQuery, privateMutation, stateLabel } from "./queries";
+import { cancelMuseBatch, cancelMuseRegistration, getMuseBatch, getMuseRegistration, getMuseRegistrationOptions, useOmniMailDomains, resendMuseRegistrationOTP, startMuseBatch, startMuseRebind, startMuseRegistration, submitMuseRegistrationOTP, type InviteMode, type MuseBatchDTO, type MuseRegistrationSessionDTO } from "@/features/muse-register/muse-register-api";
 
 function unavailable(error: unknown) {
   return error instanceof ApiError && [401, 403, 404, 410].includes(error.status);
 }
 
-// Do not queue sensitive submissions offline or replay them automatically.
-const privateMutation = { gcTime: 0, retry: false, networkMode: "always" } as const;
+const emptyRebind: RebindDraft = { email: "", mailbox: "", country: "SG" };
 const terminalStates = new Set(["done", "failed", "blocked", "cancelled"]);
+const terminalBatchStates = new Set(["done", "failed", "cancelled"]);
+const defaultInvites: { mode: InviteMode; text: string } = { mode: "global", text: "" };
 const stateBadgeVariant: Record<string, "default" | "secondary" | "destructive" | "outline"> = {
   done: "default", failed: "destructive", blocked: "destructive", cancelled: "outline",
 };
 
-function stateLabel(state: string, t: (key: string) => string): string {
-  const key = `museRegister.states.${state}`;
-  const label = t(key);
-  return label === key ? state : label;
-}
-
 export function MuseRegisterPage() {
   const { t } = useTranslation();
+  const [searchParams] = useSearchParams();
+  const requestedMode = searchParams.get("mode");
   const optionsQuery = useQuery({ queryKey: ["muse-registration-options"], queryFn: getMuseRegistrationOptions });
-  const egressQuery = useQuery({ queryKey: ["egress-nodes", "muse"], queryFn: () => listEgressNodes({ scope: "muse", pageSize: 100 }) });
-  const [mode, setMode] = useState<"register" | "rebind">("register");
-  const museAccountsQuery = useQuery({ queryKey: ["accounts", "muse", "rebind"], queryFn: () => listAccounts({ page: 1, pageSize: 100, provider: "muse" }), enabled: mode === "rebind" });
-  const [rebindAccountId, setRebindAccountId] = useState("");
-  const [country, setCountry] = useState("SG");
-  const [emailProvider, setEmailProvider] = useState("");
-  const [email, setEmail] = useState("");
-  const [mailbox, setMailbox] = useState("");
-  const [inviteCodes, setInviteCodes] = useState("");
+  const [mode, setMode] = useState<"register" | "rebind" | "batch" | "pool" | "records" | "stats">(requestedMode === "records" || requestedMode === "rebind" || requestedMode === "stats" ? requestedMode : "register");
+  const [rebindAccountId, setRebindAccountId] = useState(() => searchParams.get("accountId") ?? "");
+  const [autoRebind, setAutoRebind] = useState(false);
+  const [rebindDraft, setRebindDraft] = useState(emptyRebind);
+  const [followUpDraft, setFollowUpDraft] = useState(emptyRebind);
+  const draft = mode === "rebind" ? rebindDraft : followUpDraft;
+  const provider = draft.provider ?? optionsQuery.data?.defaultRebindEmailProvider ?? "manual";
+  const createMailbox = (mode === "rebind" || (mode === "register" && autoRebind)) && provider === "omnimail" && !draft.email.trim();
+  const domains = useOmniMailDomains(createMailbox);
+  const domain = draft.domain ?? domains.data?.defaultDomain ?? "";
+  const invalidDomain = createMailbox && (domains.isError || !domains.data?.domains.length || (domain !== "" && !domains.data.domains.includes(domain)));
+  const rebind = { ...draft, provider, domain };
+  const rebindInput = {
+    emailProvider: rebind.provider, newEmail: rebind.email.trim() || undefined,
+    omnimailDomain: createMailbox ? domain : undefined,
+    mailbox: rebind.provider !== "manual" && !createMailbox ? rebind.mailbox.trim() || undefined : undefined,
+    country: rebind.country.trim() || undefined,
+  };
+  const [poolId, setPoolId] = useState("auto");
+  const registrationPool = useQuery({ ...gmailPoolQuery, enabled: mode === "register" });
+  const available = registrationPool.data?.items.filter((entry) =>
+    entry.kind === "gmail" && entry.status === "unused" && (!entry.state || entry.state === "available") && entry.hasCredential && Number.isSafeInteger(entry.id)) ?? [];
+  const unavailableSelection = poolId !== "auto" && !available.some((entry) => String(entry.id) === poolId);
+  const cannotRegister = registrationPool.isError || !available.length || unavailableSelection;
+  const [inviteDrafts, setInviteDrafts] = useState({ register: defaultInvites, batch: defaultInvites });
+  const invites = mode === "register" || mode === "batch" ? inviteDrafts[mode] : defaultInvites;
+  function setInvites(next: typeof defaultInvites) {
+    setInviteDrafts((drafts) => ({ ...drafts, [mode]: next }));
+  }
+  const inviteCodes = invites.mode === "custom"
+    ? invites.text.split(/[\n,;]+/).map((code) => code.trim()).filter(Boolean)
+    : undefined;
+  const [proxyProfileId, setProxyProfileId] = useState("");
+  const taskOptions = { inviteMode: invites.mode, inviteCodes, proxyProfileId: proxyProfileId || "0" };
+  const inviteCount = optionsQuery.data?.inviteCodeCount;
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [dateOfBirth, setDateOfBirth] = useState("");
-  const [egressNodeId, setEgressNodeId] = useState("");
+  const [rebindNodeId, setRebindNodeId] = useState("");
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [batchLines, setBatchLines] = useState("");
+  const [usePool, setUsePool] = useState(false);
+  const [batchId, setBatchId] = useState<string | null>(null);
+  const [lastBatch, setLastBatch] = useState<MuseBatchDTO | null>(null);
   const [startError, setStartError] = useState("");
   const queryClient = useQueryClient();
   const cacheSession = (data: MuseRegistrationSessionDTO) => {
@@ -86,17 +111,38 @@ export function MuseRegisterPage() {
   });
   const expired = unavailable(sessionQuery.error);
   const session = sessionQuery.isError ? undefined : sessionQuery.data;
+  const batchQuery = useQuery({
+    gcTime: 0,
+    queryKey: ["muse-batch", batchId],
+    queryFn: ({ signal }) => getMuseBatch(batchId as string, signal),
+    enabled: Boolean(batchId),
+    retry: (count, error) => count < 2 && !unavailable(error),
+    refetchInterval: (query) => {
+      if (query.state.error) return unavailable(query.state.error) ? false : 5000;
+      const state = query.state.data?.state;
+      return state && terminalBatchStates.has(state) ? false : 1500;
+    },
+  });
+  const batch = unavailable(batchQuery.error) ? null : batchQuery.data ?? lastBatch;
+  useEffect(() => {
+    if (!session?.state || !terminalStates.has(session.state)) return;
+    void queryClient.invalidateQueries({ queryKey: ["muse-email-pool"] });
+    if (session.state !== "done" && !session.accountId) return;
+    void queryClient.invalidateQueries({ queryKey: ["accounts"] });
+  }, [queryClient, session?.sessionId, session?.accountId, session?.state]);
+  useEffect(() => {
+    if (batch?.state && terminalBatchStates.has(batch.state)) {
+      void queryClient.invalidateQueries({ queryKey: ["muse-email-pool"] });
+      void queryClient.invalidateQueries({ queryKey: ["accounts"] });
+    }
+  }, [batch?.state, queryClient]);
 
   // Per-call success handlers run only while the page is still mounted.
-  const showSession = (data: MuseRegistrationSessionDTO) => {
+  const showSession = useCallback((data: MuseRegistrationSessionDTO) => {
     queryClient.setQueryData(["muse-registration", data.sessionId], data);
     setSessionId(data.sessionId);
-    setInviteCodes("");
-    setFirstName("");
-    setLastName("");
-    setDateOfBirth("");
-    setMailbox("");
-  };
+  }, [queryClient]);
+  const refreshPool = () => { void queryClient.invalidateQueries({ queryKey: ["muse-email-pool"] }); };
   const startOptions = {
     ...privateMutation,
     onMutate: () => {
@@ -104,18 +150,18 @@ export function MuseRegisterPage() {
       setStartError("");
     },
     onError: (error: Error) => {
-      setStartError(error instanceof ApiError && ["museNewSessionStorage", "museRegistrationInvalid", "adminUnauthorized", "invalidRequest"].includes(error.code)
+      setStartError(error instanceof ApiError && ["museNewSessionStorage", "museRegistrationInvalid", "museProxyFailed", "adminUnauthorized", "invalidRequest"].includes(error.code)
         ? error.message : t("apiErrors.museRegistrationFailed"));
     },
   };
-  const startMutation = useMutation({ ...startOptions, mutationFn: startMuseRegistration });
+  const startMutation = useMutation({ ...startOptions, mutationFn: startMuseRegistration, onSettled: refreshPool });
   const rebindMutation = useMutation({ ...startOptions, mutationFn: startMuseRebind });
   const otpMutation = useMutation({
     ...privateMutation,
     mutationFn: (code: string) => submitMuseRegistrationOTP(sessionId as string, code),
     onSuccess: (data) => {
       cacheSession(data);
-      if (data.state === "done") toast.success(t("museRegister.done"));
+      if (data.state === "done") toast.success(t(data.kind === "rebind" ? "museRegister.rebindDone" : "museRegister.done"));
       else if (data.state === "failed" || data.state === "blocked") toast.error(data.errorMessage || t("museRegister.failed"));
     },
     onError: (error: Error) => toast.error(error.message),
@@ -136,54 +182,91 @@ export function MuseRegisterPage() {
     onSuccess: (data) => { cacheSession(data); if (data.state === "cancelled") toast.success(t("museRegister.cancelled")); },
     onError: (error: Error) => toast.error(error.message),
   });
+  const batchStartMutation = useMutation({
+    ...privateMutation,
+    onMutate: () => { setBatchId(null); setLastBatch(null); setStartError(""); },
+    mutationFn: startMuseBatch,
+    onSettled: refreshPool,
+    onSuccess: (data, input) => {
+      if (!input.usePool) setBatchLines("");
+      setInviteDrafts((drafts) => ({ ...drafts, batch: defaultInvites }));
+      queryClient.setQueryData(["muse-batch", data.id], data);
+      setBatchId(data.id);
+      setLastBatch(data);
+      toast.success(t("museRegister.batchStarted"));
+    },
+    onError: (error: Error) => {
+      setStartError(error instanceof ApiError && ["museRegistrationInvalid", "adminUnauthorized", "invalidRequest"].includes(error.code)
+        ? error.message : t("apiErrors.museRegistrationFailed"));
+    },
+  });
+  const batchCancelMutation = useMutation({
+    ...privateMutation,
+    mutationFn: () => cancelMuseBatch(batchId as string),
+    onSuccess: (data) => { queryClient.setQueryData(["muse-batch", data.id], data); setLastBatch(data); if (data.state === "cancelled") toast.success(t("museRegister.batchCancelled")); },
+    onError: (error: Error) => toast.error(error.message),
+  });
 
-  const providers = optionsQuery.data?.emailProviders?.length ? optionsQuery.data.emailProviders : ["manual", "omnimail", "icloud"];
-  const effectiveProvider = emailProvider || optionsQuery.data?.defaultEmailProvider || "manual";
-  const egressNodes = useMemo(() => egressQuery.data?.items ?? [], [egressQuery.data]);
   const active = Boolean(sessionId) && !expired && !terminalStates.has(session?.state ?? "");
+  const batchActive = Boolean(batchId) && !unavailable(batchQuery.error) && !terminalBatchStates.has(batch?.state ?? "");
   const submitting = otpMutation.isPending || resendMutation.isPending || cancelMutation.isPending;
-  const starting = startMutation.isPending || rebindMutation.isPending;
-  const busy = starting || submitting || active;
-  const museAccounts = useMemo(() => museAccountsQuery.data?.items ?? [], [museAccountsQuery.data]);
+  const starting = startMutation.isPending || rebindMutation.isPending || batchStartMutation.isPending;
+  const acting = starting || submitting || batchCancelMutation.isPending;
+  const busy = acting || (mode === "batch" ? batchActive : active);
+  // The backend owns the follow-up and its proxy snapshot. Only follow a
+  // checkpointed child session; UI refreshes must never submit another rebind.
+  if (session?.nextSessionId && session.sessionId === sessionId && session.nextSessionId !== sessionId) {
+    setSessionId(session.nextSessionId);
+  }
 
   const handleStart = () => {
-    if (effectiveProvider === "manual" && email.trim() === "") {
-      toast.error(t("museRegister.emailRequired"));
+    if (cannotRegister) return;
+    if (autoRebind && rebind.provider === "manual" && !rebindInput.newEmail) {
+      toast.error(t("museRegister.newEmailRequired"));
       return;
     }
-    if (egressNodeId && !Number.isSafeInteger(Number(egressNodeId))) {
-      toast.error(t("museRegister.invalidId"));
-      return;
-    }
-    const codes = inviteCodes.split(/[\n,;]+/).map((item) => item.trim()).filter(Boolean);
     startMutation.mutate({
-      email: email.trim(), emailProvider: effectiveProvider, mailbox: mailbox.trim(),
-      inviteCodes: codes.length ? codes : undefined,
+      emailProvider: "gmail", emailPoolId: poolId === "auto" ? undefined : Number(poolId),
+      ...taskOptions, autoRebind: autoRebind ? rebindInput : undefined,
       firstName: firstName.trim() || undefined, lastName: lastName.trim() || undefined,
       dateOfBirth: dateOfBirth.trim() || undefined,
-      egressNodeId: egressNodeId ? Number(egressNodeId) : undefined,
-    }, { onSuccess: showSession, onSettled: startMutation.reset });
+    }, {
+      onSuccess: (data) => {
+        setInviteDrafts((drafts) => ({ ...drafts, register: defaultInvites }));
+        setFirstName("");
+        setLastName("");
+        setDateOfBirth("");
+        setPoolId("auto");
+        showSession(data);
+      },
+      onSettled: startMutation.reset,
+    });
   };
 
   const handleStartRebind = () => {
     if (!rebindAccountId) { toast.error(t("museRegister.accountRequired")); return; }
-    if (effectiveProvider === "manual" && email.trim() === "") { toast.error(t("museRegister.newEmailRequired")); return; }
-    if (!Number.isSafeInteger(Number(rebindAccountId)) || (egressNodeId && !Number.isSafeInteger(Number(egressNodeId)))) {
+    if (rebind.provider === "manual" && !rebindInput.newEmail) { toast.error(t("museRegister.newEmailRequired")); return; }
+    if (!Number.isSafeInteger(Number(rebindAccountId)) || (rebindNodeId && !Number.isSafeInteger(Number(rebindNodeId)))) {
       toast.error(t("museRegister.invalidId"));
       return;
     }
     rebindMutation.mutate({
-      accountId: Number(rebindAccountId), newEmail: email.trim() || undefined,
-      emailProvider: effectiveProvider, mailbox: mailbox.trim() || undefined,
-      country: country.trim() || undefined, egressNodeId: egressNodeId ? Number(egressNodeId) : undefined,
+      ...rebindInput, accountId: Number(rebindAccountId), egressNodeId: rebindNodeId ? Number(rebindNodeId) : undefined,
     }, { onSuccess: showSession, onSettled: rebindMutation.reset });
   };
 
-  const copy = (value: string) => {
-    void navigator.clipboard?.writeText(value).then(() => toast.success(t("museRegister.copied"))).catch(() => undefined);
+  const handleStartBatch = () => {
+    if (usePool) {
+      batchStartMutation.mutate({ lines: [], usePool: true, ...taskOptions }, { onSettled: batchStartMutation.reset });
+      return;
+    }
+    const lines = batchLines.split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
+    if (!lines.length) { toast.error(t("museRegister.batchEmpty")); return; }
+    const max = optionsQuery.data?.batchMaxEmails ?? 20;
+    if (lines.length > max) { toast.error(t("museRegister.batchLimitExceeded", { max })); return; }
+    batchStartMutation.mutate({ lines, ...taskOptions }, { onSettled: batchStartMutation.reset });
   };
 
-  const result = session?.result;
   const statusError = sessionQuery.error instanceof ApiError && sessionQuery.error.status === 403
     ? t("apiErrors.museRegistrationForbidden")
     : sessionQuery.error instanceof ApiError && sessionQuery.error.status === 401
@@ -191,73 +274,112 @@ export function MuseRegisterPage() {
       : expired ? t("museRegister.expired") : t("museRegister.readFailed");
   return (
     <div className="space-y-4">
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Tabs className="min-w-0 max-w-full overflow-x-auto max-sm:w-full" value={mode} onValueChange={(value) => { setStartError(""); setMode(value as typeof mode); }}>
+          <TabsList className="grid h-auto w-full min-w-max grid-cols-3 gap-0.5 p-1 max-sm:rounded-xl sm:w-fit sm:grid-cols-6 sm:gap-1">
+            <TabsTrigger value="register" className="h-8 px-1 text-xs sm:px-4" disabled={acting}>{t("museRegister.modeRegister")}</TabsTrigger>
+            <TabsTrigger value="rebind" className="h-8 px-1 text-xs sm:px-4" disabled={acting}>{t("museRegister.modeRebind")}</TabsTrigger>
+            <TabsTrigger value="batch" className="h-8 px-1 text-xs sm:px-4" disabled={acting}>{t("museRegister.modeBatch")}</TabsTrigger>
+            <TabsTrigger value="pool" className="h-8 px-1 text-xs sm:px-4" disabled={acting}>{t("museRegister.modePool")}</TabsTrigger>
+            <TabsTrigger value="records" className="h-8 px-1 text-xs sm:px-4" disabled={acting}>{t("museRegister.records.tab")}</TabsTrigger>
+            <TabsTrigger value="stats" className="h-8 px-1 text-xs sm:px-4" disabled={acting}>{t("museRegister.stats.tab")}</TabsTrigger>
+          </TabsList>
+        </Tabs>
+      <RecentTasks disabled={acting} onSelect={(task) => {
+        setStartError("");
+        setMode(task.type);
+        if (task.type === "batch") {
+          setLastBatch(null);
+          setBatchId(task.id);
+          void queryClient.invalidateQueries({ queryKey: ["muse-batch", task.id] });
+        } else {
+          setSessionId(task.id);
+          void queryClient.invalidateQueries({ queryKey: ["muse-registration", task.id] });
+        }
+      }} />
+      </div>
+      <div className={`grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] ${mode === "pool" || mode === "stats" || mode === "records" ? "hidden" : ""}`}>
         <section className="min-w-0 rounded-xl border border-border/70 bg-card p-4">
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <UserPlus className="h-4 w-4 text-primary" />
-            <h2 className="text-sm font-medium">{mode === "rebind" ? t("museRegister.rebindTitle") : t("museRegister.formTitle")}</h2>
-            <div className="ml-auto flex gap-1 rounded-full border border-border/70 p-0.5">
-              <Button size="sm" variant={mode === "register" ? "default" : "ghost"} disabled={busy} onClick={() => setMode("register")}>{t("museRegister.modeRegister")}</Button>
-              <Button size="sm" variant={mode === "rebind" ? "default" : "ghost"} disabled={busy} onClick={() => setMode("rebind")}>{t("museRegister.modeRebind")}</Button>
-            </div>
+            <h2 className="text-sm font-medium">{mode === "rebind" ? t("museRegister.rebindTitle") : mode === "batch" ? t("museRegister.batchTitle") : t("museRegister.formTitle")}</h2>
           </div>
           <fieldset disabled={busy} className="grid min-w-0 gap-3 sm:grid-cols-2">
             {mode === "rebind" ? (
               <>
                 <div className="space-y-1.5 sm:col-span-2">
                   <Label htmlFor="muse-rebind-account">{t("museRegister.rebindAccount")}</Label>
-                  <Select value={rebindAccountId} onValueChange={setRebindAccountId}>
-                    <SelectTrigger id="muse-rebind-account"><SelectValue placeholder={t("museRegister.rebindAccountPlaceholder")} /></SelectTrigger>
-                    <SelectContent>
-                      {museAccounts.map((account) => (
-                        <SelectItem key={account.id} value={account.id}>{account.email || account.name} · {account.id}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <AccountPicker value={rebindAccountId} onChange={setRebindAccountId} />
                 </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="muse-rebind-country">{t("museRegister.country")}</Label>
-                  <Input id="muse-rebind-country" value={country} onChange={(event) => setCountry(event.target.value)} placeholder="SG" />
-                </div>
+                <RebindEmailFields draft={rebind} domains={domains} onChange={setRebindDraft} />
+                <RebindEgressNode value={rebindNodeId} onChange={setRebindNodeId} />
               </>
             ) : null}
-            <div className="space-y-1.5">
-              <Label htmlFor="muse-reg-provider">{t("museRegister.emailProvider")}</Label>
-              <Select value={effectiveProvider} onValueChange={setEmailProvider}>
-                <SelectTrigger id="muse-reg-provider"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {providers.map((value) => (
-                    <SelectItem key={value} value={value}>{t(`museRegister.providers.${value}`)}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="muse-reg-email">{mode === "rebind" ? t("museRegister.newEmail") : t("museRegister.email")}</Label>
-              <Input id="muse-reg-email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder={effectiveProvider === "manual" ? "name@example.com" : t("museRegister.emailAutoPlaceholder")} />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="muse-reg-mailbox">{t("museRegister.mailbox")}</Label>
-              <Input id="muse-reg-mailbox" value={mailbox} onChange={(event) => setMailbox(event.target.value)} placeholder={t("museRegister.mailboxPlaceholder")} />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="muse-reg-egress">{t("museRegister.egressNode")}</Label>
-              <Select value={egressNodeId || "auto"} onValueChange={(value) => setEgressNodeId(value === "auto" ? "" : value)}>
-                <SelectTrigger id="muse-reg-egress"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="auto">{t("museRegister.egressAuto")}</SelectItem>
-                  {egressNodes.map((node) => (
-                    <SelectItem key={node.id} value={node.id}>{node.name}{node.exitIp ? ` · ${node.exitIp}` : ""}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+            {mode === "register" && (
+              <div className="min-w-0 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor="muse-reg-gmail">{t("museRegister.gmailAddress")}</Label>
+                  <Button type="button" variant="link" className="h-auto px-0 text-xs" onClick={() => setMode("pool")}>{t("museRegister.managePool")}</Button>
+                </div>
+                <Select value={poolId} onValueChange={setPoolId} disabled={busy || !available.length || registrationPool.isError}>
+                  <SelectTrigger id="muse-reg-gmail" className="[&>span]:truncate">
+                    <SelectValue>{active && session?.kind === "register" ? session.email : registrationPool.isPending ? t("common.loading") : registrationPool.isError ? t("museRegister.poolFailed")
+                      : !available.length ? t("museRegister.noGmail") : unavailableSelection ? t("museRegister.poolUnavailable")
+                      : poolId === "auto" ? t("museRegister.poolAuto", { count: available.length })
+                      : available.find((entry) => String(entry.id) === poolId)?.email}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent className="max-h-72">
+                    <SelectItem value="auto">{t("museRegister.poolAuto", { count: available.length })}</SelectItem>
+                    {available.map((entry) => <SelectItem key={entry.id} value={String(entry.id)}>{entry.email}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+            {mode === "batch" ? (
+              <>
+                <div className="sm:col-span-2 rounded-lg border border-border/70 bg-secondary/15 p-3">
+                  <div className="flex items-center gap-3">
+                    <Switch id="muse-batch-use-pool" checked={usePool} onCheckedChange={setUsePool} />
+                    <div className="min-w-0">
+                      <Label htmlFor="muse-batch-use-pool">{t("museRegister.usePool")}</Label>
+                      <p className="mt-0.5 text-xs text-muted-foreground">{t("museRegister.usePoolHelp")}</p>
+                    </div>
+                  </div>
+                </div>
+                {!usePool ? (
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label htmlFor="muse-batch-lines">{t("museRegister.batchLines")}</Label>
+                  <Textarea id="muse-batch-lines" rows={9} value={batchLines} onChange={(event) => setBatchLines(event.target.value)} className="font-mono text-xs" placeholder={"user1@gmail.com----client_id----client_secret----refresh_token\nuser2@gmail.com----client_id----client_secret----refresh_token"} />
+                  <p className="text-xs text-muted-foreground">{t("museRegister.batchLinesHelp", { max: optionsQuery.data?.batchMaxEmails ?? 20 })}</p>
+                </div>
+                ) : null}
+              </>
+            ) : null}
+            {(mode === "register" || mode === "batch") && <RegistrationProxy value={proxyProfileId} onChange={setProxyProfileId} />}
+            {mode === "register" && !busy && (
+              <div className="-mt-1 flex items-center gap-2 text-xs text-muted-foreground sm:col-span-2">
+                {registrationPool.isError ? <><span role="alert">{t("museRegister.poolFailed")}</span>
+                  <Button type="button" variant="link" className="h-auto p-0" onClick={() => void registrationPool.refetch()}>{t("common.retry")}</Button></>
+                  : registrationPool.isPending ? <Spinner />
+                  : !available.length ? t("museRegister.addGmailHelp")
+                  : unavailableSelection ? t("museRegister.poolUnavailable") : t("museRegister.poolHint")}
+              </div>
+            )}
             {mode === "register" ? (
               <>
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label htmlFor="muse-reg-invites">{t("museRegister.inviteCodes")}</Label>
-                  <Textarea id="muse-reg-invites" rows={2} value={inviteCodes} onChange={(event) => setInviteCodes(event.target.value)} placeholder={"0NOSWJ\nABC123"} />
-                  <p className="text-[11px] text-muted-foreground">{t("museRegister.inviteCodesHelp")}</p>
+                <div className="sm:col-span-2 rounded-lg border border-border/70 bg-secondary/15 p-3">
+                  <div className="flex items-center gap-3">
+                    <Switch id="muse-auto-rebind" checked={autoRebind} onCheckedChange={setAutoRebind} />
+                    <div className="min-w-0">
+                      <Label htmlFor="muse-auto-rebind">{t("museRegister.autoRebind")}</Label>
+                      <p className="mt-0.5 text-xs text-muted-foreground">{t("museRegister.autoRebindHelp")}</p>
+                    </div>
+                  </div>
+                  {autoRebind ? (
+                    <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                      <RebindEmailFields draft={rebind} domains={domains} onChange={setFollowUpDraft} />
+                    </div>
+                  ) : null}
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="muse-reg-first-name">{t("museRegister.firstName")}</Label>
@@ -273,24 +395,44 @@ export function MuseRegisterPage() {
                 </div>
               </>
             ) : null}
+            {(mode === "register" || mode === "batch") && (
+              <div className="space-y-1.5">
+                <Label htmlFor="muse-invite-mode">{t("museRegister.inviteCodes")}</Label>
+                <Select value={invites.mode} onValueChange={(value: InviteMode) => setInvites({ mode: value, text: "" })}>
+                  <SelectTrigger id="muse-invite-mode"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="global">
+                      {t("museRegister.inviteGlobal")}{inviteCount !== undefined && ` (${inviteCount})`}
+                    </SelectItem>
+                    <SelectItem value="custom">{t("museRegister.inviteCustom")}</SelectItem>
+                    <SelectItem value="none">{t("museRegister.inviteNone")}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+            {invites.mode === "custom" && (
+              <Textarea rows={2} className="min-h-16 sm:col-span-2" aria-label={t("museRegister.inviteCustom")} required
+                autoComplete="off" placeholder={t("museRegister.invitePlaceholder")} value={invites.text}
+                onChange={(event) => setInvites({ mode: "custom", text: event.target.value })} />
+            )}
           </fieldset>
           <div className="mt-4 flex flex-wrap items-center gap-2">
-            <Button onClick={mode === "rebind" ? handleStartRebind : handleStart} disabled={busy}>
+            <Button onClick={mode === "batch" ? handleStartBatch : mode === "rebind" ? handleStartRebind : handleStart} disabled={busy || invalidDomain || inviteCodes?.length === 0 || (mode === "register" && cannotRegister)}>
               {starting ? <Spinner /> : <Send />}
-              {mode === "rebind" ? t("museRegister.startRebind") : t("museRegister.start")}
+              {mode === "batch" ? t("museRegister.startBatch") : mode === "rebind" ? t("museRegister.startRebind") : t("museRegister.start")}
             </Button>
-            {active && session ? (
-              <Button variant="outline" onClick={() => cancelMutation.mutate(undefined, { onSettled: cancelMutation.reset })} disabled={submitting || session.state === "confirming"}>
+            {mode !== "batch" && active && session ? (
+              <Button variant="outline" onClick={() => cancelMutation.mutate(undefined, { onSettled: cancelMutation.reset })} disabled={submitting || ["confirming", "rebind_starting", "resending"].includes(session.state)}>
                 <XCircle />{t("museRegister.cancel")}
               </Button>
             ) : null}
           </div>
         </section>
 
-        <section className="min-w-0 rounded-xl border border-border/70 bg-card p-4">
+        <section className={`min-w-0 rounded-xl border border-border/70 bg-card p-4 ${mode === "batch" ? "hidden" : ""}`}>
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <RefreshCw className="h-4 w-4 text-primary" />
-            <h2 className="text-sm font-medium">{t("museRegister.sessionTitle")}</h2>
+            <h2 className="text-sm font-medium">{t(session?.kind === "rebind" || mode === "rebind" ? "museRegister.rebindSession" : "museRegister.sessionTitle")}</h2>
             {session ? <Badge variant={stateBadgeVariant[session.state] ?? "secondary"}>{stateLabel(session.state, t)}</Badge> : null}
             {sessionQuery.isFetching && sessionId ? <Spinner className="ml-auto" /> : null}
           </div>
@@ -309,101 +451,25 @@ export function MuseRegisterPage() {
           ) : !session ? (
             <p role="status" className="py-10 text-center text-sm text-muted-foreground">{starting ? t("museRegister.states.starting") : t("museRegister.empty")}</p>
           ) : (
-            <div className="space-y-3">
-              <div className="grid gap-2 text-xs sm:grid-cols-2">
-                <InfoRow label={t("museRegister.sessionId")} value={session.sessionId} mono />
-                <InfoRow label={t("museRegister.emailProvider")} value={t(`museRegister.providers.${session.emailProvider || "manual"}`)} />
-                <InfoRow label={t("museRegister.email")} value={session.email || "-"} />
-                {session.mailbox ? <InfoRow label={t("museRegister.mailbox")} value={session.mailbox} /> : null}
-                <InfoRow label={t("museRegister.expiresAt")} value={new Date(session.expiresAt).toLocaleString()} />
-              </div>
-              {(session.state === "awaiting_otp" || session.state === "auto_waiting") ? (
-                <div className="rounded-lg border border-border/70 bg-secondary/25 p-3">
-                  {session.state === "auto_waiting" ? (
-                    <p className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />{t("museRegister.autoWaiting")}</p>
-                  ) : (
-                    <CodeInput
-                      key={session.sessionId}
-                      busy={submitting}
-                      pending={otpMutation.isPending}
-                      onSubmit={(code) => otpMutation.mutate(code, { onSettled: otpMutation.reset })}
-                      onResend={session.kind === "rebind" ? undefined : () => resendMutation.mutate(undefined, { onSettled: resendMutation.reset })}
-                    />
-                  )}
-                </div>
-              ) : null}
-              {session.errorMessage ? (
-                <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <p className="break-words text-sm">{session.errorMessage}</p>
-                </div>
-              ) : null}
-              {session.state === "done" && result ? (
-                <div className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs">
-                  <p className="flex items-center gap-2 font-medium text-primary"><CheckCircle2 className="h-4 w-4" />{t("museRegister.resultTitle")}</p>
-                  {result.oldEmail ? <InfoRow label={t("museRegister.oldEmail")} value={result.oldEmail} /> : null}
-                  {result.newEmail ? <InfoRow label={t("museRegister.newEmail")} value={result.newEmail} /> : null}
-                  {result.boundEmail ? <InfoRow label={t("museRegister.boundEmail")} value={result.boundEmail} mono /> : <InfoRow label={t("museRegister.email")} value={result.email} />}
-                  {result.frlAccountId ? <InfoRow label="Account ID" value={result.frlAccountId} mono /> : null}
-                  {result.vmId ? <InfoRow label="VM ID" value={result.vmId} mono /> : null}
-                  {result.accountId ? <InfoRow label={t("museRegister.savedAccountId")} value={String(result.accountId)} mono /> : null}
-                  {result.inviteCode ? <InfoRow label={t("museRegister.redeemedCode")} value={result.inviteCode} mono /> : null}
-                  {result.ownInviteCode ? (
-                    <div className="flex items-center gap-2">
-                      <span className="text-muted-foreground">{t("museRegister.ownInviteCode")}</span>
-                      <code className="rounded bg-secondary/70 px-1.5 py-0.5 font-mono">{result.ownInviteCode}</code>
-                      <span className="text-muted-foreground">{t("museRegister.ownInviteQuota", { used: result.ownInviteUseCount ?? 0, max: result.ownInviteMaxUses ?? 0, remaining: result.ownInviteRemaining ?? 0 })}</span>
-                      <Button variant="ghost" size="sm" onClick={() => copy(result.ownInviteCode as string)}><Copy />{t("museRegister.copy")}</Button>
-                    </div>
-                  ) : null}
-                  <div className="pt-1"><Button asChild variant="outline" size="sm"><Link to="/accounts">{t("museRegister.viewAccounts")}</Link></Button></div>
-                </div>
-              ) : null}
-              <div>
-                <p className="mb-1.5 text-xs text-muted-foreground">{t("museRegister.logs")}</p>
-                <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border/70 bg-secondary/25 p-3 font-mono text-[11px] leading-5">{session.logs?.length ? session.logs.join("\n") : t("museRegister.noLogs")}</pre>
-              </div>
-            </div>
+            <SessionDetails session={session} submitting={submitting} pending={otpMutation.isPending}
+              onSubmit={(code) => otpMutation.mutate(code, { onSettled: otpMutation.reset })}
+              onResend={() => resendMutation.mutate(undefined, { onSettled: resendMutation.reset })} />
           )}
         </section>
       </div>
-    </div>
-  );
-}
-
-// Scope the code to the visible prompt. Expiry, cancellation and a session
-// change all unmount the input, including any unsubmitted digits.
-function CodeInput({ busy, pending, onSubmit, onResend }: {
-  busy: boolean;
-  pending: boolean;
-  onSubmit: (code: string) => void;
-  onResend?: () => void;
-}) {
-  const { t } = useTranslation();
-  const [otp, setOtp] = useState("");
-  return (
-    <form onSubmit={(event) => {
-      event.preventDefault();
-      if (!busy && otp) {
-        onSubmit(otp);
-        setOtp("");
-      }
-    }}>
-      <Label htmlFor="muse-reg-otp" className="mb-1.5 block text-xs">{t("museRegister.otpLabel")}</Label>
-      <div className="flex flex-wrap gap-2">
-        <Input className="min-w-24 flex-1" id="muse-reg-otp" value={otp} disabled={busy} autoComplete="off" onChange={(event) => setOtp(event.target.value.replace(/[^0-9]/g, "").slice(0, 8))} placeholder={t("museRegister.otpPlaceholder")} />
-        <Button type="submit" disabled={busy || !otp}>{pending ? <Spinner /> : <CheckCircle2 />}{t("museRegister.submitOtp")}</Button>
-        {onResend ? <Button type="button" variant="outline" onClick={() => { setOtp(""); onResend(); }} disabled={busy}>{t("museRegister.resend")}</Button> : null}
-      </div>
-    </form>
-  );
-}
-
-function InfoRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
-  return (
-    <div className="flex min-w-0 items-baseline gap-2">
-      <span className="shrink-0 text-muted-foreground">{label}</span>
-      <span className={mono ? "min-w-0 break-all font-mono" : "min-w-0 break-all"}>{value}</span>
+      {mode === "batch" ? (
+        <BatchPanel
+          batch={batch}
+          error={startError || (batchQuery.isError ? batchQuery.error.message : "")}
+          fetching={batchQuery.isFetching}
+          cancelling={batchCancelMutation.isPending}
+          onCancel={() => batchCancelMutation.mutate()}
+          onRefresh={batchId && !unavailable(batchQuery.error) ? () => void batchQuery.refetch() : undefined}
+        />
+      ) : null}
+      {mode === "pool" ? <MuseEmailPoolPanel /> : null}
+      {mode === "records" && <RegistrationRecords />}
+      {mode === "stats" && <RegistrationStats />}
     </div>
   );
 }

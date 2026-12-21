@@ -392,9 +392,10 @@ func (s *DeviceSessionStore) Update(_ context.Context, value account.AuthSession
 		delete(s.sessions, value.ID)
 		return repository.ErrNotFound
 	}
-	if !current.SameBinding(value) {
+	if !current.SameBinding(value) || current.Revision != value.Revision {
 		return repository.ErrConflict
 	}
+	value.Revision++
 	s.sessions[value.ID] = value
 	return nil
 }

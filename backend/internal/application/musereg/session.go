@@ -1,0 +1,185 @@
+package musereg
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
+	"github.com/chenyme/grok2api/backend/internal/repository"
+)
+
+// Count starts before any external work. Concurrent callers may prune the
+// same expired IDs, but the capacity check and reservation are atomic.
+func (s *Service) reserveStart(ctx context.Context) error {
+	s.mu.Lock()
+	ids := make([]string, 0, len(s.active))
+	for id := range s.active {
+		ids = append(ids, id)
+	}
+	s.mu.Unlock()
+	for _, id := range ids {
+		// Checking local capacity must not decrypt another administrator's session.
+		if record, err := s.sessions.Get(ctx, id, s.now()); errors.Is(err, repository.ErrNotFound) || record.Finished {
+			s.mu.Lock()
+			delete(s.active, id)
+			s.mu.Unlock()
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if limit := s.cfg.MaxConcurrent; limit > 0 && len(s.active)+s.starting >= limit {
+		return InputError(fmt.Sprintf("同时进行的 Muse 注册会话已达上限（%d）", limit))
+	}
+	s.starting++
+	return nil
+}
+
+func (s *Service) releaseStart() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.starting--
+}
+
+// SubmitOTP confirms the OTP and completes registration synchronously.
+func (s *Service) SubmitOTP(ctx context.Context, sessionID string, adminID uint64, code string) (SessionView, error) {
+	session, payload, err := s.loadSession(ctx, sessionID, adminID)
+	if err != nil {
+		return SessionView{}, err
+	}
+	if payload.Status != "awaiting_otp" && payload.Status != "auto_waiting" {
+		return s.view(session, payload), ErrSessionDone
+	}
+	if strings.TrimSpace(code) == "" {
+		return s.view(session, payload), InputError("缺少验证码")
+	}
+	return s.completeSession(ctx, sessionID, adminID, strings.TrimSpace(code))
+}
+
+func (s *Service) completeSession(ctx context.Context, sessionID string, adminID uint64, code string) (SessionView, error) {
+	_, registrar := s.snapshot()
+	unlock := s.sessionLock(sessionID)
+	defer unlock()
+	session, payload, err := s.loadSession(ctx, sessionID, adminID)
+	if err != nil {
+		return SessionView{}, err
+	}
+	if payload.Status != "awaiting_otp" && payload.Status != "auto_waiting" {
+		return s.view(session, payload), ErrSessionDone
+	}
+	payload.Status = "confirming"
+	payload.ErrorCode = ""
+	if err := s.saveSession(ctx, session, payload); err != nil {
+		return SessionView{}, err
+	}
+	if payload.RecordID != "" {
+		payload.Reg.Progress = s.progress(adminID, payload.RecordID)
+		if payload.Kind == "rebind" {
+			payload.Reg.Progress("rebind_confirming")
+		} else {
+			payload.Reg.Progress("confirming")
+		}
+	}
+	switch payload.Kind {
+	case "login":
+		return s.confirmLogin(ctx, session, payload, registrar, code)
+	case "rebind":
+		return s.confirmRebind(ctx, session, payload, registrar, code)
+	case "register":
+		return s.confirmRegistration(ctx, session, payload, registrar, code)
+	default:
+		return SessionView{}, ErrSessionStorage
+	}
+}
+
+func (s *Service) finishSession(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload) (SessionView, error) {
+	defer s.cleanupSessionRuntime(session.ID)
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	// Saving a terminal session deliberately strips the proxy snapshot.
+	reg := payload.Reg
+	recordID, following := payload.RecordID, payload.Registered != nil
+	failedRegistration := payload.Kind == "register" && payload.Registered == nil && (payload.Status == "failed" || payload.Status == "blocked")
+	owner := payload.Reservation
+	if err := s.saveSession(saveCtx, session, payload); err != nil {
+		return SessionView{}, err
+	}
+	if failedRegistration {
+		s.recordRegistration(session.ID, reg, false)
+	}
+	if owner != "" {
+		_ = s.settle(owner, emailpool.Review, 0, cmp.Or(payload.ErrorCode, payload.Status))
+	}
+	s.endRecord(session.AdminID, recordID, payload.Kind, payload.Status, payload.ErrorCode, reg, following)
+	return s.view(session, payload), nil
+}
+
+func (s *Service) Get(ctx context.Context, sessionID string, adminID uint64) (SessionView, error) {
+	session, payload, err := s.loadSession(ctx, sessionID, adminID)
+	if err != nil {
+		return SessionView{}, err
+	}
+	return s.view(session, payload), nil
+}
+
+func (s *Service) Cancel(ctx context.Context, sessionID string, adminID uint64) (SessionView, error) {
+	unlock := s.sessionLock(sessionID)
+	defer unlock()
+	session, payload, err := s.loadSession(ctx, sessionID, adminID)
+	if err != nil {
+		return SessionView{}, err
+	}
+	if payload.Status == "confirming" || payload.Status == "resending" || payload.Status == "rebind_starting" {
+		return s.view(session, payload), ErrSessionDone
+	}
+	if !terminal(payload.Status) {
+		payload.Status = "cancelled"
+		return s.finishSession(ctx, session, payload)
+	}
+	s.cleanupSessionRuntime(sessionID)
+	return s.view(session, payload), nil
+}
+
+// ResendOTP sends the OTP again for a manual session (or before auto timeout).
+func (s *Service) ResendOTP(ctx context.Context, sessionID string, adminID uint64) (SessionView, error) {
+	_, registrar := s.snapshot()
+	unlock := s.sessionLock(sessionID)
+	defer unlock()
+	session, payload, err := s.loadSession(ctx, sessionID, adminID)
+	if err != nil {
+		return SessionView{}, err
+	}
+	if payload.Status != "awaiting_otp" && payload.Status != "auto_waiting" {
+		return s.view(session, payload), ErrSessionDone
+	}
+	if payload.Kind == "rebind" {
+		return s.view(session, payload), InputError("换绑会话不支持重发验证码，请重新发起换绑")
+	}
+	previous := payload.Status
+	payload.Status = "resending"
+	if err := s.saveSession(ctx, session, payload); err != nil {
+		return SessionView{}, err
+	}
+	payload.Status = previous
+	s.progress(adminID, payload.RecordID)("resending")
+	if _, err := registrar.ResendOTP(ctx, payload.Reg, discardProviderLog); err != nil {
+		payload.ErrorCode = "muse_resend_failed"
+		s.progress(adminID, payload.RecordID)("resend_failed")
+	} else {
+		s.progress(adminID, payload.RecordID)("otp_sent")
+		payload.ErrorCode = ""
+	}
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.saveSession(saveCtx, session, payload); err != nil {
+		return SessionView{}, err
+	}
+	return s.view(session, payload), nil
+}

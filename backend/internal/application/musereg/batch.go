@@ -1,0 +1,467 @@
+package musereg
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/google/uuid"
+
+	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
+	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
+	"github.com/chenyme/grok2api/backend/internal/repository"
+)
+
+const defaultBatchMaxEmails = 20
+
+const batchKind = "muse_batch"
+
+func batchLimit(cfg Config) int {
+	if cfg.BatchMaxEmails > 0 {
+		return cfg.BatchMaxEmails
+	}
+	return defaultBatchMaxEmails
+}
+
+type BatchInput struct {
+	Lines          []string `json:"lines"`
+	Emails         []string `json:"emails"`
+	EmailsText     string   `json:"emailsText"`
+	InviteMode     string   `json:"inviteMode,omitempty"`
+	InviteCodes    []string `json:"inviteCodes"`
+	UsePool        bool     `json:"usePool"`
+	ProxyProfileID uint64   `json:"proxyProfileId,string,omitempty"`
+}
+
+type BatchItemView struct {
+	Index        int         `json:"index"`
+	Email        string      `json:"email"`
+	Provider     string      `json:"provider"`
+	State        string      `json:"state"`
+	SessionID    string      `json:"sessionId,omitempty"`
+	Result       *ResultView `json:"result,omitempty"`
+	ErrorCode    string      `json:"errorCode,omitempty"`
+	ErrorMessage string      `json:"errorMessage,omitempty"`
+}
+
+type BatchView struct {
+	ID        string          `json:"id"`
+	State     string          `json:"state"`
+	Total     int             `json:"total"`
+	Completed int             `json:"completed"`
+	Succeeded int             `json:"succeeded"`
+	Failed    int             `json:"failed"`
+	CreatedAt time.Time       `json:"createdAt"`
+	UpdatedAt time.Time       `json:"updatedAt"`
+	Items     []BatchItemView `json:"items"`
+}
+
+type mailInput struct {
+	Email, Provider, Credential string
+}
+type batchItem struct {
+	Email        string
+	Provider     string
+	PoolID       uint64
+	State        string
+	SessionID    string
+	Result       *ResultView
+	ErrorCode    string
+	ErrorMessage string
+}
+
+type batchTask struct {
+	ID          string
+	AdminID     uint64
+	State       string
+	InviteCodes []string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	Items       []*batchItem
+	Proxy       museregister.TaskProxy
+	ExpiresAt   time.Time
+}
+
+var batchEmailRe = regexp.MustCompile(`^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$`)
+
+func validateGmailCredential(parts []string) error {
+	switch len(parts) {
+	case 3:
+		if strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" || strings.TrimSpace(parts[2]) == "" {
+			return errors.New("Gmail OAuth 凭据不完整（需要 client_id----client_secret----refresh_token）")
+		}
+		return nil
+	case 1:
+		token := strings.TrimSpace(parts[0])
+		if strings.HasPrefix(token, "access:") {
+			token = strings.TrimPrefix(token, "access:")
+		}
+		if strings.HasPrefix(token, "ya29.") {
+			return nil
+		}
+		return errors.New("Gmail 需要 email----client_id----client_secret----refresh_token 或 access token（ya29. 开头）")
+	default:
+		return errors.New("Gmail 凭据格式应为 email----client_id----client_secret----refresh_token")
+	}
+}
+
+func parseBatchLine(line string) (mailInput, error) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return mailInput{}, errors.New("空行")
+	}
+	parts := strings.Split(line, "----")
+	email := strings.ToLower(strings.TrimSpace(parts[0]))
+	if !batchEmailRe.MatchString(email) {
+		return mailInput{}, errors.New("邮箱格式无效")
+	}
+	at := strings.LastIndex(email, "@")
+	domain := email[at+1:]
+	if domain != "gmail.com" && domain != "googlemail.com" {
+		return mailInput{}, errors.New("注册仅支持 Gmail 邮箱")
+	}
+	credParts := parts[1:]
+	if err := validateGmailCredential(credParts); err != nil {
+		return mailInput{}, err
+	}
+	return mailInput{Email: email, Provider: emailpool.KindGmail, Credential: strings.Join(credParts, "----")}, nil
+}
+
+func (s *Service) StartBatch(ctx context.Context, adminID uint64, input BatchInput) (BatchView, error) {
+	if adminID == 0 {
+		return BatchView{}, ErrSessionForbidden
+	}
+	cfg, _ := s.snapshot()
+	inviteCodes, err := cfg.resolveInviteCodes(input.InviteMode, input.InviteCodes)
+	if err != nil {
+		return BatchView{}, err
+	}
+	proxy, err := s.taskProxy(ctx, input.ProxyProfileID)
+	if err != nil {
+		return BatchView{}, err
+	}
+
+	limit := batchLimit(cfg)
+	batchID := uuid.NewString()
+	items := make([]*batchItem, 0)
+	if input.UsePool {
+		if s.pool == nil {
+			return BatchView{}, InputError("邮箱池未初始化")
+		}
+		entries, err := s.pool.AvailableGmail(ctx, limit)
+		if err != nil {
+			return BatchView{}, err
+		}
+		for _, entry := range entries {
+			items = append(items, &batchItem{Email: strings.ToLower(entry.Email), Provider: emailpool.KindGmail, PoolID: entry.ID, State: "pending"})
+		}
+		if len(items) == 0 {
+			return BatchView{}, InputError("邮箱池没有可用的 Gmail 邮箱，请先添加或释放邮箱")
+		}
+	} else {
+		lines := make([]string, 0, len(input.Lines)+len(input.Emails))
+		lines = append(lines, input.Lines...)
+		lines = append(lines, input.Emails...)
+		if strings.TrimSpace(input.EmailsText) != "" {
+			lines = append(lines, strings.Split(input.EmailsText, "\n")...)
+		}
+		cleaned := make([]string, 0, len(lines))
+		for _, line := range lines {
+			if strings.TrimSpace(line) != "" {
+				cleaned = append(cleaned, strings.TrimSpace(line))
+			}
+		}
+		if len(cleaned) == 0 {
+			return BatchView{}, InputError("请至少输入一个 Gmail 邮箱")
+		}
+		if len(cleaned) > limit {
+			return BatchView{}, InputError(fmt.Sprintf("批量任务最多支持 %d 个邮箱（可在设置中调整 batchMaxEmails）", limit))
+		}
+		seen := map[string]bool{}
+		var inputs []mailInput
+		for index, line := range cleaned {
+			item, err := parseBatchLine(line)
+			if err != nil {
+				return BatchView{}, InputError(fmt.Sprintf("第 %d 行：%v", index+1, err))
+			}
+			if seen[item.Email] {
+				return BatchView{}, InputError(fmt.Sprintf("第 %d 行：邮箱重复 %s", index+1, item.Email))
+			}
+			seen[item.Email] = true
+			inputs = append(inputs, item)
+		}
+		if s.pool == nil {
+			return BatchView{}, InputError("邮箱池未初始化")
+		}
+		saved, _, err := s.importGmail(ctx, inputs, true)
+		if err != nil {
+			return BatchView{}, err
+		}
+		ids := map[string]uint64{}
+		for _, row := range saved {
+			ids[row.Email] = row.ID
+		}
+		for _, v := range inputs {
+			if ids[v.Email] == 0 {
+				return BatchView{}, ErrSessionStorage
+			}
+			items = append(items, &batchItem{Email: v.Email, Provider: v.Provider, PoolID: ids[v.Email], State: "pending"})
+		}
+	}
+	now := s.now().Truncate(time.Microsecond)
+	for _, item := range items {
+		item.SessionID = uuid.NewString()
+	}
+	task := &batchTask{ID: batchID, AdminID: adminID, State: "running", InviteCodes: inviteCodes, CreatedAt: now, UpdatedAt: now, Items: items, Proxy: proxy,
+		ExpiresAt: now.Add(24*time.Hour + time.Duration(len(items))*cfg.SessionTTL).Truncate(time.Microsecond)}
+	session := accountdomain.AuthSession{TaskType: "batch", ID: batchID, Kind: batchKind, AdminID: adminID, Provider: accountdomain.ProviderMuse, ExpiresAt: task.ExpiresAt}
+	if err := s.storeBatch(ctx, session, task, true); err != nil {
+		return BatchView{}, err
+	}
+	if err := s.openRecords(ctx, adminID, proxy, items, true, task.ExpiresAt); err != nil {
+		// The batch checkpoint may already exist: do not launch an untracked runner.
+		if removeErr := s.sessions.Delete(context.WithoutCancel(ctx), batchID); removeErr != nil {
+			s.logger.Error("muse_batch_rollback_failed")
+		}
+		return BatchView{}, err
+	}
+	s.runBatch(batchID, adminID)
+	return s.batchView(task), nil
+}
+
+func (s *Service) storeBatch(ctx context.Context, session accountdomain.AuthSession, task *batchTask, create bool) error {
+	session.Finished = terminal(task.State)
+	if session.Finished {
+		task.InviteCodes = nil
+		task.Proxy = museregister.TaskProxy{}
+	}
+	task.UpdatedAt = s.now()
+	data, err := json.Marshal(task)
+	if err != nil {
+		return err
+	}
+	session.EncryptedState, err = s.cipher.Encrypt(string(data))
+	if err != nil {
+		return err
+	}
+	if create {
+		return s.sessions.Create(ctx, session)
+	}
+	return s.sessions.Update(ctx, session)
+}
+
+func (s *Service) loadBatch(ctx context.Context, adminID uint64, id string) (accountdomain.AuthSession, *batchTask, error) {
+	session, err := s.sessions.Get(ctx, id, s.now())
+	if errors.Is(err, repository.ErrNotFound) {
+		return session, nil, ErrSessionNotFound
+	}
+	if err != nil {
+		return session, nil, ErrSessionStorage
+	}
+	if adminID == 0 || session.AdminID != adminID {
+		return session, nil, ErrSessionForbidden
+	}
+	if session.Kind != batchKind || session.Provider != accountdomain.ProviderMuse {
+		return session, nil, ErrSessionNotFound
+	}
+	raw, err := s.cipher.Decrypt(session.EncryptedState)
+	var task batchTask
+	if err != nil || json.Unmarshal([]byte(raw), &task) != nil || task.ID != id || task.AdminID != adminID || !task.ExpiresAt.Equal(session.ExpiresAt) {
+		return session, nil, ErrSessionStorage
+	}
+	return session, &task, nil
+}
+
+func (s *Service) GetBatch(ctx context.Context, adminID uint64, id string) (BatchView, error) {
+	_, task, err := s.loadBatch(ctx, adminID, id)
+	if err != nil {
+		return BatchView{}, err
+	}
+	return s.batchView(task), nil
+}
+
+func (s *Service) CancelBatch(ctx context.Context, adminID uint64, id string) (BatchView, error) {
+	for {
+		session, task, err := s.loadBatch(ctx, adminID, id)
+		if err != nil {
+			return BatchView{}, err
+		}
+		if terminal(task.State) || task.State == "cancelling" {
+			return s.batchView(task), nil
+		}
+		task.State = "cancelling"
+		if err = s.storeBatch(ctx, session, task, false); errors.Is(err, repository.ErrConflict) {
+			continue
+		} else if err != nil {
+			return BatchView{}, err
+		}
+		s.mu.Lock()
+		cancel := s.batchCancels[id]
+		s.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		} else {
+			s.runBatch(id, adminID)
+		}
+		return s.batchView(task), nil
+	}
+}
+
+// A batch is a durable list of mailbox IDs, not a second registration flow.
+// A child ID is checkpointed before starting; never replay a possibly sent OTP.
+func (s *Service) runBatch(id string, adminID uint64) {
+	s.mu.Lock()
+	if s.batchCancels[id] != nil {
+		s.mu.Unlock()
+		return
+	}
+	parent := s.workerContext()
+	ctx, cancel := context.WithCancel(parent)
+	s.batchCancels[id] = cancel
+	s.mu.Unlock()
+	go func() {
+		defer func() { cancel(); s.mu.Lock(); delete(s.batchCancels, id); s.mu.Unlock() }()
+		for parent.Err() == nil {
+			session, task, err := s.loadBatch(parent, adminID, id)
+			if err != nil || terminal(task.State) {
+				return
+			}
+			wait, err := s.advanceBatch(parent, ctx, session, task)
+			if err != nil && !errors.Is(err, repository.ErrConflict) {
+				s.logger.Error("muse_batch_checkpoint_failed")
+				return
+			}
+			if wait {
+				select {
+				case <-parent.Done():
+					return
+				case <-time.After(time.Second):
+				}
+			}
+		}
+	}()
+}
+
+func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomain.AuthSession, task *batchTask) (bool, error) {
+	cancelling := task.State == "cancelling"
+	var current *batchItem
+	for _, item := range task.Items {
+		if terminal(item.State) {
+			continue
+		}
+		if cancelling && item.State == "pending" {
+			item.State = "cancelled"
+			s.trace(task.AdminID, item.SessionID, "cancelled", accountdomain.MuseRecordUpdate{Result: "cancelled", Finish: true})
+			continue
+		}
+		if current == nil {
+			current = item
+		}
+	}
+	if current == nil {
+		summary := s.batchView(task)
+		switch {
+		case cancelling:
+			task.State = "cancelled"
+		case summary.Failed == summary.Total:
+			task.State = "failed"
+		default:
+			task.State = "done"
+		}
+		return false, s.storeBatch(parent, session, task, false)
+	}
+	if current.State == "pending" {
+		if current.SessionID == "" {
+			current.SessionID = uuid.NewString()
+		}
+		current.State = "starting"
+		if err := s.storeBatch(parent, session, task, false); err != nil {
+			return false, err
+		}
+		session.Revision++
+		s.progress(task.AdminID, current.SessionID)("started")
+		mode := "custom"
+		if len(task.InviteCodes) == 0 {
+			mode = "none"
+		}
+		startCtx, stop := context.WithTimeout(ctx, 2*time.Minute)
+		view, err := s.startRegistration(startCtx, task.AdminID, StartInput{EmailPoolID: current.PoolID, InviteMode: mode, InviteCodes: task.InviteCodes}, task.Proxy, current.SessionID)
+		stop()
+		if err != nil {
+			current.State, current.ErrorCode, current.ErrorMessage = "failed", "start_failed", "未能启动该邮箱的注册会话"
+			var inputErr InputError
+			switch {
+			case ctx.Err() != nil:
+				current.State, current.ErrorCode, current.ErrorMessage = "cancelled", "", ""
+			case errors.As(err, &inputErr):
+				current.ErrorMessage = inputErr.Error()
+			case errors.Is(err, ErrTaskProxy):
+				current.ErrorCode, current.ErrorMessage = ErrTaskProxy.Code, ErrTaskProxy.Message
+			case errors.Is(err, ErrNewSessionStorage):
+				current.ErrorMessage = ErrNewSessionStorage.Error()
+			}
+			s.trace(task.AdminID, current.SessionID, current.State, accountdomain.MuseRecordUpdate{Result: current.State, Finish: true})
+		} else {
+			current.State = view.State
+		}
+		return false, s.storeBatch(parent, session, task, false)
+	}
+	view, err := s.Get(parent, current.SessionID, task.AdminID)
+	if errors.Is(err, ErrSessionNotFound) {
+		// A remote starter may still be waiting for the Gmail preflight.
+		if current.State == "starting" && ctx.Err() == nil && s.now().Sub(task.UpdatedAt) < 2*time.Minute {
+			return true, nil
+		}
+		if cancelling {
+			current.State = "cancelled"
+		} else {
+			current.State, current.ErrorCode, current.ErrorMessage = "failed", "session_expired", "注册会话不存在或已过期，请核对邮箱状态"
+		}
+		s.trace(task.AdminID, current.SessionID, current.State, accountdomain.MuseRecordUpdate{Result: current.State, Finish: true, ErrorCode: "interrupted"})
+	} else if err != nil {
+		return true, nil
+	} else {
+		if cancelling && !terminal(view.State) {
+			view, err = s.Cancel(parent, current.SessionID, task.AdminID)
+			if err != nil {
+				return true, nil
+			}
+		}
+		if view.State == current.State {
+			return true, nil
+		}
+		current.State, current.Result, current.ErrorCode, current.ErrorMessage = view.State, view.Result, view.ErrorCode, view.ErrorMessage
+	}
+	return false, s.storeBatch(parent, session, task, false)
+}
+
+func (s *Service) batchView(task *batchTask) BatchView {
+	view := BatchView{
+		ID: task.ID, State: task.State, Total: len(task.Items),
+		CreatedAt: task.CreatedAt, UpdatedAt: task.UpdatedAt,
+		Items: make([]BatchItemView, 0, len(task.Items)),
+	}
+	for index, item := range task.Items {
+		iv := BatchItemView{
+			Index: index + 1, Email: item.Email, Provider: item.Provider, State: item.State,
+			SessionID: item.SessionID, Result: item.Result, ErrorCode: item.ErrorCode, ErrorMessage: item.ErrorMessage,
+		}
+		switch item.State {
+		case "done":
+			view.Completed++
+			view.Succeeded++
+		case "failed", "blocked":
+			view.Completed++
+			view.Failed++
+		case "cancelled":
+			view.Completed++
+		}
+		view.Items = append(view.Items, iv)
+	}
+	return view
+}

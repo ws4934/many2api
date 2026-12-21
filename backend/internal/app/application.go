@@ -89,6 +89,7 @@ type Application struct {
 	settings        *settingsapp.Service
 	gateway         *gateway.Service
 	media           *mediaapp.Service
+	museTasks       *museregapp.Service
 	quotaRecovery   *quotarecoveryapp.Service
 	accounts        *accountapp.Service
 	models          *modelapp.Service
@@ -295,7 +296,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (_ *Applic
 	accountService.SetDetectPool(detectPool)
 	emailPoolRepo := relational.NewEmailPoolRepository(database)
 	museRegistrar := museregister.NewRegistrar(egressManager, museRegisterConfig(cfg))
-	museRegistrationService := museregapp.NewService(museRegistrar, emailPoolRepo, accountService, deviceSessions, cipher, museRegistrationConfig(cfg))
+	museRegistrationService := museregapp.NewService(museRegistrar, emailPoolRepo, egressRepo, accountService, relational.NewMuseTaskStore(database), cipher, museRegistrationConfig(cfg))
 	museRegistrationService.SetLogger(logger)
 	if err := accountService.RebuildBuildBotFlagIndex(ctx); err != nil {
 		return nil, fmt.Errorf("重建 Build 风控路由索引: %w", err)
@@ -464,6 +465,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (_ *Applic
 	})
 	settingsService.SetAdobeMintTester(adobeAdapter.TestMint)
 	settingsService.SetMuseBrowserTester(museAdapter.TestBrowser)
+	settingsService.SetEmailInventoryReader(emailPoolRepo.EmailInventory)
 	updateService := updatecheckapp.NewService(buildinfo.CurrentVersion(), cfg.Frontend.StaticPath, nil)
 
 	startup := newStartupState(len(windows))
@@ -494,7 +496,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (_ *Applic
 	return &Application{chatgpt: chatgptAdapter,
 		logger: logger, systemLogs: systemLogs, database: database, server: server, inferenceGate: inferenceConcurrency,
 		audits: auditService, responses: responseRepo, cleanupLock: refreshLock, runtime: runtimeStore,
-		settingsBus: settingsBus, invalidationBus: invalidationBus, settings: settingsService, gateway: gatewayService, media: mediaService, quotaRecovery: quotaRecoveryService, accounts: accountService, models: modelService, clientKeys: clientKeyService, updates: updateService, invalidations: invalidationService,
+		settingsBus: settingsBus, invalidationBus: invalidationBus, settings: settingsService, gateway: gatewayService, media: mediaService, museTasks: museRegistrationService, quotaRecovery: quotaRecoveryService, accounts: accountService, models: modelService, clientKeys: clientKeyService, updates: updateService, invalidations: invalidationService,
 		accountRepo: accountRepo, modelRepo: modelRepo, providers: providers, web: webAdapter, egress: egressManager, egressOps: egressService, startup: startup,
 	}, nil
 }
@@ -566,7 +568,8 @@ func museRegistrationConfig(cfg config.Config) museregapp.Config {
 		OmniMailPassword: r.OmniMailPassword, OmniMailDomain: r.OmniMailDomain, ICloudForward: r.ICloudForwardMailbox,
 		ICloudAccountID: r.ICloudAccountID, InviteCodes: r.InviteCodes,
 		DefaultLang: r.DefaultLang, DefaultRegion: r.DefaultRegion, OTPTimeout: r.OTPTimeout.Value(),
-		SessionTTL: r.SessionTTL.Value(), MaxConcurrent: r.MaxConcurrent,
+		SessionTTL: r.SessionTTL.Value(), MaxConcurrent: r.MaxConcurrent, BatchMaxEmails: r.BatchMaxEmails,
+		GmailOAuthClientID: r.GmailOAuthClientID, GmailOAuthClientSecret: r.GmailOAuthClientSecret, GmailOAuthRedirectURI: r.GmailOAuthRedirectURI,
 	}
 }
 
@@ -733,6 +736,9 @@ func (a *Application) Run(ctx context.Context) error {
 		})
 		return nil
 	})
+	if a.museTasks != nil {
+		startBackground("muse_tasks", func(taskCtx context.Context) error { a.museTasks.Run(taskCtx); return nil })
+	}
 	startBackground("quota_recovery", func(taskCtx context.Context) error {
 		a.quotaRecovery.Run(taskCtx)
 		return nil

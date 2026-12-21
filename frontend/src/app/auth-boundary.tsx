@@ -1,14 +1,15 @@
-import { useEffect } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 
-import { preloadRoute } from "@/app/deferred-pages";
+import { preloadRoute } from "@/app/page-loaders";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useAuth } from "@/shared/auth/use-auth";
 
 export function AuthBoundary() {
-  const { status, retryRestore } = useAuth();
+  const { admin, status, retryRestore } = useAuth();
   const location = useLocation();
   const restoring = status === "restoring";
   useEffect(() => {
@@ -26,7 +27,18 @@ export function AuthBoundary() {
     return <SessionUnavailableScreen onRetry={retryRestore} />;
   }
 
-  return <Outlet />;
+  return <AdminWorkspace key={admin?.id} />;
+}
+
+// Scope cached responses and late mutation callbacks to a single sign-in.
+function AdminWorkspace() {
+  const [client] = useState(() => new QueryClient({
+    defaultOptions: {
+      queries: { retry: 1, staleTime: 15_000, refetchOnWindowFocus: false },
+      mutations: { retry: 0 },
+    },
+  }));
+  return <QueryClientProvider client={client}><Outlet /></QueryClientProvider>;
 }
 
 export function AnonymousBoundary() {

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Eye, EyeOff, MoreHorizontal, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { ArrowLeft, Check, ChevronLeft, ChevronRight, ChevronsUpDown, Eye, EyeOff, MoreHorizontal, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -10,9 +10,10 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableActionCell, TableActionHead, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { createEgressProxyProfile, deleteEgressProxyProfile, getEgressProxyProfileURL, listEgressProxyProfiles, updateEgressProxyProfile, type EgressProxyProfileDTO } from "@/features/settings/settings-api";
+import { createEgressProxyProfile, deleteEgressProxyProfile, getEgressProxyProfile, getEgressProxyProfileURL, listEgressProxyProfiles, updateEgressProxyProfile, type EgressProxyProfileDTO } from "@/features/settings/settings-api";
 import { ErrorState, TableLoadingRow } from "@/shared/components/data-state";
 import { Pagination } from "@/shared/components/pagination";
 import { useDebouncedValue } from "@/shared/hooks/use-debounced-value";
@@ -149,5 +150,86 @@ export function EgressProxyProfiles({ open, onOpenChange, startCreating = false,
 
       <AlertDialog open={Boolean(deleting)} onOpenChange={(next) => { if (!next) setDeleting(undefined); }}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>{t("egressProxyProfiles.deleteTitle")}</AlertDialogTitle><AlertDialogDescription>{t("egressProxyProfiles.deleteDescription", { name: deleting?.name })}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel disabled={remove.isPending}>{t("common.cancel")}</AlertDialogCancel><AlertDialogAction className="bg-destructive text-white hover:bg-destructive/90" disabled={remove.isPending} onClick={(event) => { event.preventDefault(); if (deleting) remove.mutate(deleting.id); }}>{remove.isPending ? <Spinner /> : null}{t("common.delete")}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
     </>
+  );
+}
+
+type ProxyProfilePickerProps = {
+  id: string;
+  emptyLabel: string;
+  usage: "node" | "task";
+  value: string;
+  onChange: (value: string) => void;
+  onCreate: () => void;
+};
+
+export function ProxyProfilePicker({ id, emptyLabel, usage, value, onChange, onCreate }: ProxyProfilePickerProps) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const debouncedSearch = useDebouncedValue(search);
+  const pageSize = 20;
+  const profiles = useQuery({
+    queryKey: ["egress-proxy-profiles", "picker", page, debouncedSearch],
+    queryFn: () => listEgressProxyProfiles({ page, pageSize, search: debouncedSearch }),
+    enabled: open,
+    staleTime: 30_000,
+  });
+  const selected = useQuery({
+    queryKey: ["egress-proxy-profiles", "selected", value],
+    queryFn: () => getEgressProxyProfile(value),
+    enabled: value !== "",
+    staleTime: 30_000,
+  });
+  let selectedLabel = emptyLabel;
+  if (value) {
+    if (selected.isError) selectedLabel = t("egressProxyProfiles.selectionUnavailable", { id: value });
+    else if (!selected.data) selectedLabel = t("egressProxyProfiles.loadingSelection");
+    else selectedLabel = usage === "task" ? selected.data.name : `${selected.data.name} · ${selected.data.proxyDisplay || "—"}`;
+  }
+  const pages = Math.max(1, Math.ceil((profiles.data?.total ?? 0) / pageSize));
+
+  function choose(next: string) {
+    onChange(next);
+    setOpen(false);
+  }
+
+  return (
+    <Popover open={open} onOpenChange={(next) => { setOpen(next); if (next) setPage(1); }}>
+      <PopoverTrigger asChild>
+        <Button id={id} type="button" variant="outline" role="combobox" aria-expanded={open} className={cn("w-full min-w-0 justify-between px-3 font-normal", usage === "task" && "rounded-md border-0 bg-secondary/55")}>
+          <span className="truncate text-left">{selectedLabel}</span>
+          <ChevronsUpDown className="ml-2 size-4 shrink-0 text-muted-foreground" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="max-h-[var(--radix-popover-content-available-height)] w-[var(--radix-popover-trigger-width)] min-w-[min(17rem,90vw)] overflow-y-auto p-2">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input type="search" autoComplete="off" data-1p-ignore data-lpignore="true" data-form-type="other" className="h-8 pl-8 text-xs" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder={t("egressProxyProfiles.search")} aria-label={t("egressProxyProfiles.search")} />
+        </div>
+        <div className="mt-2 max-h-56 space-y-0.5 overflow-y-auto overscroll-contain" role="listbox" aria-label={t("egressProxyProfiles.assignment")}>
+          <button type="button" role="option" aria-selected={value === ""} className={cn("flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left text-xs hover:bg-accent", value === "" && "bg-accent/60")} onClick={() => choose("")}>
+            <Check className={cn("size-3.5 shrink-0", value !== "" && "invisible")} />
+            <span className="truncate">{emptyLabel}</span>
+          </button>
+          {profiles.isPending ? <div className="flex min-h-16 items-center justify-center"><Spinner /></div> : null}
+          {profiles.isError ? <p className="p-3 text-center text-xs text-destructive">{profiles.error.message}</p> : null}
+          {!profiles.isPending && !profiles.isError && profiles.data?.items.length === 0 ? <p className="p-3 text-center text-xs text-muted-foreground">{t("egressProxyProfiles.noMatches")}</p> : null}
+          {profiles.data?.items.map((profile) => <button key={profile.id} type="button" role="option" aria-selected={value === profile.id} className={cn("flex min-h-11 w-full items-center gap-2 rounded-md px-2 text-left hover:bg-accent", value === profile.id && "bg-accent/60")} onClick={() => choose(profile.id)}>
+            <Check className={cn("size-3.5 shrink-0", value !== profile.id && "invisible")} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-xs font-medium">{profile.name}</span>
+              <span className="block truncate text-[11px] text-muted-foreground">
+                {profile.proxyDisplay || "—"}{usage === "node" && <> · {t("egressProxyProfiles.nodeCount", { count: profile.boundNodeCount })}</>}
+              </span>
+            </span>
+          </button>)}
+        </div>
+        {profiles.data && profiles.data.total > pageSize ? <div className="mt-2 flex h-8 items-center justify-between border-t px-1 pt-2"><span className="text-[11px] text-muted-foreground">{t("common.pageOf", { page, pages })}</span><div className="flex gap-0.5"><Button type="button" variant="ghost" size="icon" className="size-7" disabled={page <= 1} onClick={() => setPage(page - 1)} aria-label={t("common.previousPage")}><ChevronLeft /></Button><Button type="button" variant="ghost" size="icon" className="size-7" disabled={page >= pages} onClick={() => setPage(page + 1)} aria-label={t("common.nextPage")}><ChevronRight /></Button></div></div> : null}
+        <div className="mt-2 border-t pt-2">
+          <Button type="button" variant="ghost" size="sm" className="w-full justify-start text-muted-foreground" onClick={() => { setOpen(false); onCreate(); }}><Plus />{t("egressProxyProfiles.createFromPicker")}</Button>
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }

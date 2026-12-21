@@ -966,9 +966,10 @@ func (s *Store) Update(ctx context.Context, value account.AuthSession) error {
 	if err != nil {
 		return err
 	}
-	if !current.SameBinding(value) {
+	if !current.SameBinding(value) || current.Revision != value.Revision {
 		return repository.ErrConflict
 	}
+	value.Revision++
 	payload, err := json.Marshal(value)
 	if err != nil {
 		return err

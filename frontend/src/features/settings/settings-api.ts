@@ -2,6 +2,24 @@ import { apiRequest } from "@/shared/api/client";
 import { createObjectDecoder, createValidatedDecoder, decodeBooleanResult, hasShape, isArrayOf, isBoolean, isNumber, isOneOf, isOptional, isRecordOf, isString } from "@/shared/api/decoder";
 import type { SortOrder } from "@/shared/lib/table-sort";
 
+export type MuseBindings = {
+  omnimailBaseURL: string; omnimailEmail: string; omnimailPasswordConfigured: boolean;
+  gmailOAuthClientID: string; gmailOAuthClientSecretConfigured: boolean; gmailOAuthRedirectURI: string;
+};
+
+type MuseDefaults = {
+  emailProvider: string; omnimailDomain: string; icloudForwardMailbox: string; icloudAccountID: string; inviteCodes: string;
+  defaultLang: string; defaultRegion: string; otpTimeout: string; sessionTTL: string; maxConcurrent: number; batchMaxEmails: number;
+  falcoEnabled: boolean; caaEnabled: boolean;
+};
+
+export type SettingsUpdate = Omit<SettingsConfigDTO, "providerMuse"> & {
+  providerMuse: Omit<SettingsConfigDTO["providerMuse"], "registration"> & { registration: MuseDefaults };
+};
+
+export type MuseService = "omnimail" | "gmail";
+export type MuseCredentialEdit = { identity: string; endpoint: string; secret?: string; clearSecret?: boolean };
+
 export type SettingsConfigDTO = {
   server: { maxConcurrentRequests: number };
   providerBuild: { baseURL: string; fallbackBaseURL: string; clientVersion: string; clientIdentifier: string; tokenAuth: string; tokenAuthConfigured: boolean; userAgent: string; responseHeaderTimeout: string; streamIdleTimeout: string };
@@ -16,12 +34,7 @@ export type SettingsConfigDTO = {
   providerAdobe: { sherlockMintAPI: string; timeout: string };
   providerMuse: {
     useBrowser: boolean; browserURL: string; maxPages: number;
-    registration: {
-      emailProvider: string; omnimailBaseURL: string; omnimailEmail: string; omnimailPasswordConfigured?: boolean; omnimailPassword?: string; clearOmnimailPassword?: boolean;
-      omnimailDomain: string; icloudForwardMailbox: string; icloudAccountID: string; inviteCodes: string;
-      defaultLang: string; defaultRegion: string; otpTimeout: string; sessionTTL: string; maxConcurrent: number;
-      falcoEnabled: boolean; caaEnabled: boolean;
-    };
+    registration: MuseDefaults & MuseBindings;
   };
   batch: { importConcurrency: number; conversionConcurrency: number; syncConcurrency: number; refreshConcurrency: number; randomDelay: string };
   media: {
@@ -121,14 +134,25 @@ export type EgressProbeBatchResultDTO = { requested: number; healthy: number; un
 export type EgressRebalanceResultDTO = { assigned: number; rebalanced: number; unplaced: number };
 export type EgressUnhealthyCleanupPreviewDTO = { nodes: number; boundAccounts: number; subscriptionManaged: number };
 
+export type MuseRuntime = { mode: "protocol" } | { mode: "browser"; maxPages: number };
+
 export type SettingsSnapshotDTO = {
   config: SettingsConfigDTO;
+  museRuntime: MuseRuntime;
   recommendedProviderBuild: { clientVersion: string; userAgent: string };
   updatedAt: string;
   revision: string;
   restartRequired: string[];
 };
 
+// Reject write-only fields before a server response enters the query cache.
+const isAbsent = (value: unknown) => value === undefined;
+const bindingFields = {
+  omnimailBaseURL: isString, omnimailEmail: isString, omnimailPasswordConfigured: isBoolean,
+  omnimailPassword: isAbsent, clearOmnimailPassword: isAbsent,
+  gmailOAuthClientID: isString, gmailOAuthClientSecretConfigured: isBoolean, gmailOAuthRedirectURI: isString,
+  gmailOAuthClientSecret: isAbsent, clearGmailOAuthClientSecret: isAbsent,
+};
 const settingsConfigValidator = hasShape({
   server: hasShape({ maxConcurrentRequests: isNumber }),
   providerBuild: hasShape({ baseURL: isString, fallbackBaseURL: isString, clientVersion: isString, clientIdentifier: isString, tokenAuth: isString, tokenAuthConfigured: isBoolean, userAgent: isString, responseHeaderTimeout: isString, streamIdleTimeout: isString }),
@@ -143,9 +167,10 @@ const settingsConfigValidator = hasShape({
   providerMuse: hasShape({
     useBrowser: isBoolean, browserURL: isString, maxPages: isNumber,
     registration: hasShape({
-      emailProvider: isString, omnimailBaseURL: isString, omnimailEmail: isString, omnimailPasswordConfigured: isBoolean,
+      ...bindingFields,
+      emailProvider: isString,
       omnimailDomain: isString, icloudForwardMailbox: isString, icloudAccountID: isString, inviteCodes: isString,
-      defaultLang: isString, defaultRegion: isString, otpTimeout: isString, sessionTTL: isString, maxConcurrent: isNumber,
+      defaultLang: isString, defaultRegion: isString, otpTimeout: isString, sessionTTL: isString, maxConcurrent: isNumber, batchMaxEmails: isNumber,
       falcoEnabled: isBoolean, caaEnabled: isBoolean,
     }),
   }),
@@ -174,8 +199,13 @@ const settingsConfigValidator = hasShape({
     autoCleanIncludeDisabled: isBoolean,
   }),
 });
+const protocolRuntime = hasShape({ mode: isOneOf("protocol"), maxPages: isAbsent });
+const browserRuntime = hasShape({ mode: isOneOf("browser"), maxPages: isNumber });
+const isMuseRuntime = (value: unknown) => protocolRuntime(value) || browserRuntime(value);
+const decodeMuseRuntime = createValidatedDecoder<MuseRuntime>("Muse runtime", isMuseRuntime);
 const decodeSettingsSnapshot = createObjectDecoder<SettingsSnapshotDTO>("settings", {
   config: settingsConfigValidator,
+  museRuntime: isMuseRuntime,
   recommendedProviderBuild: hasShape({ clientVersion: isString, userAgent: isString }),
   updatedAt: isString,
   revision: isString,
@@ -251,8 +281,25 @@ export function getSettings(): Promise<SettingsSnapshotDTO> {
   return apiRequest("/api/admin/v1/settings", {}, decodeSettingsSnapshot);
 }
 
-export function updateSettings(revision: string, config: SettingsConfigDTO): Promise<SettingsSnapshotDTO> {
+export function getMuseRuntime(): Promise<MuseRuntime> {
+  return apiRequest("/api/admin/v1/settings/muse/runtime", {}, decodeMuseRuntime);
+}
+
+export function updateSettings(revision: string, config: SettingsUpdate): Promise<SettingsSnapshotDTO> {
   return apiRequest("/api/admin/v1/settings", { method: "PUT", body: { revision, config } }, decodeSettingsSnapshot);
+}
+
+export function updateMuseCredential(service: MuseService, revision: string, edit: MuseCredentialEdit) {
+  return apiRequest(`/api/admin/v1/settings/muse/credentials/${service}`, {
+    method: "PUT", retryAuth: false, body: { revision, ...edit },
+  }, decodeSettingsSnapshot);
+}
+
+type Inventory = Record<string, { total: number; stored: number; used: number }>;
+const decodeInventory = createValidatedDecoder<Inventory>("email inventory", isRecordOf(hasShape({ total: isNumber, used: isNumber, stored: isNumber })));
+
+export function getEmailInventory() {
+  return apiRequest("/api/admin/v1/settings/muse/resources", {}, decodeInventory);
 }
 
 const decodeAdobeMintTest = createObjectDecoder<{ latencyMs: number }>("adobe mint test", { latencyMs: isNumber });

@@ -215,16 +215,22 @@ provider:
     # 实例内所有账号共享的浏览器页面上限，1–16；0 表示 2。后台额度刷新让位于生成。
     maxPages: 2
     # Muse 纯协议注册（POST /api/admin/v1/muse/registrations）
+    # 单次和批量注册默认直连，不使用公共出口节点。在「Muse 注册 → 代理地址库」添加多个代理，
+    # 创建任务时选择一个（API 字段 proxyProfileId 为字符串，省略或 "0" 表示直连）。
     registration:
-      # manual（手动输验证码）/ omnimail（普通域名邮箱）/ icloud（iCloud 隐私邮箱）
+      # 单个注册仅使用 Gmail 邮箱池。emailPoolId 指定邮箱，省略时跳过失效、停用和冷却中的邮箱。
+      # API 可传 autoRebind 对象（沿用换绑参数，不含账号和代理 ID）。仅新建账号继续，代理沿用任务快照。
+      # 会话与批次在数据库加密保存；重启后继续等待收码，不重复执行结果不明的确认操作。
+      # 从「最近任务」恢复进度；如显示「待核对」，确认该邮箱未绑定账号后再释放。
+      # 默认换绑收码方式：manual（手动）/ omnimail（OmniMail 自建域名）/ icloud（OmniMail 接收 iCloud 转发）
       emailProvider: "manual"
-      # 自建 OmniMail（留空则仅支持 manual）
+      # 自建 OmniMail（留空则换绑仅支持手动收码）
       omnimailBaseURL: ""
       omnimailEmail: ""
       omnimailPassword: ""
-      # 普通域名邮箱默认域名（留空自动取 OmniMail 第一个可用域名）
+      # 换绑表单预选域名。留空时，自动建邮箱会从 OmniMail 已启用域名中随机选择；单次换绑可另选。
       omnimailDomain: ""
-      # iCloud 隐私邮箱的转发目标 mailbox
+      # 接收 iCloud 隐私地址转发邮件的 OmniMail 收件箱
       icloudForwardMailbox: ""
       # 留空自动取第一个 active 的 iCloud 账号
       icloudAccountID: ""
@@ -235,6 +241,15 @@ provider:
       otpTimeout: 180s
       sessionTTL: 20m
       maxConcurrent: 2
+      # 单次批量注册任务最多邮箱数（0 默认 20，范围 0–200）；批量任务只支持 Gmail
+      batchMaxEmails: 20
+      # Gmail OAuth 应用（邮箱池页发起 Google 授权，粘贴完整回调链接后入池）
+      # 授权入池的邮箱使用这里的应用密钥。手动导入的独立凭据不受应用密钥轮换影响。
+      gmailOAuthClientID: ""
+      gmailOAuthClientSecret: ""
+      # Google OAuth 应用的回调地址，不含 code 和 state。留空时手动粘贴模式使用 http://127.0.0.1，
+      # 自动回调模式使用网关地址下的 /api/admin/v1/muse/email-pool/oauth/gmail/callback。
+      gmailOAuthRedirectURI: ""
       # 可选：开启后注册流程会向 muse.ai 上报行为/性能事件（falco）和注册漏斗事件（CAA）
       falcoEnabled: false
       caaEnabled: false

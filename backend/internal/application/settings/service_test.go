@@ -640,6 +640,36 @@ func TestProviderAdobeSettingsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestMuseRuntimeFollowsAppliedRevision(t *testing.T) {
+	cfg := testConfig(t)
+	repo := &runtimeSettingsRepositoryStub{}
+	var service *Service
+	var duringApply []MuseRuntime
+	service = NewService(cfg, time.Time{}, 0, repo, nil, func(config.Config) {
+		duringApply = append(duringApply, service.MuseRuntime())
+	})
+	input := service.Get().Config
+	input.ProviderMuse.UseBrowser = true
+	input.ProviderMuse.MaxPages = 0
+	saved, err := service.Update(context.Background(), 0, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	protocol := MuseRuntime{Mode: "protocol"}
+	browser := MuseRuntime{Mode: "browser", MaxPages: 2}
+	if saved.MuseRuntime != browser || service.MuseRuntime() != browser {
+		t.Fatalf("saved = %+v, runtime = %+v", saved.MuseRuntime, service.MuseRuntime())
+	}
+	repo.value.ProviderMuse.UseBrowser = false
+	repo.revision++
+	if err := service.ReloadPersisted(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if service.MuseRuntime() != protocol || !reflect.DeepEqual(duringApply, []MuseRuntime{protocol, browser}) {
+		t.Fatalf("during apply = %+v, after reload = %+v", duringApply, service.MuseRuntime())
+	}
+}
+
 func TestProviderMuseSettingsRoundTrip(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Provider.Muse.SubscriptionActionID = strings.Repeat("1", 42)
@@ -649,7 +679,7 @@ func TestProviderMuseSettingsRoundTrip(t *testing.T) {
 	input := service.Get().Config
 	defaultRegistration := ProviderMuseRegistrationConfig{
 		EmailProvider: "manual", DefaultLang: "en-SG", DefaultRegion: "SG",
-		OTPTimeout: "3m", SessionTTL: "20m", MaxConcurrent: 2,
+		OTPTimeout: "3m", SessionTTL: "20m", MaxConcurrent: 2, BatchMaxEmails: 20,
 	}
 	wantDefault := ProviderMuseConfig{BrowserURL: "http://muse-browser:9222", MaxPages: 2, Registration: defaultRegistration}
 	if input.ProviderMuse != wantDefault {
@@ -684,6 +714,7 @@ func TestUpdateRejectsInvalidProviderMuse(t *testing.T) {
 		{Registration: ProviderMuseRegistrationConfig{OTPTimeout: "invalid"}},
 		{Registration: ProviderMuseRegistrationConfig{SessionTTL: "59s"}},
 		{Registration: ProviderMuseRegistrationConfig{OmniMailBaseURL: "https://example.org/?token=test"}},
+		{Registration: ProviderMuseRegistrationConfig{GmailOAuthRedirectURI: "https://example.org/?token=test"}},
 	} {
 		repository := &runtimeSettingsRepositoryStub{}
 		service := NewService(testConfig(t), time.Time{}, 0, repository, nil, nil)
@@ -850,20 +881,55 @@ func TestLegacyAttemptDefaultsOnly(t *testing.T) {
 	}
 }
 
+func TestMuseCredentialEditsAreIsolatedAndVersioned(t *testing.T) {
+	cfg := testConfig(t)
+	reg := &cfg.Provider.Muse.Registration
+	reg.OmniMailEmail, reg.OmniMailPassword = "existing@example.test", "test-value"
+	reg.GmailOAuthClientID, reg.GmailOAuthClientSecret = "sample", "sample-secret"
+	repo := &runtimeSettingsRepositoryStub{}
+	service := NewService(cfg, time.Time{}, 0, repo, nil, nil)
+	ctx := context.Background()
+	if _, err := service.UpdateMuseCredential(ctx, 0, "omnimail", MuseCredentialEdit{Identity: "new@example.test"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatal("secret followed an identity change")
+	}
+	saved, err := service.UpdateMuseCredential(ctx, 0, "omnimail", MuseCredentialEdit{Identity: reg.OmniMailEmail, ClearSecret: true})
+	if err != nil || saved.Revision != 1 {
+		t.Fatal("clear failed", err)
+	}
+	got := saved.Config.ProviderMuse.Registration
+	if got.OmniMailPasswordConfigured || !got.GmailOAuthClientSecretConfigured || got.GmailOAuthClientSecret != "" {
+		t.Fatal("wrong redacted state")
+	}
+	reg.OmniMailPassword = ""
+	if !reflect.DeepEqual(repo.value, toDomainConfig(cfg)) {
+		t.Fatal("update changed unrelated settings")
+	}
+	if _, err := service.Update(ctx, 0, saved.Config); !errors.Is(err, ErrConflict) {
+		t.Fatal("stale global edit accepted")
+	}
+	if _, err := service.UpdateMuseCredential(ctx, 0, "gmail", MuseCredentialEdit{ClearSecret: true}); !errors.Is(err, ErrConflict) {
+		t.Fatal("stale service edit accepted")
+	}
+}
+
 func TestMusePasswordEdits(t *testing.T) {
 	cfg := testConfig(t)
 	reg := &cfg.Provider.Muse.Registration
 	reg.OmniMailEmail = "admin@example.com"
 	reg.OmniMailBaseURL = "https://mail.example.com"
 	reg.OmniMailPassword = "test-original"
+	reg.GmailOAuthClientID = "original-client"
+	reg.GmailOAuthClientSecret = "gmail-marker"
 	reg.SessionTTL, reg.OTPTimeout = 0, 0
 	input := toEditable(cfg)
 	edit := &input.ProviderMuse.Registration
-	if edit.OmniMailPassword != "" || !edit.OmniMailPasswordConfigured || edit.OTPTimeout != "3m" || edit.SessionTTL != "20m" {
+	if edit.OmniMailPassword != "" || !edit.OmniMailPasswordConfigured || edit.GmailOAuthClientSecret != "" ||
+		!edit.GmailOAuthClientSecretConfigured || edit.OTPTimeout != "3m" || edit.SessionTTL != "20m" {
 		t.Fatal("password or duration defaults not normalized")
 	}
 	next, err := mergeEditable(cfg, input)
-	if err != nil || next.Provider.Muse.Registration.OmniMailPassword != reg.OmniMailPassword {
+	if err != nil || next.Provider.Muse.Registration.OmniMailPassword != reg.OmniMailPassword ||
+		next.Provider.Muse.Registration.GmailOAuthClientSecret != reg.GmailOAuthClientSecret {
 		t.Fatal("blank field overwrote password", err)
 	}
 	edit.OmniMailBaseURL = "https://other.example.com"
@@ -883,5 +949,14 @@ func TestMusePasswordEdits(t *testing.T) {
 	next, err = mergeEditable(cfg, input)
 	if err != nil || next.Provider.Muse.Registration.OmniMailPassword != "" {
 		t.Fatal("password was not cleared", err)
+	}
+	edit.GmailOAuthClientID = "new-client"
+	if _, err := mergeEditable(cfg, input); err == nil {
+		t.Fatal("reused a saved secret for another client")
+	}
+	edit.ClearGmailOAuthClientSecret = true
+	next, err = mergeEditable(cfg, input)
+	if err != nil || next.Provider.Muse.Registration.GmailOAuthClientSecret != "" {
+		t.Fatal("secret was not cleared", err)
 	}
 }

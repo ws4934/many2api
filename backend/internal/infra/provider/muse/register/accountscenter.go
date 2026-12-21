@@ -286,25 +286,20 @@ func (r *Registrar) FetchContactPoints(ctx context.Context, reg *RegistrationSta
 	return extractContactPoints(manage), nil
 }
 
-func (r *Registrar) boundEmailFromPoints(points []map[string]any, fallback string) string {
-	for _, p := range points {
-		if !strings.EqualFold(strField(p, "contact_point_type"), "EMAIL") {
-			continue
-		}
-		if strings.EqualFold(strField(p, "contact_point_status"), "CONFIRMED") {
-			if email := strField(p, "normalized_contact_point"); email != "" {
-				return email
-			}
+// Never infer a destructive target from the order of contact points.
+func contactMatches(points []map[string]any, email string, confirmed bool) bool {
+	for _, point := range points {
+		if strings.EqualFold(strField(point, "contact_point_type"), "EMAIL") &&
+			strings.EqualFold(strings.TrimSpace(strField(point, "normalized_contact_point")), email) &&
+			(!confirmed || strings.EqualFold(strField(point, "contact_point_status"), "CONFIRMED")) {
+			return true
 		}
 	}
-	for _, p := range points {
-		if strings.EqualFold(strField(p, "contact_point_type"), "EMAIL") {
-			if email := strField(p, "normalized_contact_point"); email != "" {
-				return email
-			}
-		}
-	}
-	return fallback
+	return false
+}
+
+func contactMismatch() error {
+	return regErr(http.StatusConflict, "contact_mismatch", "无法确认换绑目标，请核对 Accounts Center 中的邮箱", false)
 }
 
 // StartRebind bootstraps Meta/Accounts Center sessions and adds the new email.
@@ -335,12 +330,16 @@ func (r *Registrar) StartRebind(ctx context.Context, reg *RegistrationState, old
 	if acs.Country == "" {
 		acs.Country = "SG"
 	}
+	reg.step("contacts_ready")
 	reg.ACS = acs
+	reg.Email = acs.NewEmail
 	log(fmt.Sprintf("accountscenter tokens: lsd=%v dtsg=%v av=%s rev=%s", acs.LSD != "", acs.Dtsg != "", acs.Av, acs.Rev))
-	if points, err := r.FetchContactPoints(ctx, reg); err == nil && len(points) > 0 {
-		if actual := r.boundEmailFromPoints(points, acs.OldEmail); actual != "" {
-			acs.OldEmail = actual
-		}
+	points, err := r.FetchContactPoints(ctx, reg)
+	if err != nil {
+		return err
+	}
+	if acs.OldEmail == "" || acs.NewEmail == "" || !contactMatches(points, acs.OldEmail, true) || contactMatches(points, acs.NewEmail, false) {
+		return contactMismatch()
 	}
 
 	// Optional review-times mutation, matching the browser's page open.
@@ -353,6 +352,7 @@ func (r *Registrar) StartRebind(ctx context.Context, reg *RegistrationState, old
 	}, ""); err != nil {
 		return err
 	}
+	reg.OTPSendAttempted = true
 	add, err := r.accountsCenterGraphQL(ctx, reg, "FXAccountsCenterUnifiedAddContactPointMutation", "8929017267200363", map[string]any{
 		"country": acs.Country, "contact_point": acs.NewEmail, "contact_point_type": "EMAIL",
 		"family_device_id": "device_id_fetch_datr", "client_mutation_id": "mutation_id_" + strconv.FormatInt(time.Now().UnixMilli(), 10),
@@ -363,6 +363,7 @@ func (r *Registrar) StartRebind(ctx context.Context, reg *RegistrationState, old
 	if ok, msg := mutationResult(add, "xfb_add_feta_contact_point"); !ok {
 		return regErr(http.StatusBadRequest, "accountscenter_add_failed", "添加邮箱失败: "+msg, false)
 	}
+	reg.step("rebind_sent")
 	log("add_email OK（" + acs.NewEmail + "）")
 	return nil
 }
@@ -376,6 +377,9 @@ func (r *Registrar) CompleteRebind(ctx context.Context, reg *RegistrationState, 
 	acs := reg.ACS
 	if acs == nil {
 		return nil, errors.New("Accounts Center 会话尚未初始化")
+	}
+	if acs.OldEmail == "" || acs.NewEmail == "" || !strings.EqualFold(acs.NewEmail, reg.Email) || strings.EqualFold(acs.OldEmail, acs.NewEmail) {
+		return nil, contactMismatch()
 	}
 	if _, err := r.accountsCenterGraphQL(ctx, reg, "FXAccountsCenterUnifiedVerifyContactPointQuery", "34458544817123359", map[string]any{
 		"contact_point_type": "EMAIL", "interface": "FRL_WEB",
@@ -393,25 +397,36 @@ func (r *Registrar) CompleteRebind(ctx context.Context, reg *RegistrationState, 
 	if ok, msg := mutationResult(verify, "xfb_verify_feta_contact_point"); !ok {
 		return nil, regErr(http.StatusBadRequest, "accountscenter_verify_failed", "验证新邮箱失败: "+msg, false)
 	}
+	reg.step("target_verified")
 	log("verify_email OK")
-	if acs.OldEmail != "" && !strings.EqualFold(acs.OldEmail, acs.NewEmail) {
-		del, err := r.accountsCenterGraphQL(ctx, reg, "FXAccountsCenterUnifiedDeleteContactPointMutation", "9412959315500210", map[string]any{
-			"contact_point_id": contactPointID(acs.OldEmail), "contact_point_type": "EMAIL",
-			"client_mutation_id": "mutation_id_" + strconv.FormatInt(time.Now().UnixMilli(), 10),
-			"family_device_id":   "device_id_fetch_datr",
-		}, "")
-		if err != nil {
-			return nil, err
-		}
-		if ok, msg := mutationResult(del, "xfb_delete_feta_contact_point"); !ok {
-			return nil, regErr(http.StatusBadRequest, "accountscenter_delete_failed", "删除旧邮箱失败: "+msg, false)
-		}
-		log("delete old contact point OK（" + acs.OldEmail + "）")
+	before, err := r.FetchContactPoints(ctx, reg)
+	if err != nil {
+		return nil, err
 	}
+	if !contactMatches(before, acs.NewEmail, true) || !contactMatches(before, acs.OldEmail, true) {
+		return nil, contactMismatch()
+	}
+	del, err := r.accountsCenterGraphQL(ctx, reg, "FXAccountsCenterUnifiedDeleteContactPointMutation", "9412959315500210", map[string]any{
+		"contact_point_id": contactPointID(acs.OldEmail), "contact_point_type": "EMAIL",
+		"client_mutation_id": "mutation_id_" + strconv.FormatInt(time.Now().UnixMilli(), 10),
+		"family_device_id":   "device_id_fetch_datr",
+	}, "")
+	if err != nil {
+		return nil, err
+	}
+	if ok, msg := mutationResult(del, "xfb_delete_feta_contact_point"); !ok {
+		return nil, regErr(http.StatusBadRequest, "accountscenter_delete_failed", "删除旧邮箱失败: "+msg, false)
+	}
+	reg.step("original_removed")
+	log("delete old contact point OK（" + acs.OldEmail + "）")
 	points, err := r.FetchContactPoints(ctx, reg)
 	if err != nil {
 		return nil, err
 	}
-	bound := r.boundEmailFromPoints(points, acs.NewEmail)
+	if !contactMatches(points, acs.NewEmail, true) || contactMatches(points, acs.OldEmail, false) {
+		return nil, contactMismatch()
+	}
+	reg.step("binding_verified")
+	bound := acs.NewEmail
 	return &RebindResult{OldEmail: acs.OldEmail, NewEmail: acs.NewEmail, BoundEmail: bound, ContactPoints: points}, nil
 }

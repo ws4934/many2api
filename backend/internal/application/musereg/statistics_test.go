@@ -1,0 +1,74 @@
+package musereg
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
+)
+
+func TestRegistrationStatsWindowAndPrivacy(t *testing.T) {
+	s := registrationTestService(t, "")
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+	s.now = func() time.Time { return now }
+	reg := &register.RegistrationState{Email: "private-marker@example.org", TaskProxy: &register.TaskProxy{EncryptedProxyURL: "private-marker"}}
+	s.recordRegistration("ungrouped", reg, true)
+	report, err := s.RegistrationStats(ctx)
+	groups := report.Groups
+	if err != nil || len(groups) != 0 || report.Totals != (RegistrationTotals{}) {
+		t.Fatal("legacy row treated as direct", groups, err)
+	}
+	reg.TaskProxy.GroupID = "77"
+	reg.TaskProxy.GroupName = "old"
+	for i := 0; i <= 30; i++ {
+		now = now.Add(time.Second)
+		reg.Outcome = account.MuseProduct
+		if i > 11 {
+			reg.Outcome = account.MuseFail
+		}
+		if i == 12 {
+			reg.Outcome = account.MuseCheckpoint
+		}
+		if i == 30 {
+			reg.Outcome = account.MuseWaitlist
+			reg.TaskProxy.GroupName = "renamed"
+		}
+		s.recordRegistration(fmt.Sprintf("private-marker-%d", i), reg, true)
+	}
+	reg.Outcome = account.MuseProduct
+	s.recordRegistration("private-marker-30", reg, true)
+	reg.TaskProxy = &register.TaskProxy{GroupID: "direct"}
+	now = now.Add(time.Second)
+	s.recordRegistration("direct-failed-save", reg, false)
+	report, err = s.RegistrationStats(ctx)
+	groups = report.Groups
+	if err != nil || len(groups) != 2 {
+		t.Fatal(groups, err)
+	}
+	// The first PRODUCT is out of the display window but must still count.
+	want := RegistrationTotals{Total: 32, Successes: 12, Unsuccessful: 20, Failures: 18, Checkpoints: 1, Waitlisted: 1, SuccessRate: 38}
+	if report.Totals != want {
+		t.Fatalf("totals=%+v want=%+v", report.Totals, want)
+	}
+	direct, g := groups[0], groups[1]
+	if direct.ID != "direct" || direct.SuccessRate != 0 || direct.Results[0].Outcome != account.MuseFail {
+		t.Fatal("incorrect direct group", direct)
+	}
+	if g.ID != "77" || g.Name != "renamed" || len(g.Results) != 30 || g.Successes != 11 || g.SuccessRate != 37 || g.Results[0].Outcome != account.MuseProduct || g.Results[11].Outcome != account.MuseCheckpoint || g.Results[29].Outcome != account.MuseWaitlist {
+		t.Fatal("bad window", g)
+	}
+	for i := 1; i < len(g.Results); i++ {
+		if !g.Results[i].FinishedAt.After(g.Results[i-1].FinishedAt) {
+			t.Fatal("chronological order lost")
+		}
+	}
+	raw, err := json.Marshal(report)
+	if err != nil || strings.Contains(string(raw), "private-marker") {
+		t.Fatal("leaked task id, address or proxy")
+	}
+}

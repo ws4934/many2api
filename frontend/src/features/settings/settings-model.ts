@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { SettingsConfigDTO } from "@/features/settings/settings-api";
+import type { SettingsConfigDTO, SettingsUpdate } from "@/features/settings/settings-api";
 
 export type DurationUnit = "s" | "m" | "h" | "d";
 export type DurationValue = { value: number; unit: DurationUnit };
@@ -23,10 +23,6 @@ const upstreamTimeoutDuration = durationSchema.refine((value) => {
 const buildResponseHeaderDuration = durationSchema.refine((value) => {
   const seconds = durationSeconds(value);
   return seconds >= 30 && seconds <= 30 * 60;
-});
-const buildStreamIdleDuration = durationSchema.refine((value) => {
-  const seconds = durationSeconds(value);
-  return seconds >= 30 && seconds <= 10 * 60;
 });
 const providerStreamIdleDuration = durationSchema.refine((value) => {
   const seconds = durationSeconds(value);
@@ -71,7 +67,7 @@ export const settingsSchema = z.object({
     tokenAuthConfigured: z.boolean(),
     userAgent: z.string().trim().min(1),
     responseHeaderTimeout: buildResponseHeaderDuration,
-    streamIdleTimeout: buildStreamIdleDuration,
+    streamIdleTimeout: providerStreamIdleDuration,
   }),
   providerWeb: z.object({
     baseURL: z.url().refine((value) => value.startsWith("https://")),
@@ -118,10 +114,6 @@ export const settingsSchema = z.object({
     maxPages: z.number().int().min(1).max(16),
     registration: z.object({
       emailProvider: z.enum(["manual", "omnimail", "icloud"]),
-      omnimailBaseURL: z.string().trim().max(2048).refine((value) => value === "" || validHTTPURL(value)),
-      omnimailEmail: z.string().trim().max(320),
-      omnimailPassword: z.string().max(512),
-      clearOmnimailPassword: z.boolean().optional(),
       omnimailDomain: z.string().trim().max(255),
       icloudForwardMailbox: z.string().trim().max(320),
       icloudAccountID: z.string().trim().max(160),
@@ -131,6 +123,7 @@ export const settingsSchema = z.object({
       otpTimeout: durationSchema.refine((value) => durationSeconds(value) >= 30 && durationSeconds(value) <= 15 * 60),
       sessionTTL: durationSchema.refine((value) => durationSeconds(value) >= 60 && durationSeconds(value) <= 2 * 3600),
       maxConcurrent: z.number().int().min(0).max(16),
+      batchMaxEmails: z.number().int().min(0).max(200),
       falcoEnabled: z.boolean(),
       caaEnabled: z.boolean(),
     }),
@@ -204,13 +197,22 @@ export const settingsSchema = z.object({
 
 export type SettingsForm = z.infer<typeof settingsSchema>;
 
-export function registrationForm(reg: SettingsConfigDTO["providerMuse"]["registration"]) {
+export const serviceBindingSchema = z.object({
+  identity: z.string().trim().max(512),
+  endpoint: z.string().trim().max(2048).refine((value) => value === "" || validHTTPURL(value)),
+  secret: z.string().max(512),
+  clearSecret: z.boolean(),
+});
+
+export function registrationForm(reg: SettingsConfigDTO["providerMuse"]["registration"]): SettingsForm["providerMuse"]["registration"] {
   const provider = reg.emailProvider.trim().toLowerCase();
   return {
-    ...reg,
-    emailProvider: (provider === "icloud" || provider === "private" ? "icloud" : provider === "omnimail" ? "omnimail" : "manual") as "manual" | "omnimail" | "icloud",
-    omnimailPassword: "",
-    clearOmnimailPassword: false,
+    omnimailDomain: reg.omnimailDomain,
+    emailProvider: provider === "icloud" || provider === "private" ? "icloud" : provider === "omnimail" ? "omnimail" : "manual",
+    icloudForwardMailbox: reg.icloudForwardMailbox, icloudAccountID: reg.icloudAccountID,
+    inviteCodes: reg.inviteCodes, defaultLang: reg.defaultLang, defaultRegion: reg.defaultRegion,
+    maxConcurrent: reg.maxConcurrent, batchMaxEmails: reg.batchMaxEmails,
+    falcoEnabled: reg.falcoEnabled, caaEnabled: reg.caaEnabled,
     otpTimeout: parseDuration(!reg.otpTimeout || reg.otpTimeout === "0s" ? "3m" : reg.otpTimeout),
     sessionTTL: parseDuration(!reg.sessionTTL || reg.sessionTTL === "0s" ? "20m" : reg.sessionTTL),
   };
@@ -274,7 +276,7 @@ export function toSettingsForm(config: SettingsConfigDTO): SettingsForm {
   };
 }
 
-export function toSettingsDTO(config: SettingsForm): SettingsConfigDTO {
+export function toSettingsDTO(config: SettingsForm): SettingsUpdate {
   return {
     server: config.server,
     providerBuild: { ...config.providerBuild, responseHeaderTimeout: formatDuration(config.providerBuild.responseHeaderTimeout), streamIdleTimeout: formatDuration(config.providerBuild.streamIdleTimeout) },
@@ -292,7 +294,6 @@ export function toSettingsDTO(config: SettingsForm): SettingsConfigDTO {
       ...config.providerMuse,
       registration: {
         ...config.providerMuse.registration,
-        omnimailPassword: config.providerMuse.registration.omnimailPassword || undefined,
         otpTimeout: formatDuration(config.providerMuse.registration.otpTimeout),
         sessionTTL: formatDuration(config.providerMuse.registration.sessionTTL),
       },
@@ -335,12 +336,8 @@ export function toSettingsDTO(config: SettingsForm): SettingsConfigDTO {
   };
 }
 
-export function isDurationUnit(value: string): value is DurationUnit {
+function isDurationUnit(value: string): value is DurationUnit {
   return value === "s" || value === "m" || value === "h" || value === "d";
-}
-
-export function isByteSizeUnit(value: string): value is ByteSizeUnit {
-  return value === "MiB" || value === "GiB";
 }
 
 function byteSizeBytes(value: ByteSizeValue): number {

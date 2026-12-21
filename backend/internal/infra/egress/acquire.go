@@ -33,6 +33,17 @@ func (m *Manager) Acquire(ctx context.Context, scope domain.Scope, affinity stri
 	return lease, err
 }
 
+// AcquireStandalone uses only the task's saved proxy, or a direct connection
+// when empty. It never consults node bindings, pools, or fallback policies.
+func (m *Manager) AcquireStandalone(ctx context.Context, scope domain.Scope, affinity, encryptedProxyURL string) (*Lease, error) {
+	route := domain.Node{Name: "direct", Scope: scope, EncryptedProxyURL: encryptedProxyURL}
+	if encryptedProxyURL != "" {
+		route.Name = "task-proxy"
+	}
+	lease, _, err := m.leaseForNode(ctx, scope, affinity, "", false, route)
+	return lease, err
+}
+
 // AcquireBuildEnvironmentDirectIfIsolated creates an account-partitioned direct
 // Build lease while preserving the legacy direct transport's environment-proxy
 // semantics. The bool is false when isolation was disabled before the lease was

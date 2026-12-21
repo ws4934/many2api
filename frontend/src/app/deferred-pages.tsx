@@ -1,25 +1,9 @@
 import { lazy, Suspense, type ComponentType, type LazyExoticComponent } from "react";
 
+import { pageLoaders, loadAppShell } from "@/app/page-loaders";
 import { Spinner } from "@/components/ui/spinner";
 
-// Keyed by the first path segment, so preloadRoute can find a page by URL.
-const pageLoaders = {
-  "system-logs": () => import("@/features/system-logs/system-logs-page"),
-  "accounts": () => import("@/features/accounts/accounts-page"),
-  "muse-register": () => import("@/features/muse-register/muse-register-page"),
-  "request-audits": () => import("@/features/audits/request-audits-page"),
-  "client-keys": () => import("@/features/client-keys/client-keys-page"),
-  "creative-console": () => import("@/features/creative-console/creative-console-page"),
-  "dashboard": () => import("@/features/dashboard/dashboard-page"),
-  "docs": () => import("@/features/docs/api-docs-page"),
-  "gallery": () => import("@/features/media/gallery-page"),
-  "media-jobs": () => import("@/features/media/media-jobs-page"),
-  "models": () => import("@/features/models/models-page"),
-  "quality-guard": () => import("@/features/quality-guard/quality-guard-page"),
-  "settings": () => import("@/features/settings/settings-page"),
-};
-const loadAppShell = () => import("@/app/app-shell");
-
+const LoginPage = lazyNamed(() => import("@/features/auth/login-page"), "LoginPage");
 const SystemLogsPage = lazyNamed(pageLoaders["system-logs"], "SystemLogsPage");
 const AccountsPage = lazyNamed(pageLoaders["accounts"], "AccountsPage");
 const MuseRegisterPage = lazyNamed(pageLoaders["muse-register"], "MuseRegisterPage");
@@ -35,22 +19,16 @@ const ModelsPage = lazyNamed(pageLoaders["models"], "ModelsPage");
 const QualityGuardPage = lazyNamed(pageLoaders["quality-guard"], "QualityGuardPage");
 const SettingsPage = lazyNamed(pageLoaders["settings"], "SettingsPage");
 
-// preloadRoute starts downloading the app shell and the page for pathname
-// while the session is still being restored, instead of after it.
-export function preloadRoute(pathname: string) {
-  const segment = pathname.split("/")[1] || "dashboard";
-  void loadAppShell().catch(() => undefined);
-  if (Object.hasOwn(pageLoaders, segment)) {
-    void pageLoaders[segment as keyof typeof pageLoaders]().catch(() => undefined);
-  }
-}
-
 function lazyNamed<T extends Record<K, ComponentType>, K extends keyof T>(loader: () => Promise<T>, exportName: K): LazyExoticComponent<T[K]> {
   return lazy(async () => ({ default: (await loader())[exportName] }));
 }
 
 function DeferredPage({ page: Page }: { page: ComponentType }) {
   return <Suspense fallback={<PageLoadingFallback />}><Page /></Suspense>;
+}
+
+export function DeferredLoginPage() {
+  return <Suspense fallback={<PageLoadingFallback fullScreen />}><LoginPage /></Suspense>;
 }
 
 export function DeferredAccountsPage() {

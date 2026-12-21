@@ -17,8 +17,9 @@ import (
 const runtimeSettingsKey = "gateway"
 
 type runtimeSettingsPayload struct {
-	Config                    settingsdomain.Config `json:"config"`
-	EncryptedOmniMailPassword string                `json:"encryptedOmniMailPassword,omitempty"`
+	Config                          settingsdomain.Config `json:"config"`
+	EncryptedOmniMailPassword       string                `json:"encryptedOmniMailPassword,omitempty"`
+	EncryptedGmailOAuthClientSecret string                `json:"encryptedGmailOAuthClientSecret,omitempty"`
 }
 
 type RuntimeSettingsRepository struct {
@@ -34,35 +35,43 @@ func NewEncryptedRuntimeSettingsRepository(database *Database, cipher *security.
 	return &RuntimeSettingsRepository{database: database, cipher: cipher}
 }
 
-func (r *RuntimeSettingsRepository) encryptPassword(password string) (string, error) {
-	if r.cipher == nil {
-		return "", errors.New("运行设置未配置凭据加密器")
+type settingsSecret struct {
+	field, key       string
+	plain, encrypted *string
+}
+
+func (p *runtimeSettingsPayload) secrets(reg *settingsdomain.ProviderMuseRegistrationConfig) []settingsSecret {
+	return []settingsSecret{
+		{"OmniMailPassword", "encryptedOmniMailPassword", &reg.OmniMailPassword, &p.EncryptedOmniMailPassword},
+		{"GmailOAuthClientSecret", "encryptedGmailOAuthClientSecret", &reg.GmailOAuthClientSecret, &p.EncryptedGmailOAuthClientSecret},
 	}
-	return r.cipher.Encrypt(password)
 }
 
 func (r *RuntimeSettingsRepository) encode(value settingsdomain.Config) ([]byte, error) {
 	payload := runtimeSettingsPayload{Config: value}
-	if reg := value.ProviderMuse.Registration; reg != nil && reg.OmniMailPassword != "" {
-		encrypted, err := r.encryptPassword(reg.OmniMailPassword)
-		if err != nil {
-			return nil, err
-		}
+	if reg := value.ProviderMuse.Registration; reg != nil {
 		copy := *reg
-		copy.OmniMailPassword = ""
+		for _, secret := range payload.secrets(&copy) {
+			if *secret.plain == "" {
+				continue
+			}
+			if r.cipher == nil {
+				return nil, errors.New("运行设置未配置凭据加密器")
+			}
+			encrypted, err := r.cipher.Encrypt(*secret.plain)
+			if err != nil {
+				return nil, err
+			}
+			*secret.encrypted, *secret.plain = encrypted, ""
+		}
 		payload.Config.ProviderMuse.Registration = &copy
-		payload.EncryptedOmniMailPassword = encrypted
 	}
 	return json.Marshal(payload)
 }
 
-// Migrate only the secret. Re-encoding Config here would silently discard
-// settings written by newer instances during a rolling upgrade.
-func (r *RuntimeSettingsRepository) migratePassword(ctx context.Context, row runtimeSettingsModel, password string) error {
-	encrypted, err := r.encryptPassword(password)
-	if err != nil {
-		return err
-	}
+// Migrate all legacy fields in one CAS. Re-encoding Config would silently
+// discard settings written by newer instances during a rolling upgrade.
+func (r *RuntimeSettingsRepository) migrateSecrets(ctx context.Context, row runtimeSettingsModel, legacy []settingsSecret) error {
 	var root map[string]any
 	decoder := json.NewDecoder(strings.NewReader(row.ValueJSON))
 	decoder.UseNumber()
@@ -85,12 +94,23 @@ func (r *RuntimeSettingsRepository) migratePassword(ctx context.Context, row run
 		}
 		reg = child
 	}
-	for key := range reg {
-		if strings.EqualFold(key, "OmniMailPassword") {
-			delete(reg, key)
+	for _, secret := range legacy {
+		encrypted, err := r.cipher.Encrypt(*secret.plain)
+		if err != nil {
+			return err
 		}
+		for key := range reg {
+			if strings.EqualFold(key, secret.field) {
+				delete(reg, key)
+			}
+		}
+		for key := range root {
+			if strings.EqualFold(key, secret.key) {
+				delete(root, key)
+			}
+		}
+		root[secret.key] = encrypted
 	}
-	root["encryptedOmniMailPassword"] = encrypted
 	encoded, err := json.Marshal(root)
 	if err != nil {
 		return err
@@ -130,21 +150,45 @@ func (r *RuntimeSettingsRepository) read(ctx context.Context) (settingsdomain.Co
 	if err := json.Unmarshal([]byte(row.ValueJSON), &payload); err != nil {
 		return settingsdomain.Config{}, time.Time{}, 0, false, fmt.Errorf("解析运行设置: %w", err)
 	}
-	reg := payload.Config.ProviderMuse.Registration
-	if payload.EncryptedOmniMailPassword != "" {
-		if reg == nil || r.cipher == nil || reg.OmniMailPassword != "" {
-			return settingsdomain.Config{}, time.Time{}, 0, false, errors.New("OmniMail 密码配置无效或缺少加密器")
-		}
-		reg.OmniMailPassword, err = r.cipher.Decrypt(payload.EncryptedOmniMailPassword)
-		if err != nil {
-			return settingsdomain.Config{}, time.Time{}, 0, false, fmt.Errorf("解密 OmniMail 密码: %w", err)
-		}
-	} else if reg != nil && reg.OmniMailPassword != "" {
-		if err := r.migratePassword(ctx, row, reg.OmniMailPassword); err != nil {
-			return settingsdomain.Config{}, time.Time{}, 0, false, fmt.Errorf("迁移 OmniMail 密码: %w", err)
-		}
+	if err := r.restoreSecrets(ctx, row, &payload); err != nil {
+		return settingsdomain.Config{}, time.Time{}, 0, false, err
 	}
 	return payload.Config, row.UpdatedAt, row.Revision, true, nil
+}
+
+func (r *RuntimeSettingsRepository) restoreSecrets(ctx context.Context, row runtimeSettingsModel, payload *runtimeSettingsPayload) error {
+	reg := payload.Config.ProviderMuse.Registration
+	if reg == nil {
+		if payload.EncryptedOmniMailPassword != "" || payload.EncryptedGmailOAuthClientSecret != "" {
+			return errors.New("运行设置凭据缺少对应的 Muse 配置")
+		}
+		return nil
+	}
+	var legacy []settingsSecret
+	for _, secret := range payload.secrets(reg) {
+		if *secret.plain == "" && *secret.encrypted == "" {
+			continue
+		}
+		if r.cipher == nil {
+			return errors.New("运行设置未配置凭据加密器")
+		}
+		if *secret.plain != "" {
+			if *secret.encrypted != "" {
+				return fmt.Errorf("%s 同时存在明文和密文", secret.field)
+			}
+			legacy = append(legacy, secret)
+			continue
+		}
+		plain, err := r.cipher.Decrypt(*secret.encrypted)
+		if err != nil {
+			return fmt.Errorf("解密 %s: %w", secret.field, err)
+		}
+		*secret.plain = plain
+	}
+	if len(legacy) > 0 {
+		return r.migrateSecrets(ctx, row, legacy)
+	}
+	return nil
 }
 
 func (r *RuntimeSettingsRepository) Save(ctx context.Context, value settingsdomain.Config, expectedRevision uint64) (time.Time, uint64, error) {

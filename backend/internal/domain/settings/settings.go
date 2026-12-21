@@ -19,6 +19,7 @@ const (
 	MinProviderStreamIdleTimeout    = 30 * time.Second
 	MaxProviderStreamIdleTimeout    = 10 * time.Minute
 
+	DefaultMuseMaxPages   = 2
 	DefaultMuseOTPTimeout = 3 * time.Minute
 	DefaultMuseSessionTTL = 20 * time.Minute
 
@@ -26,6 +27,13 @@ const (
 	MinWebFreeVideoDurationCap     = 1
 	MaxWebFreeVideoDurationCap     = 15
 )
+
+func NormalizeMuseMaxPages(value int) int {
+	if value <= 0 {
+		return DefaultMuseMaxPages
+	}
+	return value
+}
 
 func NormalizeWebFreeVideoDurationCap(value int) int {
 	if value < MinWebFreeVideoDurationCap || value > MaxWebFreeVideoDurationCap {
@@ -88,21 +96,25 @@ func NormalizeMuseEmailProvider(value string) string {
 
 // ProviderMuseRegistrationConfig holds editable Muse registration settings.
 type ProviderMuseRegistrationConfig struct {
-	EmailProvider        string
-	OmniMailBaseURL      string
-	OmniMailEmail        string
-	OmniMailPassword     string `json:",omitempty"`
-	OmniMailDomain       string
-	ICloudForwardMailbox string
-	ICloudAccountID      string
-	InviteCodes          []string
-	DefaultLang          string
-	DefaultRegion        string
-	OTPTimeout           time.Duration
-	SessionTTL           time.Duration
-	MaxConcurrent        int
-	FalcoEnabled         bool
-	CaaEnabled           bool
+	EmailProvider          string
+	OmniMailBaseURL        string
+	OmniMailEmail          string
+	OmniMailPassword       string `json:",omitempty"`
+	OmniMailDomain         string
+	ICloudForwardMailbox   string
+	ICloudAccountID        string
+	InviteCodes            []string
+	DefaultLang            string
+	DefaultRegion          string
+	OTPTimeout             time.Duration
+	SessionTTL             time.Duration
+	MaxConcurrent          int
+	BatchMaxEmails         int
+	GmailOAuthClientID     string
+	GmailOAuthClientSecret string `json:",omitempty"`
+	GmailOAuthRedirectURI  string
+	FalcoEnabled           bool
+	CaaEnabled             bool
 }
 
 // ProviderMuseConfig 仅包含可在线编辑的 Muse 参数，订阅接口 ID 由部署配置指定。

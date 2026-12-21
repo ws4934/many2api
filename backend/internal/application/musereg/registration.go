@@ -1,0 +1,306 @@
+package musereg
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
+	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
+	"github.com/chenyme/grok2api/backend/internal/infra/provider"
+	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
+	"github.com/chenyme/grok2api/backend/internal/infra/security"
+	"github.com/chenyme/grok2api/backend/internal/repository"
+)
+
+// Start creates a registration session, resolves the email address and sends the OTP.
+func (s *Service) Start(ctx context.Context, adminID uint64, input StartInput) (SessionView, error) {
+	if adminID == 0 {
+		return SessionView{}, ErrSessionForbidden
+	}
+	proxy, err := s.taskProxy(ctx, input.ProxyProfileID)
+	if err != nil {
+		return SessionView{}, err
+	}
+	return s.startRegistration(ctx, adminID, input, proxy, "")
+}
+
+func (s *Service) startRegistration(ctx context.Context, adminID uint64, input StartInput, proxy museregister.TaskProxy, sessionID string) (SessionView, error) {
+	cfg, registrar := s.snapshot()
+	inviteCodes, err := cfg.resolveInviteCodes(input.InviteMode, input.InviteCodes)
+	if err != nil {
+		return SessionView{}, err
+	}
+	kind := cmp.Or(input.EmailProvider, emailpool.KindGmail)
+	if kind != emailpool.KindGmail {
+		return SessionView{}, InputError("注册仅支持 Gmail 邮箱池")
+	}
+	// Guard against too many concurrent registration sessions on this instance.
+	if err := s.reserveStart(ctx); err != nil {
+		return SessionView{}, err
+	}
+	defer s.releaseStart()
+
+	if input.AutoRebind != nil {
+		follow := *input.AutoRebind
+		follow.EmailProvider = cmp.Or(follow.EmailProvider, cfg.EmailProvider)
+		if follow.AccountID != 0 || follow.EgressNodeID != 0 || follow.ProxyProfileID != nil {
+			return SessionView{}, InputError("自动换绑使用本次注册的账号和代理")
+		}
+		if err := validateRebind(follow, cfg); err != nil {
+			return SessionView{}, err
+		}
+		input.AutoRebind = &follow
+	}
+	if s.pool == nil {
+		return SessionView{}, InputError("邮箱池未初始化")
+	}
+	taskType := ""
+	if sessionID == "" {
+		sessionID = uuid.NewString()
+		taskType = "register"
+	}
+	usedFor := "register:" + sessionID
+	entry, err := s.pool.ClaimRegistrationEmail(ctx, kind, input.EmailPoolID, usedFor)
+	if errors.Is(err, repository.ErrNotFound) {
+		if input.EmailPoolID != 0 {
+			return SessionView{}, InputError("所选邮箱已不可用，请重新选择")
+		}
+		return SessionView{}, InputError("没有可用的 Gmail 邮箱，请先导入或释放邮箱")
+	}
+	if err != nil {
+		return SessionView{}, err
+	}
+	var reg *museregister.RegistrationState
+	if taskType == "register" {
+		if err := s.openRecords(ctx, adminID, proxy, []*batchItem{{SessionID: sessionID, Email: entry.Email}}, false, s.now().Add(cfg.SessionTTL+preflightTTLBuffer)); err != nil {
+			_ = s.settle(usedFor, emailpool.Available, 0, "")
+			return SessionView{}, err
+		}
+	}
+	progress := s.progress(adminID, sessionID)
+	progress("claimed")
+	started := false
+	failure, reason := emailpool.Available, ""
+	defer func() {
+		if started {
+			return
+		}
+		code := reason
+		if reg != nil && reg.OTPSendAttempted {
+			failure, reason = emailpool.Review, "delivery_uncertain"
+		}
+		_ = s.settle(usedFor, failure, 0, reason)
+		step, result := "start_failed", "failed"
+		if errors.Is(ctx.Err(), context.Canceled) {
+			step, result = "cancelled", "cancelled"
+		}
+		s.trace(adminID, sessionID, step, accountdomain.MuseRecordUpdate{Result: result, Finish: true, ErrorCode: code})
+	}()
+	credential, err := s.mailboxCredential(entry, cfg)
+	if err != nil {
+		if msg, ok := err.(InputError); ok {
+			failure, reason = emailpool.Cooldown, "oauth_config"
+			return SessionView{}, msg
+		}
+		failure, reason = emailpool.Invalid, "invalid_credentials"
+		return SessionView{}, InputError("邮箱凭据不可用，请重新导入")
+	}
+	email := entry.Email
+	emailProv, err := emailprovider.New(s.providerConfig(cfg, kind, credential))
+	if err != nil {
+		failure, reason = emailpool.Invalid, "invalid_credentials"
+		return SessionView{}, InputError("邮箱凭据无效，请在邮箱池中重新配置")
+	}
+	prepared, err := emailProv.Prepare(ctx, email, "", usedFor)
+	if err != nil {
+		_ = emailProv.Close()
+		return SessionView{}, err
+	}
+	since := time.Now().Add(-5 * time.Second)
+	baseline, err := emailProv.Baseline(ctx, prepared.Email, prepared.Mailbox)
+	if err != nil {
+		_ = emailProv.Close()
+		if errors.Is(err, emailprovider.ErrAuthorization) {
+			failure, reason = emailpool.Invalid, "authorization_failed"
+		} else if ctx.Err() == nil {
+			failure, reason = emailpool.Cooldown, "mailbox_unavailable"
+		}
+		return SessionView{}, InputError("无法读取 Gmail 收件箱，请检查授权是否有效")
+	}
+	lang := strings.TrimSpace(input.Lang)
+	if lang == "" {
+		lang = cfg.DefaultLang
+	}
+	region := strings.TrimSpace(input.Region)
+	if region == "" {
+		region = cfg.DefaultRegion
+	}
+	reg = registrar.NewRegistration(sessionID, input.IdentityKey, lang, region, proxy)
+	progress("inbox_ready")
+	reg.Progress = progress
+	reg.Email = prepared.Email
+	reg.Mailbox = prepared.Mailbox
+	reg.EmailProvider = emailProv.Name()
+	payload := &sessionPayload{
+		RecordID: sessionID, Reservation: usedFor, PoolID: entry.ID, FollowUp: input.AutoRebind,
+		Baseline: baseline, Since: since, Deadline: s.now().Add(cfg.OTPTimeout),
+		Kind: "register", Reg: reg, Status: "starting", EmailProvider: emailProv.Name(),
+		Profile:     museregister.RegistrationProfile{FirstName: strings.TrimSpace(input.FirstName), LastName: strings.TrimSpace(input.LastName), DateOfBirth: strings.TrimSpace(input.DateOfBirth)},
+		InviteCodes: inviteCodes, CreatedAt: s.now(),
+	}
+	if err := s.pool.ProtectReservation(ctx, usedFor, s.now().Add(cfg.SessionTTL+preflightTTLBuffer)); err != nil {
+		_ = emailProv.Close()
+		return SessionView{}, err
+	}
+	// From here on the selected route is actually being used. Include
+	// connection/start failures even if no interactive session can be created.
+	defer func() {
+		if !started && !errors.Is(ctx.Err(), context.Canceled) {
+			s.recordRegistration(sessionID, reg, false)
+		}
+	}()
+	progress("connecting")
+	startResult, err := registrar.Start(ctx, reg, prepared.Email, discardProviderLog)
+	if err != nil {
+		var re *museregister.RegistrationError
+		if errors.As(err, &re) {
+			reason = re.Code
+		}
+		if errors.Is(err, ErrTaskProxy) {
+			reason = ErrTaskProxy.Code
+		}
+		_ = emailProv.Close()
+		return SessionView{}, err
+	}
+	payload.Status = "auto_waiting"
+	if startResult != nil && (startResult.HasMuseAccount || strings.EqualFold(startResult.Flow, "login")) {
+		_ = emailProv.Close()
+		reason = "already_registered"
+		return SessionView{}, InputError(errorMessages["already_registered"])
+	}
+	if startResult != nil {
+		reg.Flow = startResult.Flow
+		reg.HasMuseAccount = startResult.HasMuseAccount
+	}
+	now := s.now()
+	session := accountdomain.AuthSession{TaskType: taskType,
+		ID: sessionID, Provider: accountdomain.ProviderMuse, AdminID: adminID, Kind: sessionKind,
+		Interval: 2 * time.Second, NextPollAt: now.Add(2 * time.Second), ExpiresAt: now.Add(cfg.SessionTTL).Truncate(time.Microsecond),
+	}
+	if err := s.createSession(ctx, session, payload); err != nil {
+		_ = emailProv.Close()
+		return SessionView{}, err
+	}
+	started = true
+	s.trace(adminID, sessionID, "waiting", accountdomain.MuseRecordUpdate{ExpiresAt: session.ExpiresAt})
+	s.mu.Lock()
+	s.active[sessionID] = struct{}{}
+	s.providers[sessionID] = emailProv
+	s.mu.Unlock()
+	s.startAutoWorker(sessionID, adminID, emailProv, baseline, since, cfg.OTPTimeout)
+	return s.view(session, payload), nil
+}
+
+func (s *Service) confirmRegistration(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload, registrar *museregister.Registrar, code string) (SessionView, error) {
+	result, err := registrar.ConfirmAndComplete(ctx, payload.Reg, code, payload.Profile, payload.InviteCodes, discardProviderLog)
+	if err != nil {
+		var regError *museregister.RegistrationError
+		if errors.As(err, &regError) {
+			payload.ErrorCode = regError.Code
+			if regError.Code == "geo_blocked" || regError.Code == "already_registered" {
+				payload.Status = "blocked"
+			} else {
+				payload.Status = "failed"
+			}
+		} else {
+			payload.Status = "failed"
+			payload.ErrorCode = "muse_registration_failed"
+		}
+		return s.finishSession(ctx, session, payload)
+	}
+	if result.Existing {
+		payload.Status, payload.ErrorCode = "blocked", "already_registered"
+		return s.finishSession(ctx, session, payload)
+	}
+	// Persist the account using the same cookie-jar/credential path as import.
+	encoded, err := json.Marshal(result.Cookies)
+	if err != nil {
+		payload.Status = "failed"
+		payload.ErrorCode = "account_save_failed"
+		return s.finishSession(ctx, session, payload)
+	}
+	hatchSess := strings.TrimSpace(result.HatchSess)
+	if hatchSess == "" {
+		payload.Status = "failed"
+		payload.ErrorCode = "account_save_failed"
+		return s.finishSession(ctx, session, payload)
+	}
+	name := "muse-" + result.VMID
+	if strings.TrimSpace(result.VMID) == "" {
+		name = "muse-" + strings.SplitN(result.Email, "@", 2)[0]
+	}
+	if len(name) > 160 {
+		name = name[:160]
+	}
+	state := map[string]string{"browser": result.IdentityKey, "bound_email": result.Email}
+	if result.FrlAccessToken != "" {
+		state["frl_access_token"] = result.FrlAccessToken
+		state["frl_account_id"] = result.FrlAccountID
+	}
+	if metaJSON := result.MetaCookiesJSON(); metaJSON != "" && metaJSON != "[]" {
+		state["meta_cookies"] = metaJSON
+	}
+	seed := provider.CredentialSeed{
+		Provider: accountdomain.ProviderMuse, AuthType: accountdomain.AuthTypeOAuth,
+		Name: name, Email: result.Email, UserID: result.VMID,
+		SourceKey:   "muse:" + security.HashToken(hatchSess)[:24],
+		AccessToken: string(encoded), RefreshToken: string(encoded),
+		ExpiresAt: result.ExpiresAt, State: state,
+	}
+	id, err := s.accounts.CreateMuseRegistration(ctx, seed, payload.Reservation)
+	if err != nil {
+		payload.Status, payload.ErrorCode = "failed", "account_save_failed"
+		if errors.Is(err, repository.ErrConflict) {
+			payload.Status, payload.ErrorCode = "blocked", "pool_conflict"
+		}
+		return s.finishSession(ctx, session, payload)
+	}
+	s.recordRegistration(session.ID, payload.Reg, true)
+	s.trace(session.AdminID, payload.RecordID, "saved", accountdomain.MuseRecordUpdate{AccountID: id, Result: recordResult(payload.Reg, true)})
+	payload.Reservation = ""
+	payload.AccountID = id
+	payload.Result = &ResultView{
+		Existing: result.Existing, Email: result.Email, FrlAccountID: result.FrlAccountID, VMID: result.VMID,
+		InviteCode: result.InviteCode, OwnInviteCode: result.OwnInviteCode, OwnInviteMaxUses: result.OwnInviteMaxUses,
+		OwnInviteUseCount: result.OwnInviteUseCount, OwnInviteRemaining: result.OwnInviteRemaining,
+		AccountID: id, AccountCreated: true,
+	}
+	if payload.FollowUp != nil {
+		payload.FollowUp.AccountID = id
+		payload.NextSessionID = uuid.NewString()
+		payload.Registered = payload.Result
+		payload.Status = "rebind_pending"
+		payload.Reg = &museregister.RegistrationState{ID: session.ID, Email: result.Email, TaskProxy: payload.Reg.TaskProxy}
+		payload.InviteCodes, payload.Baseline = nil, nil
+		payload.Profile = museregister.RegistrationProfile{}
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := s.saveSession(saveCtx, session, payload); err != nil {
+			return SessionView{}, err
+		}
+		s.trace(session.AdminID, payload.RecordID, "rebind_pending", accountdomain.MuseRecordUpdate{ExpiresAt: s.now().Add(preflightTTLBuffer)})
+		s.cleanupSessionRuntime(session.ID)
+		go s.continueRebind(session.ID, session.AdminID)
+		return s.view(session, payload), nil
+	}
+	payload.Status = "done"
+	return s.finishSession(ctx, session, payload)
+
+}

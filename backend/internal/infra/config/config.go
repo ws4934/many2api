@@ -181,6 +181,11 @@ type MuseRegistrationConfig struct {
 	OTPTimeout           Duration `yaml:"otpTimeout"`
 	SessionTTL           Duration `yaml:"sessionTTL"`
 	MaxConcurrent        int      `yaml:"maxConcurrent"`
+	BatchMaxEmails       int      `yaml:"batchMaxEmails"`
+	// Gmail OAuth app for batch Gmail authorization.
+	GmailOAuthClientID     string `yaml:"gmailOAuthClientID"`
+	GmailOAuthClientSecret string `yaml:"gmailOAuthClientSecret"`
+	GmailOAuthRedirectURI  string `yaml:"gmailOAuthRedirectURI"`
 	// FalcoEnabled/CaaEnabled opt into the optional muse.ai behavior/funnel telemetry.
 	FalcoEnabled bool `yaml:"falcoEnabled"`
 	CaaEnabled   bool `yaml:"caaEnabled"`
@@ -843,8 +848,16 @@ func validateMuseRegistration(reg MuseRegistrationConfig) error {
 			return fmt.Errorf("provider.muse.registration.omnimailBaseURL 无效: %w", err)
 		}
 	}
+	if strings.TrimSpace(reg.GmailOAuthRedirectURI) != "" {
+		if err := ValidateServiceURL(reg.GmailOAuthRedirectURI); err != nil {
+			return fmt.Errorf("provider.muse.registration.gmailOAuthRedirectURI 无效: %w", err)
+		}
+	}
 	if reg.MaxConcurrent < 0 || reg.MaxConcurrent > 16 {
 		return errors.New("provider.muse.registration.maxConcurrent 必须为 0 到 16")
+	}
+	if reg.BatchMaxEmails < 0 || reg.BatchMaxEmails > 200 {
+		return errors.New("provider.muse.registration.batchMaxEmails 必须为 0（默认 20）到 200")
 	}
 	if t := reg.OTPTimeout.Value(); t != 0 && (t < 30*time.Second || t > 15*time.Minute) {
 		return errors.New("provider.muse.registration.otpTimeout 必须为 0 或 30 秒到 15 分钟")
@@ -1039,9 +1052,9 @@ func defaultConfig() Config {
 			Console: ConsoleProviderConfig{BaseURL: "https://console.x.ai", ChatTimeout: Duration(5 * time.Minute), StreamIdleTimeout: Duration(settingsdomain.DefaultConsoleStreamIdleTimeout)},
 			ChatGPT: ChatGPTProviderConfig{OutputTokenLimit: DefaultChatGPTOutputTokenLimit, VisionTokens: DefaultChatGPTVisionTokens},
 			Adobe:   AdobeProviderConfig{SherlockMintAPI: "http://mint:8777", Timeout: Duration(60 * time.Second)},
-			Muse: MuseProviderConfig{BrowserURL: "http://muse-browser:9222", MaxPages: 2, Registration: MuseRegistrationConfig{
+			Muse: MuseProviderConfig{BrowserURL: "http://muse-browser:9222", MaxPages: settingsdomain.DefaultMuseMaxPages, Registration: MuseRegistrationConfig{
 				EmailProvider: "manual", DefaultLang: "en-SG", DefaultRegion: "SG",
-				OTPTimeout: Duration(settingsdomain.DefaultMuseOTPTimeout), SessionTTL: Duration(settingsdomain.DefaultMuseSessionTTL), MaxConcurrent: 2,
+				OTPTimeout: Duration(settingsdomain.DefaultMuseOTPTimeout), SessionTTL: Duration(settingsdomain.DefaultMuseSessionTTL), MaxConcurrent: 2, BatchMaxEmails: 20,
 			}},
 		},
 		Batch: BatchConfig{

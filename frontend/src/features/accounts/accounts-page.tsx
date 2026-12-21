@@ -1,8 +1,8 @@
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useInfiniteQuery, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ClipboardPaste, Download, ExternalLink, FileUp, MoreHorizontal, Pencil, Plus, RefreshCw, RotateCw, Search, TimerOff, Trash2, TriangleAlert } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { ClipboardPaste, Download, ExternalLink, FileUp, MoreHorizontal, Pencil, Plus, RefreshCw, RotateCw, Search, Settings2, TimerOff, Trash2, TriangleAlert, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -25,16 +25,19 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useProviders, type ProviderDTO } from "@/entities/provider/provider-api";
 import { providerIcon } from "@/entities/provider/provider-icon";
 import { orderedProviderIds, providerColor, providerLabel } from "@/entities/provider/provider-presentation";
-import { EmptyState, ErrorState, TableLoadingRow } from "@/shared/components/data-state";
+import { useAuth } from "@/shared/auth/use-auth";
+import { EmptyState, ErrorState, LoadingState, TableLoadingRow } from "@/shared/components/data-state";
 import { DataTableShell } from "@/shared/components/data-table-shell";
 import { DataTableFilters } from "@/shared/components/data-table-filters";
 import { Pagination } from "@/shared/components/pagination";
 import { SortableTableHead } from "@/shared/components/sortable-table-head";
 import { VirtualTableBody } from "@/shared/components/virtual-table-body";
 import { useDebouncedValue } from "@/shared/hooks/use-debounced-value";
+import { preferredOption, readPreference, writePreference } from "@/shared/lib/admin-preferences";
 import { cn } from "@/shared/lib/cn";
 import { formatDateTime, formatNumber } from "@/shared/lib/format";
-import { nextTableSort, type SortOrder, type TableSort } from "@/shared/lib/table-sort";
+import { nextTableSort, type SortOrder } from "@/shared/lib/table-sort";
+import { defaultView, parseMuseView, statusLabels, type AccountView } from "./account-view";
 import {
   cleanupAccounts,
   clearAccountCooldown,
@@ -72,7 +75,7 @@ import { AccountNameCell } from "@/features/accounts/account-name-cell";
 import { accountDisplayName, accountIdentityEmail } from "@/features/accounts/account-identity";
 import { accountEditSchema, accountEgressScopes, accountTaskKey, connectMethods, hasDashboardSource, type AccountEditForm, type AccountFilterId, type AccountTask, type AccountUIContext } from "@/features/accounts/account-ui";
 import { accountUI } from "@/features/accounts/providers";
-import { assignEgressAccounts, listAllEgressNodes, listEgressNodes, listEgressSources, unassignEgressAccounts } from "@/features/settings/settings-api";
+import { assignEgressAccounts, getMuseRuntime, listAllEgressNodes, listEgressNodes, listEgressSources, unassignEgressAccounts } from "@/features/settings/settings-api";
 import { ApiError, isAbortError } from "@/shared/api/client";
 
 type QuotaTask = "sync" | "reset";
@@ -87,20 +90,30 @@ type AccountSelection = {
 };
 
 export function AccountsPage() {
+  const catalog = useProviders();
+  if (catalog.isPending) return <LoadingState />;
+  return <AccountsWorkspace providers={catalog.data ?? []} />;
+}
+
+function AccountsWorkspace({ providers }: { providers: ProviderDTO[] }) {
   const navigate = useNavigate();
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
-  const providers = useProviders().data;
-  const providerIds = orderedProviderIds(providers);
+  const adminId = useAuth().admin?.id;
+  const [params, setParams] = useSearchParams();
+  const providerIds = useMemo(() => orderedProviderIds(providers), [providers]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const quickImportFileInputRef = useRef<HTMLInputElement>(null);
   const quotaSyncAbortRef = useRef<AbortController | null>(null);
   const renewalAbortRef = useRef<AbortController | null>(null);
   const importAbortRef = useRef<AbortController | null>(null);
   const importToastRef = useRef<string | number | null>(null);
-  const [selectedProvider, setSelectedProvider] = useState("");
-  const provider = providerIds.includes(selectedProvider) ? selectedProvider : providerIds[0];
-  const catalogEntry = providers?.find((entry) => entry.id === provider);
+  const provider = useMemo(() => preferredOption(providerIds, params.get("provider"), readPreference(adminId, "accounts.provider")), [adminId, params, providerIds]);
+  useEffect(() => {
+    // A temporary fallback catalog must not overwrite a remembered channel.
+    if (providers.length) writePreference(adminId, "accounts.provider", provider);
+  }, [adminId, provider, providers.length]);
+  const catalogEntry = providers.find((entry) => entry.id === provider);
   const ui = accountUI(provider);
   const { TypeCell, QuotaCell, EditFields, RowMenuItems, BulkActions, Dialogs, AuthHelp } = ui;
   const providerName = providerLabel(provider, providers);
@@ -109,15 +122,19 @@ export function AccountsPage() {
   const egressScopes = accountEgressScopes(provider, ui);
   const [primaryEgressScope, secondaryEgressScope] = egressScopes;
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [museView, setMuseView] = useState(() => parseMuseView(readPreference(adminId, "accounts.muse.view")));
+  const [otherView, setOtherView] = useState(defaultView);
+  const isMuse = provider === "muse";
+  const view = isMuse ? museView : otherView;
+  const { pageSize, statusFilter, sort } = view;
+  const customView = pageSize !== defaultView.pageSize || sort.field !== defaultView.sort.field || sort.order !== defaultView.sort.order;
+  const statusOptions = Object.entries(statusLabels).map(([value, label]) => ({ value, label: t(label) }));
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
   const [filters, setFilters] = useState<Partial<Record<AccountFilterId, string>>>({});
   const [egressFilter, setEgressFilter] = useState("");
   const [egressFilterSelectedLabel, setEgressFilterSelectedLabel] = useState("");
   const [egressFilterOptionsOpen, setEgressFilterOptionsOpen] = useState(false);
   const [egressFilterOptionsSearch, setEgressFilterOptionsSearch] = useState("");
-  const [sort, setSort] = useState<TableSort>({ field: "createdAt", order: "desc" });
   const [selection, setSelection] = useState<AccountSelection>(() => ({ provider: "", ids: new Set() }));
   const [task, setTask] = useState<AccountTask | null>(null);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
@@ -711,11 +728,14 @@ export function AccountsPage() {
   }, [cleanupOpen, cleanupStatusesKey, cleanupTargetsKey, provider, t]);
 
   function changeProvider(value: AccountProvider) {
-    setSelectedProvider(value);
+    if (value === provider) return;
+    const next = new URLSearchParams(params);
+    next.set("provider", value);
+    setParams(next, { replace: true, preventScrollReset: true });
     setPage(1);
     setSelection({ provider: value, ids: new Set() });
     setFilters({});
-    setStatusFilter("");
+    setOtherView((current) => ({ ...current, statusFilter: "" }));
     // A node or subscription narrowing belongs to the previous pool's scope;
     // keep the plain bound filter and drop the target.
     setEgressFilter((current) => (current.includes(":") ? "bound" : current));
@@ -821,9 +841,19 @@ export function AccountsPage() {
     });
   }
 
-  function changeSort(field: string, initialOrder: SortOrder): void {
-    setSort((current) => nextTableSort(current, field, initialOrder));
+  function changeView(changes: Partial<AccountView>) {
+    const next = { ...view, ...changes };
+    if (isMuse) {
+      setMuseView(next);
+      writePreference(adminId, "accounts.muse.view", JSON.stringify(next));
+    } else {
+      setOtherView(next);
+    }
     setPage(1);
+  }
+
+  function changeSort(field: string, initialOrder: SortOrder): void {
+    changeView({ sort: nextTableSort(sort, field, initialOrder) });
   }
 
   const ctx: AccountUIContext = {
@@ -939,11 +969,12 @@ export function AccountsPage() {
 
   return (
     <div className="space-y-5">
-      <header className="flex min-h-8 items-center">
+      <header className="flex min-h-8 flex-wrap items-center gap-2 sm:gap-3">
         <h1 className="text-xl font-medium">{t("accounts.title")}</h1>
+        {isMuse && <MuseRuntimeLink />}
         <p className="sr-only">{t("console.accountsDescription")}</p>
       </header>
-      <section className="grid gap-2 sm:grid-cols-2 xl:grid-cols-[repeat(var(--account-panels),minmax(0,1fr))]" style={{ "--account-panels": providerIds.length + 1 } as CSSProperties}>
+      <section className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-[repeat(var(--account-panels),minmax(0,1fr))]" style={{ "--account-panels": providerIds.length + 1 } as CSSProperties}>
         {providerIds.map((id) => {
           const ProviderIcon = providerIcon(id);
           const counts = summary?.providers[id] ?? { total: 0, available: 0 };
@@ -954,7 +985,7 @@ export function AccountsPage() {
               loading={summaryLoading}
               label={t("accounts.providerAccountCount", { provider: providerLabel(id, providers) })}
               value={summaryUnavailable ? "-" : formatNumber(counts.total, i18n.language, 0)}
-              detail={t("accounts.routableAccountCount", { count: formatNumber(counts.available, i18n.language, 0) })}
+              detail={summaryUnavailable ? "–" : t("accounts.routableAccountCount", { count: formatNumber(counts.available, i18n.language, 0) })}
             />
           );
         })}
@@ -970,8 +1001,8 @@ export function AccountsPage() {
       </section>
       <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Tabs value={provider} onValueChange={changeProvider}>
-            <TabsList>
+          <Tabs value={provider} onValueChange={changeProvider} className="min-w-0">
+            <TabsList className="h-auto max-w-full flex-wrap rounded-2xl">
               {providerIds.map((id) => {
                 const ProviderIcon = providerIcon(id);
                 return (
@@ -1022,21 +1053,21 @@ export function AccountsPage() {
         <DataTableShell
         toolbar={(
           <>
-            <div className="flex w-full items-center gap-2 sm:w-auto">
-              <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+              <div className="relative min-w-28 flex-1 sm:w-56 sm:flex-none">
                 <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                 <Input className="h-8 pl-9 text-xs" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder={t("accounts.search")} aria-label={t("accounts.search")} />
               </div>
-              <DataTableFilters filters={[
+              <DataTableFilters label={isMuse ? t("settingsMuse.localView") : undefined}
+                onResetView={isMuse && customView ? () => {
+                  changeView(defaultView);
+                  setSearch("");
+                  setEgressFilter("");
+                  setEgressFilterSelectedLabel("");
+                } : undefined}
+                filters={[
                 ...(typeOptions ? [{ id: "type", label: t("accountType.label"), value: filters.type ?? "", onChange: (value: string) => setFilter("type", value), options: typeOptions }] : []),
-                { id: "status", label: t("accounts.status"), value: statusFilter, onChange: (value) => { setStatusFilter(value); setPage(1); }, options: [
-                  { value: "active", label: t("accounts.statusActive") },
-                  { value: "disabled", label: t("accounts.statusDisabled") },
-                  { value: "reauthRequired", label: t("accounts.statusReauthRequired") },
-                  { value: "cooldown", label: t("accounts.statusCooldown") },
-                  { value: "waitingReset", label: t("accounts.waitingReset") },
-                  { value: "probing", label: t("accounts.probing") },
-                ] },
+                { id: "status", label: t("accounts.status"), value: statusFilter, onChange: (statusFilter) => changeView({ statusFilter }), options: statusOptions },
                 { id: "egress", label: t("accounts.egressFilter"), value: egressFilter, selectedLabel: egressFilterSelectedLabel || undefined, onChange: (value) => {
                   setEgressFilter(value);
                   setEgressFilterSelectedLabel(value.includes(":")
@@ -1055,6 +1086,11 @@ export function AccountsPage() {
                 ] },
                 ...extraFilters.map((filter) => ({ id: filter.id, label: filter.label, value: filters[filter.id] ?? "", onChange: (value: string) => setFilter(filter.id, value), options: filter.options })),
               ]} />
+              {statusFilter && (
+                <Button variant="outline" className="gap-1.5" onClick={() => changeView({ statusFilter: "" })}>
+                  {statusOptions.find((item) => item.value === statusFilter)?.label}<X className="size-3" />
+                </Button>
+              )}
             </div>
             {selected.size > 0 ? (
               <div className="flex flex-wrap items-center gap-1.5">
@@ -1095,7 +1131,7 @@ export function AccountsPage() {
             ) : null}
           </>
         )}
-        footer={result && result.total > 0 ? <Pagination page={result.page} pageSize={result.pageSize} total={result.total} onPageChange={setPage} onPageSizeChange={(value) => { setPageSize(value); setPage(1); }} /> : undefined}
+        footer={result && result.total > 0 ? <Pagination page={result.page} pageSize={result.pageSize} total={result.total} onPageChange={setPage} onPageSizeChange={(pageSize) => changeView({ pageSize })} /> : undefined}
       >
         {accountsQuery.isError ? <ErrorState message={accountsQuery.error.message} onRetry={() => void accountsQuery.refetch()} /> : null}
         {result && result.items.length === 0 ? <EmptyState /> : null}
@@ -1649,6 +1685,25 @@ function LinkedTargetPicker({ targets, checked, disabled, providers, slot, onTog
   );
 }
 
+function MuseRuntimeLink() {
+  const { t } = useTranslation();
+  const { data, isError, refetch } = useQuery({
+    queryKey: ["settings", "muse-runtime"], queryFn: getMuseRuntime, staleTime: 0, refetchOnWindowFocus: true,
+  });
+  if (isError) {
+    return <Button variant="ghost" onClick={() => void refetch()}><RefreshCw />{t("settingsMuse.retry")}</Button>;
+  }
+  return (
+    <Button asChild variant="secondary" className="gap-2 px-3">
+      <Link to="/settings?tab=muse" title={t("settingsMuse.connection")}>
+        <span className="text-muted-foreground">{t("settingsMuse.global")}</span>
+        {!data ? <Spinner /> : data.mode === "browser" ? t("settingsMuse.browserLimit", { count: data.maxPages }) : t("settingsMuse.protocol")}
+        <Settings2 className="text-muted-foreground" />
+      </Link>
+    </Button>
+  );
+}
+
 function AccountMetricPanel({ icon, label, value, detail, detailItems, loading, tone }: {
   icon: ReactNode;
   label: string;
@@ -1659,9 +1714,9 @@ function AccountMetricPanel({ icon, label, value, detail, detailItems, loading, 
   tone?: string;
 }) {
   return (
-    <div className="min-h-28 rounded-lg bg-card p-4" aria-busy={loading}>
+    <div className="row-span-3 grid min-h-28 grid-rows-subgrid gap-y-0 rounded-lg bg-card p-4" aria-busy={loading}>
       <div className="flex min-h-5 items-center justify-between gap-3">
-        <span className="text-xs text-muted-foreground">{label}</span>
+        <span className="text-xs text-balance text-muted-foreground">{label}</span>
         <span className={cn("flex size-5 items-center justify-center [&_svg]:size-4", tone)}>{icon}</span>
       </div>
       <div className="mt-3 flex min-h-8 items-center text-2xl font-medium tracking-tight tabular-nums">{loading ? <Spinner /> : value}</div>

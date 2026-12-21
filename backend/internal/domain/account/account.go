@@ -598,6 +598,9 @@ type EgressLeaseBlockCursor struct {
 // redirect) bound to the administrator who started it. EncryptedState holds the
 // adapter's opaque challenge state and is never returned to clients.
 type AuthSession struct {
+	TaskType                string `json:",omitempty"`
+	Revision                uint64
+	Finished                bool
 	ID                      string
 	Provider                Provider
 	AdminID                 uint64
@@ -719,4 +722,12 @@ func (b Billing) IsExhausted(minimum float64) bool {
 		return true
 	}
 	return b.CreditUsagePercent >= 100 && (b.OnDemandCap > 0 || b.UsagePeriodType != "")
+}
+
+// MuseTaskRef identifies a resumable task without exposing account data or credentials.
+type MuseTaskRef struct {
+	ID        string    `json:"id"`
+	TaskType  string    `json:"type"`
+	CreatedAt time.Time `json:"createdAt"`
+	Finished  bool      `json:"finished"`
 }

@@ -1,0 +1,163 @@
+import { stateLabel } from "./queries";
+import { AlertCircle, CheckCircle2, Copy, RefreshCw, XCircle } from "lucide-react";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
+import { toast } from "sonner";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Spinner } from "@/components/ui/spinner";
+import { type MuseBatchDTO, type MuseRegistrationSessionDTO } from "@/features/muse-register/muse-register-api";
+
+export function BatchPanel({ batch, error, fetching, cancelling, onCancel, onRefresh }: {
+  batch: MuseBatchDTO | null; error: string; fetching: boolean; cancelling: boolean; onRefresh?: () => void; onCancel: () => void;
+}) {
+  const { t } = useTranslation();
+  const warning = error && (
+    <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">
+      <AlertCircle className="size-4" /><span>{error}</span>
+      {onRefresh && <Button variant="outline" size="sm" disabled={fetching} onClick={onRefresh}>
+        <RefreshCw />{t("museRegister.refreshStatus")}
+      </Button>}
+      {!batch && onRefresh && <Button variant="outline" size="sm" onClick={onCancel} disabled={cancelling}>{t("museRegister.cancel")}</Button>}
+    </div>
+  );
+  if (!batch) return warning || null;
+  const running = batch.state === "running";
+  return (
+    <section className="min-w-0 rounded-xl border border-border/70 bg-card p-4">
+      {warning}
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <RefreshCw className="h-4 w-4 text-primary" />
+        <h2 className="text-sm font-medium">{t("museRegister.batchStatus")}</h2>
+        <Badge variant={batch.state === "failed" ? "destructive" : batch.state === "done" ? "default" : batch.state === "cancelled" ? "outline" : "secondary"}>{stateLabel(batch.state, t)}</Badge>
+        <span className="text-xs text-muted-foreground">{t("museRegister.batchProgress", { completed: batch.completed, total: batch.total, succeeded: batch.succeeded, failed: batch.failed })}</span>
+        {fetching && running ? <Spinner className="ml-auto" /> : null}
+        {running ? <Button variant="outline" size="sm" className="ml-auto" onClick={onCancel} disabled={cancelling}><XCircle />{t("museRegister.cancel")}</Button> : null}
+      </div>
+      <div className="space-y-2">
+        {batch.items.map((item) => (
+          <div key={`${item.index}-${item.email}`} className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-border/60 bg-secondary/15 px-3 py-2 text-xs">
+            <span className="w-6 shrink-0 text-muted-foreground">#{item.index}</span>
+            <span className="min-w-0 flex-1 truncate font-mono">{item.email}</span>
+            <Badge variant="outline">{t(`museRegister.providers.${item.provider}`)}</Badge>
+            <Badge variant={item.state === "done" ? "default" : item.state === "failed" || item.state === "blocked" ? "destructive" : item.state === "cancelled" ? "outline" : "secondary"}>{stateLabel(item.state, t)}</Badge>
+            {item.result?.accountId ? <span className="text-muted-foreground">#{item.result.accountId}</span> : null}
+            {item.errorMessage ? <span className="w-full break-words text-destructive sm:w-auto">{item.errorMessage}</span> : null}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+// Scope the code to the visible prompt. Expiry, cancellation and a session
+// change all unmount the input, including any unsubmitted digits.
+function CodeInput({ busy, pending, onSubmit, onResend }: {
+  busy: boolean;
+  pending: boolean;
+  onSubmit: (code: string) => void;
+  onResend?: () => void;
+}) {
+  const { t } = useTranslation();
+  const [otp, setOtp] = useState("");
+  return (
+    <form onSubmit={(event) => {
+      event.preventDefault();
+      if (!busy && otp) {
+        onSubmit(otp);
+        setOtp("");
+      }
+    }}>
+      <Label htmlFor="muse-reg-otp" className="mb-1.5 block text-xs">{t("museRegister.otpLabel")}</Label>
+      <div className="flex flex-wrap gap-2">
+        <Input className="min-w-24 flex-1" id="muse-reg-otp" value={otp} disabled={busy} autoComplete="off" onChange={(event) => setOtp(event.target.value.replace(/[^0-9]/g, "").slice(0, 8))} placeholder={t("museRegister.otpPlaceholder")} />
+        <Button type="submit" disabled={busy || !otp}>{pending ? <Spinner /> : <CheckCircle2 />}{t("museRegister.submitOtp")}</Button>
+        {onResend ? <Button type="button" variant="outline" onClick={() => { setOtp(""); onResend(); }} disabled={busy}>{t("museRegister.resend")}</Button> : null}
+      </div>
+    </form>
+  );
+}
+
+function InfoRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+  return (
+    <div className="flex min-w-0 items-baseline gap-2">
+      <span className="shrink-0 text-muted-foreground">{label}</span>
+      <span className={mono ? "min-w-0 break-all font-mono" : "min-w-0 break-all"}>{value}</span>
+    </div>
+  );
+}
+
+export function SessionDetails({ session, submitting, pending, onSubmit, onResend }: {
+  session: MuseRegistrationSessionDTO; submitting: boolean; pending: boolean;
+  onSubmit: (code: string) => void; onResend: () => void;
+}) {
+  const { t } = useTranslation();
+  const copy = (value: string) => {
+    void navigator.clipboard?.writeText(value).then(() => toast.success(t("museRegister.copied"))).catch(() => undefined);
+  };
+
+  const result = session.result;
+  const route = session.mailRoute;
+  const channel = route?.delivery === "omnimail" ? (route.source === "icloud" ? "icloud" : "omnimail") : route?.delivery || session.emailProvider || "manual";
+  return (
+    <div className="space-y-3">
+      <div className="grid gap-2 text-xs sm:grid-cols-2">
+        <InfoRow label={t("museRegister.sessionId")} value={session.sessionId} mono />
+        <InfoRow label={t(session.kind === "rebind" ? "museRegister.rebindMethod" : "museRegister.registrationPool")} value={t(`museRegister.providers.${channel}`)} />
+        <InfoRow label={t("museRegister.email")} value={session.email || "-"} />
+        {session.accountId && !result && <InfoRow label={t("museRegister.savedAccountId")} value={String(session.accountId)} mono />}
+        {session.mailbox && session.mailbox !== session.email ? <InfoRow label={t("museRegister.forwardTarget")} value={session.mailbox} /> : null}
+        <InfoRow label={t("museRegister.expiresAt")} value={new Date(session.expiresAt).toLocaleString()} />
+      </div>
+      {(session.state === "awaiting_otp" || session.state === "auto_waiting") ? (
+        <div className="rounded-lg border border-border/70 bg-secondary/25 p-3">
+          {session.state === "auto_waiting" ? (
+            <p className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />{t("museRegister.autoWaiting")}</p>
+          ) : (
+            <CodeInput
+              key={session.sessionId}
+              busy={submitting}
+              pending={pending}
+              onSubmit={onSubmit}
+              onResend={session.kind === "rebind" ? undefined : onResend}
+            />
+          )}
+        </div>
+      ) : null}
+      {session.errorMessage ? (
+        <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <p className="break-words text-sm">{session.errorMessage}</p>
+        </div>
+      ) : null}
+      {session.state === "done" && result ? (
+        <div className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs">
+          <p className="flex items-center gap-2 font-medium text-primary"><CheckCircle2 className="h-4 w-4" />{t(session.kind === "rebind" ? "museRegister.rebindDone" : "museRegister.resultTitle")}</p>
+          {result.oldEmail ? <InfoRow label={t("museRegister.oldEmail")} value={result.oldEmail} /> : null}
+          {result.newEmail ? <InfoRow label={t("museRegister.newEmail")} value={result.newEmail} /> : null}
+          {result.boundEmail ? <InfoRow label={t("museRegister.boundEmail")} value={result.boundEmail} mono /> : <InfoRow label={t("museRegister.email")} value={result.email} />}
+          {result.frlAccountId ? <InfoRow label="Account ID" value={result.frlAccountId} mono /> : null}
+          {result.vmId ? <InfoRow label="VM ID" value={result.vmId} mono /> : null}
+          {result.accountId ? <InfoRow label={t("museRegister.savedAccountId")} value={String(result.accountId)} mono /> : null}
+          {result.inviteCode ? <InfoRow label={t("museRegister.redeemedCode")} value={result.inviteCode} mono /> : null}
+          {result.ownInviteCode ? (
+            <div className="flex items-center gap-2">
+              <span className="text-muted-foreground">{t("museRegister.ownInviteCode")}</span>
+              <code className="rounded bg-secondary/70 px-1.5 py-0.5 font-mono">{result.ownInviteCode}</code>
+              <span className="text-muted-foreground">{t("museRegister.ownInviteQuota", { used: result.ownInviteUseCount ?? 0, max: result.ownInviteMaxUses ?? 0, remaining: result.ownInviteRemaining ?? 0 })}</span>
+              <Button variant="ghost" size="sm" onClick={() => copy(result.ownInviteCode as string)}><Copy />{t("museRegister.copy")}</Button>
+            </div>
+          ) : null}
+          <div className="pt-1"><Button asChild variant="outline" size="sm"><Link to="/accounts?provider=muse">{t("museRegister.viewAccounts")}</Link></Button></div>
+        </div>
+      ) : null}
+      <div>
+        <p className="mb-1.5 text-xs text-muted-foreground">{t("museRegister.logs")}</p>
+        <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border/70 bg-secondary/25 p-3 font-mono text-[11px] leading-5">{session.logs?.length ? session.logs.join("\n") : t("museRegister.noLogs")}</pre>
+      </div>
+    </div>
+  );
+}

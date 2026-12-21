@@ -2,11 +2,41 @@ package settings
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	settingsapp "github.com/chenyme/grok2api/backend/internal/application/settings"
+	"github.com/chenyme/grok2api/backend/internal/infra/config"
+	"github.com/gin-gonic/gin"
 )
+
+func TestMuseRuntimeOnlyReturnsActiveConnection(t *testing.T) {
+	for _, tc := range []struct {
+		browser bool
+		want    string
+	}{
+		{false, `{"mode":"protocol"}`},
+		{true, `{"mode":"browser","maxPages":4}`},
+	} {
+		var cfg config.Config
+		cfg.Provider.Muse = config.MuseProviderConfig{UseBrowser: tc.browser, BrowserURL: "http://internal:9222", MaxPages: 4}
+		service := settingsapp.NewService(cfg, time.Time{}, 1, nil, nil, nil)
+		router := gin.New()
+		NewHandler(service).Register(router.Group("/admin"))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/admin/settings/muse/runtime", nil))
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "private, no-store" || w.Body.String() != `{"data":`+tc.want+`}` {
+			t.Fatalf("unexpected runtime: %d %s", w.Code, w.Body.String())
+		}
+		data, err := json.Marshal(newSettingsResponse(service.Get()).MuseRuntime)
+		if err != nil || string(data) != tc.want {
+			t.Fatalf("settings snapshot: %s (%v)", data, err)
+		}
+	}
+}
 
 func TestSettingsDTOExcludesBrowserIdentityFields(t *testing.T) {
 	data, err := json.Marshal(settingsConfigDTO{})
@@ -175,17 +205,59 @@ func TestImageWaitRoundTrip(t *testing.T) {
 	}
 }
 
+func TestMuseBindingsExposeOnlyServiceMetadata(t *testing.T) {
+	var cfg config.Config
+	reg := &cfg.Provider.Muse.Registration
+	reg.OmniMailEmail, reg.OmniMailPassword = "demo@example.test", "synthetic-password"
+	reg.GmailOAuthClientID, reg.GmailOAuthClientSecret = "sample", "synthetic-secret"
+	reg.InviteCodes = []string{"synthetic-invite"}
+	router := gin.New()
+	NewHandler(settingsapp.NewService(cfg, time.Time{}, 42, nil, nil, nil)).Register(router.Group("/admin"))
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/admin/settings/muse/credentials", nil))
+	var out struct{ Data map[string]any }
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "private, no-store" ||
+		json.Unmarshal(w.Body.Bytes(), &out) != nil || len(out.Data) != 7 || out.Data["revision"] != "42" ||
+		out.Data["omnimailPasswordConfigured"] != true || out.Data["gmailOAuthClientSecretConfigured"] != true ||
+		strings.Contains(w.Body.String(), "synthetic-") {
+		t.Fatal("expected a private, redacted service-only response")
+	}
+}
+
+func TestMuseCredentialWriteRequiresBindingAndRevision(t *testing.T) {
+	service := settingsapp.NewService(config.Config{}, time.Time{}, 3, nil, nil, nil)
+	router := gin.New()
+	NewHandler(service).Register(router.Group("/admin"))
+	for _, tc := range []struct {
+		body   string
+		status int
+	}{
+		{`{"identity":"","endpoint":"","clearSecret":true}`, http.StatusBadRequest},
+		{`{"revision":"3","secret":"synthetic-marker"}`, http.StatusBadRequest},
+		{`{"revision":"2","identity":"","endpoint":"","secret":"synthetic-marker"}`, http.StatusConflict},
+	} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/admin/settings/muse/credentials/omnimail", strings.NewReader(tc.body)))
+		if w.Code != tc.status || w.Header().Get("Cache-Control") != "private, no-store" || strings.Contains(w.Body.String(), "synthetic-marker") {
+			t.Fatalf("unexpected response: %d %s", w.Code, w.Body.String())
+		}
+	}
+}
+
 func TestMusePasswordNeverReturned(t *testing.T) {
 	var dto settingsConfigDTO
-	if err := json.Unmarshal([]byte(`{"providerMuse":{"registration":{"omnimailPassword":"synthetic-marker","omnimailPasswordConfigured":true}}}`), &dto); err != nil {
+	if err := json.Unmarshal([]byte(`{"providerMuse":{"registration":{"omnimailPassword":"synthetic-marker","omnimailPasswordConfigured":true,"gmailOAuthClientSecret":"gmail-marker","gmailOAuthClientSecretConfigured":true}}}`), &dto); err != nil {
 		t.Fatal(err)
 	}
 	input := dto.toApplication()
-	if reg := input.ProviderMuse.Registration; reg.OmniMailPassword != "synthetic-marker" || reg.OmniMailPasswordConfigured {
+	if reg := input.ProviderMuse.Registration; reg.OmniMailPassword != "synthetic-marker" || reg.OmniMailPasswordConfigured ||
+		reg.GmailOAuthClientSecret != "gmail-marker" || reg.GmailOAuthClientSecretConfigured {
 		t.Fatal("lost password or trusted a client-supplied configured flag")
 	}
 	out, err := json.Marshal(newSettingsResponse(settingsapp.Snapshot{Config: input}))
-	if err != nil || strings.Contains(string(out), "synthetic-marker") || strings.Contains(string(out), `"omnimailPassword":`) || !strings.Contains(string(out), `"omnimailPasswordConfigured":true`) {
-		t.Fatal("password must be write-only", err)
+	if err != nil || strings.Contains(string(out), "-marker") || strings.Contains(string(out), `"omnimailPassword":`) ||
+		strings.Contains(string(out), `"gmailOAuthClientSecret":`) || !strings.Contains(string(out), `"omnimailPasswordConfigured":true`) ||
+		!strings.Contains(string(out), `"gmailOAuthClientSecretConfigured":true`) {
+		t.Fatal("credentials must be write-only", err)
 	}
 }

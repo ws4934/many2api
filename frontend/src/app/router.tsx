@@ -1,13 +1,12 @@
 import { Navigate, createBrowserRouter } from "react-router-dom";
 
 import { AnonymousBoundary, AuthBoundary } from "@/app/auth-boundary";
-import { DeferredAccountsPage, DeferredApiDocsPage, DeferredAppShell, DeferredClientKeysPage, DeferredCreativeConsolePage, DeferredDashboardPage, DeferredGalleryPage, DeferredMediaJobsPage, DeferredModelsPage, DeferredMuseRegisterPage, DeferredQualityGuardPage, DeferredRequestAuditsPage, DeferredSettingsPage, DeferredSystemLogsPage } from "@/app/deferred-pages";
-import { LoginPage } from "@/features/auth/login-page";
+import { DeferredAccountsPage, DeferredApiDocsPage, DeferredAppShell, DeferredClientKeysPage, DeferredCreativeConsolePage, DeferredDashboardPage, DeferredGalleryPage, DeferredLoginPage, DeferredMediaJobsPage, DeferredModelsPage, DeferredMuseRegisterPage, DeferredQualityGuardPage, DeferredRequestAuditsPage, DeferredSettingsPage, DeferredSystemLogsPage } from "@/app/deferred-pages";
 
 export const router = createBrowserRouter([
   {
     element: <AnonymousBoundary />,
-    children: [{ path: "/login", element: <LoginPage /> }],
+    children: [{ path: "/login", element: <DeferredLoginPage /> }],
   },
   {
     element: <AuthBoundary />,
@@ -18,6 +17,7 @@ export const router = createBrowserRouter([
           { index: true, element: <Navigate to="/dashboard" replace /> },
           { path: "/dashboard", element: <DeferredDashboardPage /> },
           { path: "/accounts", element: <DeferredAccountsPage /> },
+          { path: "/credentials", element: <Navigate to="/settings?tab=muse" replace /> },
           { path: "/muse-register", element: <DeferredMuseRegisterPage /> },
           { path: "/models", element: <DeferredModelsPage /> },
           { path: "/creative-console", element: <DeferredCreativeConsolePage /> },

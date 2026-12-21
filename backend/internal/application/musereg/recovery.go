@@ -1,0 +1,187 @@
+package musereg
+
+import (
+	"context"
+	"time"
+
+	"github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
+	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
+)
+
+type taskQueue interface {
+	Due(context.Context, time.Time, []string) ([]account.AuthSession, error)
+}
+
+// Called with s.mu held. Standalone service tests have no application loop.
+func (s *Service) workerContext() context.Context {
+	if s.background != nil {
+		return s.background
+	}
+	return context.Background()
+}
+
+func (s *Service) Run(ctx context.Context) {
+	s.mu.Lock()
+	s.background = ctx
+	s.mu.Unlock()
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		if err := s.recoverTasks(ctx); err != nil && ctx.Err() == nil {
+			s.logger.Error("muse_task_recovery_failed")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Service) recoverTasks(ctx context.Context) error {
+	now := s.now()
+	if err := s.pool.ExpireReservations(ctx, now); err != nil {
+		return err
+	}
+	if store, ok := s.sessions.(recordStore); ok {
+		if err := store.ExpireRecords(ctx, now); err != nil {
+			s.logger.Error("muse_record_expiry_failed")
+		}
+	}
+	queue, ok := s.sessions.(taskQueue)
+	if !ok {
+		return nil
+	}
+	s.mu.Lock()
+	running := make([]string, 0, len(s.cancels)+len(s.batchCancels))
+	for id := range s.cancels {
+		running = append(running, id)
+	}
+	for id := range s.batchCancels {
+		running = append(running, id)
+	}
+	s.mu.Unlock()
+	due, err := queue.Due(ctx, now, running)
+	if err != nil {
+		return err
+	}
+	for _, row := range due {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if row.Kind == batchKind {
+			s.runBatch(row.ID, row.AdminID)
+			continue
+		}
+		session, p, err := s.loadSession(ctx, row.ID, row.AdminID)
+		if err != nil {
+			continue
+		}
+		switch p.Status {
+		case "auto_waiting":
+			s.resumeMailbox(ctx, session, p)
+		case "rebind_pending":
+			go s.continueRebind(row.ID, row.AdminID)
+		case "rebind_starting":
+			// Never repeat a contact mutation. A committed child can be reattached.
+			if child, err := s.Get(ctx, p.NextSessionID, row.AdminID); err == nil && child.Kind == "rebind" && child.AccountID == p.AccountID {
+				p.Status, p.Result = "done", p.Registered
+				_, _ = s.finishSession(ctx, session, p)
+			} else if s.now().Sub(p.UpdatedAt) > 3*time.Minute {
+				p.Status, p.ErrorCode = "failed", "followup_failed"
+				_, _ = s.finishSession(ctx, session, p)
+			}
+		case "confirming", "resending":
+			if now.Sub(p.UpdatedAt) > 5*time.Minute {
+				p.Status, p.ErrorCode = "failed", "interrupted"
+				_, _ = s.finishSession(ctx, session, p)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Service) resumeMailbox(ctx context.Context, session account.AuthSession, p *sessionPayload) {
+	remaining := p.Deadline.Sub(s.now())
+	if remaining <= 0 {
+		s.failSession(session.ID, session.AdminID, "otp_timeout")
+		return
+	}
+	cfg, _ := s.snapshot()
+	credential := ""
+	if p.EmailProvider == emailpool.KindGmail {
+		entry, err := s.pool.GetPoolEntry(ctx, p.PoolID)
+		if err != nil {
+			return
+		}
+		if entry.Email != p.Reg.Email || entry.UsedFor != p.Reservation || entry.State(s.now()) != emailpool.Reserved {
+			s.failSession(session.ID, session.AdminID, "pool_conflict")
+			return
+		}
+		credential, err = s.mailboxCredential(entry, cfg)
+		if err != nil {
+			return
+		}
+	}
+	prov, err := emailprovider.New(s.providerConfig(cfg, p.EmailProvider, credential))
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	if s.cancels[session.ID] != nil {
+		s.mu.Unlock()
+		_ = prov.Close()
+		return
+	}
+	s.providers[session.ID] = prov
+	s.active[session.ID] = struct{}{}
+	s.mu.Unlock()
+	s.progress(session.AdminID, p.RecordID)("resumed")
+	s.startAutoWorker(session.ID, session.AdminID, prov, p.Baseline, p.Since, remaining)
+}
+
+func (s *Service) continueRebind(id string, adminID uint64) {
+	unlock := s.sessionLock(id)
+	defer unlock()
+	s.mu.Lock()
+	ctx, cancel := context.WithTimeout(s.workerContext(), 2*time.Minute)
+	s.mu.Unlock()
+	defer cancel()
+	session, p, err := s.loadSession(ctx, id, adminID)
+	if err != nil || p.Status != "rebind_pending" || p.FollowUp == nil || p.Registered == nil {
+		return
+	}
+	if !p.Registered.AccountCreated || p.Registered.Existing || p.AccountID == 0 || p.AccountID != p.FollowUp.AccountID || p.Reg.TaskProxy == nil || p.NextSessionID == "" {
+		p.Status, p.ErrorCode = "failed", "followup_failed"
+		_, _ = s.finishSession(ctx, session, p)
+		return
+	}
+	p.Status = "rebind_starting"
+	if err := s.saveSession(ctx, session, p); err != nil {
+		return
+	}
+	p.FollowUp.recordID = id
+	_, err = s.startRebind(ctx, adminID, *p.FollowUp, p.NextSessionID, p.Reg.TaskProxy)
+	if err != nil {
+		p.Status, p.ErrorCode = "failed", "followup_failed"
+	} else {
+		p.Status, p.Result = "done", p.Registered
+	}
+	if _, err := s.finishSession(ctx, session, p); err != nil {
+		s.logger.Error("muse_followup_checkpoint_failed")
+	}
+}
+
+func (s *Service) Recent(ctx context.Context, adminID uint64) ([]account.MuseTaskRef, error) {
+	if adminID == 0 {
+		return nil, ErrSessionForbidden
+	}
+	store, ok := s.sessions.(interface {
+		Recent(context.Context, uint64, time.Time) ([]account.MuseTaskRef, error)
+	})
+	if !ok {
+		return []account.MuseTaskRef{}, nil
+	}
+	return store.Recent(ctx, adminID, s.now())
+}

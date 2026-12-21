@@ -40,6 +40,7 @@ func (s *Service) sealSession(session *accountdomain.AuthSession, p *sessionPayl
 		session.Kind != sessionKind || !p.matches(*session) {
 		return ErrSessionStorage
 	}
+	session.Finished = terminal(p.Status)
 	p.UpdatedAt = now
 	p.stripPrivateData()
 	p.recordEvent()
@@ -81,6 +82,7 @@ func (s *Service) loadSession(ctx context.Context, sessionID string, adminID uin
 	if err := json.Unmarshal([]byte(plain), &payload); err != nil || !payload.matches(session) {
 		return accountdomain.AuthSession{}, nil, ErrSessionStorage
 	}
+	payload.revision = session.Revision
 	payload.stripPrivateData()
 	return session, &payload, nil
 }
@@ -89,12 +91,14 @@ func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSes
 	if err := s.sealSession(&session, payload); err != nil {
 		return err
 	}
+	session.Revision = payload.revision
 	if err := s.sessions.Update(ctx, session); err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
 			return ErrSessionNotFound
 		}
 		return ErrSessionStorage
 	}
+	payload.revision++
 	return nil
 }
 

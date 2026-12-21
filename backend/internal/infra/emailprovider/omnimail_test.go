@@ -2,8 +2,10 @@ package emailprovider
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -68,6 +70,42 @@ func (p *poolStub) IsEmailPoolUsed(_ context.Context, kind, email string) (bool,
 	entry, ok := p.entries[p.key(kind, email)]
 	return ok && entry.Status == emailpool.StatusUsed, nil
 }
+func (p *poolStub) ReleaseEmailPoolByID(_ context.Context, id uint64) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for k, entry := range p.entries {
+		if entry.ID == id {
+			entry.Status = emailpool.StatusUnused
+			entry.UsedAt = nil
+			entry.UsedFor = ""
+			p.entries[k] = entry
+		}
+	}
+	return nil
+}
+func (p *poolStub) ReleaseEmailPoolByEmail(_ context.Context, email string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for k, entry := range p.entries {
+		if entry.Email == strings.ToLower(strings.TrimSpace(email)) {
+			entry.Status = emailpool.StatusUnused
+			entry.UsedAt = nil
+			entry.UsedFor = ""
+			p.entries[k] = entry
+		}
+	}
+	return nil
+}
+func (p *poolStub) DeleteEmailPoolEntry(_ context.Context, id uint64) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for k, entry := range p.entries {
+		if entry.ID == id {
+			delete(p.entries, k)
+		}
+	}
+	return nil
+}
 
 func TestOmniMailDomainPrepareAndWaitOTP(t *testing.T) {
 	var addedMailbox string
@@ -106,7 +144,7 @@ func TestOmniMailDomainPrepareAndWaitOTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(prepared.Email, "muse") || !strings.HasSuffix(prepared.Email, "@vlcase.com") || prepared.Mailbox != prepared.Email {
+	if !strings.HasPrefix(prepared.Email, "muse") || (!strings.HasSuffix(prepared.Email, "@vlcase.com") && !strings.HasSuffix(prepared.Email, "@vovcase.com")) || prepared.Mailbox != prepared.Email {
 		t.Fatalf("prepared = %#v", prepared)
 	}
 	if prepared.Email != addedMailbox {
@@ -213,5 +251,251 @@ func TestOmniMailCloseDiscardsLateResponse(t *testing.T) {
 	}
 	if err := provider.ensureLogin(t.Context()); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("closed provider accepted reuse: %v", err)
+	}
+}
+
+func TestOmniMailSupportsEmailForLoginAutoOTP(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/auth/token":
+			_, _ = w.Write([]byte(`{"accessToken":"tok","expiresIn":900}`))
+		case "/api/domains":
+			_, _ = w.Write([]byte(`{"domains":[{"name":"vlcase.com","isActive":true},{"name":"disabled.com","isActive":false}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	domainProvider, err := New(Config{Provider: "omnimail", OmniMailBaseURL: server.URL, OmniMailEmail: "a@example.com", OmniMailPassword: "pw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checker := domainProvider.(interface {
+		SupportsEmail(context.Context, string) (bool, error)
+	})
+	for _, tc := range []struct {
+		email string
+		want  bool
+	}{{"a@vlcase.com", true}, {"A@VLCASE.COM", true}, {"a@disabled.com", false}, {"a@other.com", false}, {"a@icloud.com", false}} {
+		got, err := checker.SupportsEmail(context.Background(), tc.email)
+		if err != nil || got != tc.want {
+			t.Fatalf("SupportsEmail(%q) = %v, %v want %v", tc.email, got, err, tc.want)
+		}
+	}
+	_ = domainProvider.Close()
+	icloudProvider, err := New(Config{Provider: "icloud", OmniMailBaseURL: server.URL, OmniMailEmail: "a@example.com", OmniMailPassword: "pw", ICloudForward: "ws4934@vlcase.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer icloudProvider.Close()
+	icloudChecker := icloudProvider.(interface {
+		SupportsEmail(context.Context, string) (bool, error)
+	})
+	if ok, err := icloudChecker.SupportsEmail(context.Background(), "alias@icloud.com"); err != nil || !ok {
+		t.Fatalf("icloud SupportsEmail = %v, %v", ok, err)
+	}
+}
+
+func TestOmniMailDomainSelection(t *testing.T) {
+	var added atomic.Int32
+	var reject atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/auth/token":
+			_, _ = w.Write([]byte(`{"accessToken":"tok","expiresIn":900}`))
+		case "/api/domains":
+			_, _ = w.Write([]byte(`{"domains":[{"name":"vlcase.com","isActive":true},{"name":"vovcase.com","isActive":true},{"name":"off.com","isActive":false}]}`))
+		case "/api/mailboxes":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			addr, _ := body["address"].(string)
+			added.Add(1)
+			if !strings.HasSuffix(addr, "@vlcase.com") && !strings.HasSuffix(addr, "@vovcase.com") {
+				t.Error("created mailbox on inactive or unknown domain")
+			}
+			if reject.Load() {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			_, _ = w.Write([]byte(`{"mailbox":{}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	prepare := func(domain string) (Prepared, error) {
+		provider := NewOmniMailProvider(Config{OmniMailBaseURL: server.URL, OmniMailEmail: "a@example.com", OmniMailPassword: "pw", OmniMailDomain: domain}, "domain")
+		defer provider.Close()
+		return provider.Prepare(t.Context(), "", "", "rebind:test")
+	}
+	for _, domain := range []string{"off.com", "absent.com"} {
+		if _, err := prepare(domain); !errors.Is(err, ErrDomainUnavailable) || added.Load() != 0 {
+			t.Fatal("invalid selection fell back to another domain", err)
+		}
+	}
+	fixed, err := prepare(" VOVCASE.COM ")
+	if err != nil || !strings.HasSuffix(fixed.Email, "@vovcase.com") || fixed.Email != fixed.Mailbox {
+		t.Fatal("wrong fixed domain", err)
+	}
+	reject.Store(true)
+	if _, err := prepare("vlcase.com"); err == nil || added.Load() != 2 {
+		t.Fatal("fixed domain should only attempt the selected domain")
+	}
+	if _, err := prepare(""); err == nil || added.Load() != 4 {
+		t.Fatal("random choice should try each active domain on failure")
+	}
+	reject.Store(false)
+	random, err := prepare("")
+	if err != nil || random.Email == "" || random.Email != random.Mailbox {
+		t.Fatal("could not allocate a random mailbox", err)
+	}
+}
+
+func TestGmailProviderFetchesOTPWithAccessToken(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/gmail/v1/users/me/messages":
+			if r.Header.Get("Authorization") != "Bearer ya29.test" {
+				t.Errorf("auth = %q", r.Header.Get("Authorization"))
+			}
+			_, _ = w.Write([]byte(`{"messages":[{"id":"m1"}]}`))
+		case "/gmail/v1/users/me/messages/m1":
+			body := base64.RawURLEncoding.EncodeToString([]byte("Your confirmation code is 246810"))
+			payload, _ := json.Marshal(map[string]any{
+				"internalDate": fmt.Sprintf("%d", time.Now().UnixMilli()), "snippet": "Your confirmation code",
+				"payload": map[string]any{"headers": []map[string]any{{"name": "Subject", "value": "Your confirmation code"}, {"name": "From", "value": "Muse <noreply@muse.ai>"}}, "body": map[string]any{"data": body}, "mimeType": "text/plain"},
+			})
+			_, _ = w.Write(payload)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	provider, err := NewGmailProvider(Config{Provider: "gmail", EmailCredential: "ya29.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := provider.(*GmailProvider)
+	g.apiBase = server.URL
+	g.client = server.Client()
+	prepared, err := g.Prepare(context.Background(), "user@gmail.com", "", "test")
+	if err != nil || prepared.Email != "user@gmail.com" {
+		t.Fatalf("Prepare = %#v err=%v", prepared, err)
+	}
+	code, _, err := g.WaitOTP(context.Background(), "user@gmail.com", "", map[string]struct{}{"old": {}}, time.Now().Add(-time.Minute), 2*time.Second, 50*time.Millisecond, "", "")
+	if err != nil || code != "246810" {
+		t.Fatalf("WaitOTP = %q err=%v", code, err)
+	}
+}
+
+func TestICloudRelayProviderFetchesOTP(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		if n == 1 {
+			_, _ = w.Write([]byte(`<html>old mail</html>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<html><div class="subject">Muse confirmation code</div><pre>Your confirmation code is 135790</pre></html>`))
+	}))
+	defer server.Close()
+	provider, err := NewICloudRelayProvider(Config{Provider: "icloud_relay", EmailCredential: server.URL + "/pickup/token/user@icloud.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := provider.Baseline(context.Background(), "user@icloud.com", "")
+	if err != nil || len(baseline) != 1 {
+		t.Fatalf("Baseline = %#v err=%v", baseline, err)
+	}
+	code, _, err := provider.WaitOTP(context.Background(), "user@icloud.com", "", baseline, time.Now().Add(-time.Minute), 2*time.Second, 50*time.Millisecond, "", "")
+	if err != nil || code != "135790" {
+		t.Fatalf("WaitOTP = %q err=%v", code, err)
+	}
+}
+
+func TestBatchLineValidation(t *testing.T) {
+	// batch parser lives in application/musereg; provider factory validation here.
+	if _, err := NewGmailProvider(Config{Provider: "gmail", EmailCredential: "bad"}); err == nil {
+		t.Fatal("invalid gmail credential accepted")
+	}
+	if _, err := NewGmailProvider(Config{Provider: "gmail", EmailCredential: "cid----secret----refresh"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewICloudRelayProvider(Config{Provider: "icloud_relay", EmailCredential: "not-a-url"}); err == nil {
+		t.Fatal("invalid icloud relay accepted")
+	}
+}
+
+func (p *poolStub) SaveEmailPoolCredential(_ context.Context, value emailpool.Entry) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	k := p.key(value.Kind, value.Email)
+	existing, ok := p.entries[k]
+	if ok {
+		existing.Provider = value.Provider
+		existing.Domain = value.Domain
+		existing.Metadata = value.Metadata
+		p.entries[k] = existing
+		return nil
+	}
+	value.Email = strings.ToLower(strings.TrimSpace(value.Email))
+	value.Status = emailpool.StatusUnused
+	p.entries[k] = value
+	return nil
+}
+
+func TestOmniMailForwardedAliasUsesExactRecipientAndDestination(t *testing.T) {
+	const alias = "private@icloud.com"
+	const destination = "owner@example.org"
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/auth/token":
+			_, _ = io.WriteString(w, `{"accessToken":"fixture","expiresIn":900}`)
+		case "/api/messages":
+			q := r.URL.Query()
+			if q.Get("mailbox") != destination || q.Get("recipient") != alias || q.Get("folder") != "inbox" {
+				t.Error("forwarded mail must be scoped to the destination and original address")
+			}
+			if polls.Add(1) == 1 {
+				_, _ = io.WriteString(w, `{"messages":[]}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"messages":[{"id":"one","recipients":["other@icloud.com"],"preview":"code 123456"},{"id":"two","recipients":["other@icloud.com"]}]}`)
+		case "/api/messages/one":
+			_, _ = io.WriteString(w, `{"message":{"recipients":["other@icloud.com"],"text":"code 123456"}}`)
+		case "/api/messages/two":
+			_, _ = io.WriteString(w, `{"message":{"recipients":["other@icloud.com"],"cc":["private@icloud.com"],"text":"code 654321"}}`)
+		default:
+			t.Errorf("existing aliases must not require an Apple account lookup: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	p, err := New(Config{Provider: "icloud", OmniMailBaseURL: server.URL, OmniMailEmail: "test@example.org", OmniMailPassword: "test", ICloudForward: destination})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	ctx := t.Context()
+	address, err := p.Prepare(ctx, alias, "", "rebind:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := p.Baseline(ctx, address.Email, address.Mailbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _, err := p.WaitOTP(ctx, address.Email, address.Mailbox, baseline, time.Now(), time.Second, time.Millisecond*10, "", "")
+	if err != nil || code != "654321" {
+		t.Fatal("did not select the matching forwarded message", err)
 	}
 }

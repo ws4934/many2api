@@ -53,8 +53,16 @@ func TestRedisSessionStorageIsolation(t *testing.T) {
 	if err := service.sessions.Update(ctx, other); !errors.Is(err, repository.ErrConflict) {
 		t.Fatalf("expiry extension returned %v", err)
 	}
+	stale, before, err := service.loadSession(ctx, session.ID, session.AdminID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := service.Cancel(ctx, session.ID, session.AdminID); err != nil {
 		t.Fatal(err)
+	}
+	before.Status = "confirming"
+	if err := service.saveSession(ctx, stale, before); err == nil {
+		t.Fatal("redis accepted stale session")
 	}
 	stored, err := service.sessions.Get(ctx, session.ID, service.now())
 	if err != nil || !stored.ExpiresAt.Equal(session.ExpiresAt) {
