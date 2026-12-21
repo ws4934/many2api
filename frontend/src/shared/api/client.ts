@@ -5,13 +5,15 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly requestId?: string;
+  readonly details?: unknown;
 
-  constructor(status: number, code: string, message: string, requestId?: string) {
+  constructor(status: number, code: string, message: string, requestId?: string, details?: unknown) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.requestId = requestId;
+    this.details = details;
   }
 }
 
@@ -56,7 +58,7 @@ async function parseResponse<T>(response: Response, decode: ApiDecoder<T>): Prom
   if (!response.ok) {
     const error = readErrorEnvelope(payload);
     const code = error.code ?? "requestFailed";
-    throw new ApiError(response.status, code, localizedErrorMessage(code, error.message ?? `HTTP ${response.status}`), error.requestId);
+    throw new ApiError(response.status, code, localizedErrorMessage(code, error.message ?? `HTTP ${response.status}`), error.requestId, error.details);
   }
   if (!isRecord(payload) || !("data" in payload)) {
     throw invalidResponse(response.status);
@@ -72,11 +74,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function readErrorEnvelope(payload: unknown): { code?: string; message?: string; requestId?: string } {
+function readErrorEnvelope(payload: unknown): { code?: string; message?: string; requestId?: string; details?: unknown } {
   if (!isRecord(payload) || !isRecord(payload.error)) return {};
   return {
     code: typeof payload.error.code === "string" ? payload.error.code : undefined,
     message: typeof payload.error.message === "string" ? payload.error.message : undefined,
+    details: payload.error.details,
     requestId: typeof payload.error.requestId === "string" ? payload.error.requestId : undefined,
   };
 }

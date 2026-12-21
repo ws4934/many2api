@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { apiRequest } from "@/shared/api/client";
+import { ApiError, apiRequest } from "@/shared/api/client";
 import { createPaginatedDecoder, createObjectDecoder, createValidatedDecoder, hasShape, isArrayOf, isBoolean, isNumber, isOneOf, isOptional, isString } from "@/shared/api/decoder";
 
 export type RebindProvider = "manual" | "omnimail" | "icloud";
@@ -16,7 +16,27 @@ const registrationResults = ["success", "age", "waitlist", "face", "checkpoint",
 type RegistrationResult = typeof registrationResults[number];
 const registrationResult = isOptional(isOneOf(...registrationResults));
 
-export type MuseBatchItemDTO = {
+const responseFormats = ["json", "html", "text", "empty", "large", "other"] as const;
+export type MuseDiagnostic = {
+  errorCode?: string;
+  upstream?: { status: number; format: typeof responseFormats[number]; code?: string; message?: string };
+};
+const diagnosticFields = {
+  errorCode: isOptional(isString),
+  upstream: isOptional(hasShape({
+    status: (v) => typeof v === "number" && Number.isInteger(v) && v >= 100 && v < 600,
+    format: isOneOf(...responseFormats), code: isOptional(isString), message: isOptional(isString),
+  })),
+};
+const isDiagnostic = hasShape(diagnosticFields);
+export function museFailure(error: unknown): MuseDiagnostic | undefined {
+  if (error instanceof ApiError && error.code === "museRegistrationStartFailed" && isDiagnostic(error.details)) {
+    return error.details as MuseDiagnostic;
+  }
+}
+
+export type MuseBatchItemDTO = MuseDiagnostic & {
+  manualReason?: string;
   registrationResult?: RegistrationResult;
   index: number;
   email: string;
@@ -24,7 +44,6 @@ export type MuseBatchItemDTO = {
   state: string;
   sessionId?: string;
   result?: MuseRegistrationResultDTO;
-  errorCode?: string;
   errorMessage?: string;
 };
 
@@ -79,7 +98,8 @@ export type MuseRegistrationResultDTO = {
   boundEmail?: string;
 };
 
-export type MuseRegistrationSessionDTO = {
+export type MuseRegistrationSessionDTO = MuseDiagnostic & {
+  manualReason?: string;
   manualFallback?: boolean;
   registrationResult?: RegistrationResult;
   nextSessionId?: string;
@@ -165,6 +185,7 @@ const resultValidator = hasShape({
 });
 
 const decodeSession = createObjectDecoder<MuseRegistrationSessionDTO>("muse registration session", {
+  ...diagnosticFields, manualReason: isOptional(isString),
   manualFallback: isOptional(isBoolean), registrationResult, sessionId: isString, nextSessionId: isOptional(isString), accountId: isOptional(isNumber),
   mailRoute: isOptional(hasShape({ source: isString, delivery: isString })),
   kind: isOptional(isString),
@@ -181,7 +202,7 @@ const decodeSession = createObjectDecoder<MuseRegistrationSessionDTO>("muse regi
 const batchItemValidator = hasShape({
   registrationResult, index: isNumber, email: isString, provider: isString, state: isString,
   sessionId: isOptional(isString), result: isOptional(resultValidator),
-  errorCode: isOptional(isString), errorMessage: isOptional(isString),
+  ...diagnosticFields, manualReason: isOptional(isString), errorMessage: isOptional(isString),
 });
 const decodeBatch = createObjectDecoder<MuseBatchDTO>("muse batch", {
   id: isString, state: isString, total: isNumber, completed: isNumber, succeeded: isNumber, failed: isNumber,
@@ -399,7 +420,7 @@ export function getRegistrationStats({ signal }: { signal: AbortSignal }) {
 
 export const recordStates = ["queued", "running", ...registrationResults] as const;
 export type RecordStatus = typeof recordStates[number];
-export type RegistrationRecord = {
+export type RegistrationRecord = MuseDiagnostic & {
   id: string;
   email: string;
   target?: string;
@@ -409,17 +430,16 @@ export type RegistrationRecord = {
   status: RecordStatus;
   result?: RegistrationResult;
   lastStep: string;
-  errorCode?: string;
   errorMessage?: string;
   createdAt: string;
   finishedAt?: string;
-  timeline?: { step: string; at: string }[];
+  timeline?: { step: string; at: string; reason?: string }[];
 };
 
 const validRecord = hasShape({
   id: isString, email: isString, proxy: isString, batch: isBoolean, target: isOptional(isString), accountId: isOptional(isString),
-  status: isOneOf(...recordStates), result: registrationResult, lastStep: isString, errorCode: isOptional(isString), errorMessage: isOptional(isString),
-  createdAt: isString, finishedAt: isOptional(isString), timeline: isOptional(isArrayOf(hasShape({ step: isString, at: isString }))),
+  status: isOneOf(...recordStates), result: registrationResult, lastStep: isString, ...diagnosticFields, errorMessage: isOptional(isString),
+  createdAt: isString, finishedAt: isOptional(isString), timeline: isOptional(isArrayOf(hasShape({ step: isString, at: isString, reason: isOptional(isString) }))),
 });
 const decodeRecords = createPaginatedDecoder<RegistrationRecord>(validRecord);
 const decodeRecord = createValidatedDecoder<RegistrationRecord>("registration record", validRecord);

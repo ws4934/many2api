@@ -22,7 +22,8 @@ import { RegistrationStats } from "./registration-stats";
 import { MuseEmailPoolPanel } from "./email-pool";
 import { RegistrationProxy, RebindEgressNode } from "./task-route";
 import { availableGmailQuery, privateMutation, stateLabel } from "./queries";
-import { cancelMuseBatch, cancelMuseRegistration, getMuseBatch, getMuseRegistration, getMuseRegistrationOptions, useOmniMailDomains, resendMuseRegistrationOTP, startMuseBatch, startMuseRebind, startMuseRegistration, submitMuseRegistrationOTP, type InviteMode, type MuseBatchDTO, type MuseRegistrationSessionDTO } from "@/features/muse-register/muse-register-api";
+import { UpstreamButton } from "./upstream-response";
+import { museFailure, type MuseDiagnostic, cancelMuseBatch, cancelMuseRegistration, getMuseBatch, getMuseRegistration, getMuseRegistrationOptions, useOmniMailDomains, resendMuseRegistrationOTP, startMuseBatch, startMuseRebind, startMuseRegistration, submitMuseRegistrationOTP, type InviteMode, type MuseBatchDTO, type MuseRegistrationSessionDTO } from "@/features/muse-register/muse-register-api";
 
 function unavailable(error: unknown) {
   return error instanceof ApiError && [401, 403, 404, 410].includes(error.status);
@@ -90,7 +91,7 @@ export function MuseRegisterPage() {
   const [usePool, setUsePool] = useState(false);
   const [batchId, setBatchId] = useState<string | null>(null);
   const [lastBatch, setLastBatch] = useState<MuseBatchDTO | null>(null);
-  const [startError, setStartError] = useState("");
+  const [startError, setStartError] = useState<{ message: string; diagnostic?: MuseDiagnostic }>();
   const queryClient = useQueryClient();
   const cacheSession = (data: MuseRegistrationSessionDTO) => {
     const queryKey = ["muse-registration", data.sessionId];
@@ -152,11 +153,11 @@ export function MuseRegisterPage() {
     ...privateMutation,
     onMutate: () => {
       setSessionId(null);
-      setStartError("");
+      setStartError(undefined);
     },
     onError: (error: Error) => {
-      setStartError(error instanceof ApiError && ["museNewSessionStorage", "museRegistrationInvalid", "museRegistrationStartFailed", "museProxyFailed", "adminUnauthorized", "invalidRequest"].includes(error.code)
-        ? error.message : t("apiErrors.museRegistrationFailed"));
+      setStartError({ diagnostic: museFailure(error), message: error instanceof ApiError && ["museNewSessionStorage", "museRegistrationInvalid", "museRegistrationStartFailed", "museProxyFailed", "adminUnauthorized", "invalidRequest"].includes(error.code)
+        ? error.message : t("apiErrors.museRegistrationFailed") });
     },
   };
   const startMutation = useMutation({ ...startOptions, mutationFn: startMuseRegistration, onSettled: refreshPool });
@@ -191,7 +192,7 @@ export function MuseRegisterPage() {
   });
   const batchStartMutation = useMutation({
     ...privateMutation,
-    onMutate: () => { setBatchId(null); setLastBatch(null); setStartError(""); },
+    onMutate: () => { setBatchId(null); setLastBatch(null); setStartError(undefined); },
     mutationFn: startMuseBatch,
     onSettled: refreshPool,
     onSuccess: (data, input) => {
@@ -203,8 +204,8 @@ export function MuseRegisterPage() {
       toast.success(t("museRegister.batchStarted"));
     },
     onError: (error: Error) => {
-      setStartError(error instanceof ApiError && ["museRegistrationInvalid", "adminUnauthorized", "invalidRequest"].includes(error.code)
-        ? error.message : t("apiErrors.museRegistrationFailed"));
+      setStartError({ diagnostic: museFailure(error), message: error instanceof ApiError && ["museRegistrationInvalid", "adminUnauthorized", "invalidRequest"].includes(error.code)
+        ? error.message : t("apiErrors.museRegistrationFailed") });
     },
   });
   const batchCancelMutation = useMutation({
@@ -282,7 +283,7 @@ export function MuseRegisterPage() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Tabs className="min-w-0 max-w-full overflow-x-auto max-sm:w-full" value={mode} onValueChange={(value) => { setStartError(""); setMode(value as typeof mode); }}>
+        <Tabs className="min-w-0 max-w-full overflow-x-auto max-sm:w-full" value={mode} onValueChange={(value) => { setStartError(undefined); setMode(value as typeof mode); }}>
           <TabsList className="grid h-auto w-full min-w-max grid-cols-3 gap-0.5 p-1 max-sm:rounded-xl sm:w-fit sm:grid-cols-6 sm:gap-1">
             <TabsTrigger value="register" className="h-8 px-1 text-xs sm:px-4" disabled={acting}>{t("museRegister.modeRegister")}</TabsTrigger>
             <TabsTrigger value="rebind" className="h-8 px-1 text-xs sm:px-4" disabled={acting}>{t("museRegister.modeRebind")}</TabsTrigger>
@@ -293,7 +294,7 @@ export function MuseRegisterPage() {
           </TabsList>
         </Tabs>
       <RecentTasks disabled={acting} onSelect={(task) => {
-        setStartError("");
+        setStartError(undefined);
         setMode(task.type);
         if (task.type === "batch") {
           setLastBatch(null);
@@ -439,7 +440,8 @@ export function MuseRegisterPage() {
             <div role="alert" className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
               <AlertCircle className="mt-0.5 size-4 shrink-0" />
               <div className="min-w-0 space-y-2">
-                <p className="break-words leading-5">{startError || statusError}</p>
+                <p className="break-words leading-5">{startError?.message || statusError}</p>
+                <UpstreamButton diagnostic={startError?.diagnostic} />
                 {sessionQuery.isError && !expired ? (
                   <Button variant="outline" size="sm" disabled={sessionQuery.isFetching} onClick={() => void sessionQuery.refetch()}>
                     <RefreshCw />{t("museRegister.refreshStatus")}
@@ -459,7 +461,7 @@ export function MuseRegisterPage() {
       {mode === "batch" ? (
         <BatchPanel
           batch={batch}
-          error={startError || (batchQuery.isError ? batchQuery.error.message : "")}
+          error={startError?.message || (batchQuery.isError ? batchQuery.error.message : "")}
           fetching={batchQuery.isFetching}
           cancelling={batchCancelMutation.isPending}
           onCancel={() => batchCancelMutation.mutate()}

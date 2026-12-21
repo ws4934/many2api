@@ -15,10 +15,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import type { AccountUIContext } from "@/features/accounts/account-ui";
+import { UpstreamButton } from "@/features/muse-register/upstream-response";
 import { BindingDialog } from "@/features/muse-register/binding-dialog";
 import type { AccountDTO } from "@/features/accounts/accounts-api";
 import {
   cancelMuseLogin,
+  museFailure,
   getMuseAccountInvite,
   getMuseLogin,
   redeemMuseAccountInvite,
@@ -133,7 +135,7 @@ function MuseLoginDialog({ account, onClose }: { account: AccountDTO; onClose: (
       showLogin(data);
       toast.success(t("accounts.muse.reloginStarted"));
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => { if (!museFailure(error)) toast.error(error.message); },
   });
   const otpMutation = useMutation({
     gcTime: 0,
@@ -184,7 +186,12 @@ function MuseLoginDialog({ account, onClose }: { account: AccountDTO; onClose: (
             </Select>
             {mode !== "manual" && <p className="text-xs text-muted-foreground">{t(mode === "saved" ? "accounts.muse.savedLoginHelp" : "accounts.muse.otpAutoHelp")}</p>}
           </div>
-          {session ? (
+          {startMutation.isError && museFailure(startMutation.error) ? (
+            <div role="alert" className="space-y-2 rounded-lg border border-destructive/25 bg-destructive/5 p-3 text-sm text-destructive">
+              <p>{startMutation.error.message}</p>
+              <UpstreamButton diagnostic={museFailure(startMutation.error)} />
+            </div>
+          ) : session ? (
             <div className="space-y-3 rounded-lg border border-border/70 bg-secondary/20 p-3">
               <div className="flex items-center gap-2 text-xs">
                 <Badge variant={session.state === "done" ? "default" : session.state === "failed" || session.state === "blocked" ? "destructive" : "secondary"}>
@@ -196,7 +203,7 @@ function MuseLoginDialog({ account, onClose }: { account: AccountDTO; onClose: (
               {session.state === "auto_waiting" ? (
                 <p className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />{t("accounts.muse.loginAutoWaiting")}</p>
               ) : null}
-              {session.manualFallback && <p role="status" className="text-xs text-muted-foreground">{t("museRegister.manualFallback")}</p>}
+              {session.manualFallback && <p role="status" className="text-xs text-muted-foreground">{session.manualReason && session.manualReason + " · "}{t("museRegister.manualFallback")}</p>}
               {session.state === "awaiting_otp" ? (
                 <div className="flex flex-wrap gap-2">
                   <Input className="min-w-28 flex-1" autoComplete="off" aria-label={t("museRegister.otpLabel")} disabled={busy} value={otp} onChange={(event) => setOtp(event.target.value.replace(/[^0-9]/g, "").slice(0, 8))} placeholder={t("museRegister.otpPlaceholder")} onKeyDown={(event) => { if (!busy && event.key === "Enter" && otp.trim()) otpMutation.mutate(otp.trim(), { onSettled: otpMutation.reset }); }} />
@@ -204,7 +211,7 @@ function MuseLoginDialog({ account, onClose }: { account: AccountDTO; onClose: (
                   <Button variant="outline" onClick={() => resendMutation.mutate()} disabled={busy}>{t("museRegister.resend")}</Button>
                 </div>
               ) : null}
-              {session.errorMessage ? <p className="text-xs text-destructive">{session.errorMessage}</p> : null}
+              {session.errorMessage ? <><p className="text-xs text-destructive">{session.errorMessage}</p><UpstreamButton diagnostic={session} /></> : null}
               {session.state === "done" ? (
                 <p className="text-xs text-emerald-700 dark:text-emerald-300">{t("accounts.muse.reloginDone")}{session.result?.vmId ? ` · VM ${session.result.vmId}` : ""}</p>
               ) : null}
@@ -276,7 +283,7 @@ function MuseInviteDialog({ account, ctx, onClose }: { account: AccountDTO; ctx:
         </DialogHeader>
         <div className="space-y-3">
           {inviteQuery.isPending ? <div className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />{t("common.loading")}</div> : null}
-          {inviteQuery.isError ? <p className="text-xs text-destructive">{inviteQuery.error.message}</p> : null}
+          {inviteQuery.isError ? <><p className="text-xs text-destructive">{inviteQuery.error.message}</p><UpstreamButton diagnostic={museFailure(inviteQuery.error)} /></> : null}
           {inviteQuery.data ? (
             <div className="space-y-2">
               <div className="flex items-center gap-2 text-xs">

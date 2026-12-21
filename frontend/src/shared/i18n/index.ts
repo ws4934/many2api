@@ -1149,6 +1149,12 @@ const resources = {
       settingsBuildTransport: { responseHeaderTimeout: "响应头超时", responseHeaderTimeoutHelp: "请求体发送完成后，等待 Grok Build 返回首个响应头的最长时间。", streamIdleTimeout: "流式空闲超时", streamIdleTimeoutHelp: "流式响应中连续无有效生成内容或工具进度的最长等待时间；心跳与内部控制事件不会延长等待，超时后主动中断。" },
       settingsAdobe: { title: "Adobe Firefly", sherlockMintAPI: "Mint 服务地址", sherlockMintAPIHelp: "签发 x-arp-session-id 的 mint 服务基址，网关调用它的 GET /mint；Docker Compose 部署默认 http://mint:8777。公网地址只能用 HTTPS（443 端口）。留空则无法提交 Adobe 任务。点「测试」会由网关用输入框里的地址实际请求一次 /mint，没有缓存时可能要几十秒。", testMint: "测试", mintTestPassed: "Mint 服务可用，耗时 {{duration}}", timeout: "上游请求超时", timeoutHelp: "单次 Adobe 上游请求（提交、轮询、上传、下载）的超时，不限制整个任务的时长。范围 5 秒–30 分钟，默认 60 秒。" },
       museRegister: {
+        upstream: {
+          view: "查看上游响应", title: "上游响应", help: "仅显示脱敏后的错误字段，不含请求内容或响应头。",
+          local: "本地错误码", code: "上游错误码", message: "上游错误信息", format: "响应格式",
+          formats: { json: "JSON", html: "HTML", text: "纯文本", empty: "空响应", large: "响应过大", other: "其他" },
+          omitted: "未提取到可安全显示的错误信息。", html: "上游返回了网页，已隐藏页面内容。", empty: "上游未返回响应正文。", large: "响应正文过大，已省略。",
+        },
         invalidId: "账号或出口节点编号超出安全范围，已停止提交。", expired: "会话不存在或已过期，已停止查询。", readFailed: "暂时无法读取会话，已暂停自动查询。请刷新状态，不要重复提交。", refreshStatus: "刷新状态",
         formTitle: "Muse 注册（纯 HTTP 协议）", sessionTitle: "注册会话", empty: "开始后，会话状态会显示在这里。",
         rebindTitle: "换绑邮箱（Accounts Center）", modeRegister: "注册新账号", modeRebind: "换绑邮箱", rebindAccount: "选择 Muse 账号", rebindAccountPlaceholder: "选择一个已保存的 Muse 账号", country: "国家或地区代码", newEmail: "新邮箱", oldEmail: "旧邮箱", boundEmail: "换绑后绑定邮箱", startRebind: "发送验证码并换绑", accountRequired: "请选择要换绑的账号", newEmailRequired: "手动收码时请填写新邮箱",
@@ -2073,6 +2079,12 @@ const resources = {
       settingsBuildTransport: { responseHeaderTimeout: "Response header timeout", responseHeaderTimeoutHelp: "Maximum time to wait for the first Grok Build response headers after the request body is sent.", streamIdleTimeout: "Stream idle timeout", streamIdleTimeoutHelp: "Maximum wait for useful generated content or tool progress. Keepalives and private control events do not extend the deadline." },
       settingsAdobe: { title: "Adobe Firefly", sherlockMintAPI: "Mint service URL", sherlockMintAPIHelp: "Base URL of the mint service that issues x-arp-session-id; the gateway calls its GET /mint. Docker Compose deployments default to http://mint:8777. Public addresses must use HTTPS on port 443. Leave empty and Adobe jobs cannot be submitted. Test makes the gateway send one real /mint request to the address in the box; without a cached token it can take tens of seconds.", testMint: "Test", mintTestPassed: "Mint service OK in {{duration}}", timeout: "Upstream request timeout", timeoutHelp: "Timeout for each Adobe upstream request (submit, poll, upload, download); it does not cap the whole job. From 5 seconds to 30 minutes. Default 60 seconds." },
       museRegister: {
+        upstream: {
+          view: "View upstream response", title: "Upstream response", help: "Only redacted error fields are shown. Requests and response headers are excluded.",
+          local: "Local error code", code: "Upstream error code", message: "Upstream message", format: "Response format",
+          formats: { json: "JSON", html: "HTML", text: "Plain text", empty: "Empty", large: "Oversized", other: "Other" },
+          omitted: "No error message could be displayed safely.", html: "The upstream service returned a web page. Its contents are hidden.", empty: "The response had no body.", large: "The response body was too large to display.",
+        },
         invalidId: "Account or proxy ID is outside the safe range. Request not sent.", expired: "Session missing or expired. Polling stopped.", readFailed: "Unable to read the session. Automatic checks are paused. Refresh the status instead of resubmitting.", refreshStatus: "Refresh status",
         formTitle: "Muse registration (pure HTTP)", sessionTitle: "Registration session", empty: "Session status will appear here.",
         rebindTitle: "Rebind email (Accounts Center)", modeRegister: "Register account", modeRebind: "Rebind email", rebindAccount: "Muse account", rebindAccountPlaceholder: "Select a saved Muse account", country: "Country or region code", newEmail: "New email", oldEmail: "Old email", boundEmail: "Bound email after rebind", startRebind: "Send OTP and rebind", accountRequired: "Select an account to rebind", newEmailRequired: "Enter the new email for manual verification.",

@@ -1,4 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
+import { UpstreamButton } from "./upstream-response";
 import { CheckBindingButton } from "./binding-dialog";
 import { privateMutation, stateLabel } from "./queries";
 import { AlertCircle, CheckCircle2, Copy, RefreshCw, XCircle } from "lucide-react";
@@ -49,10 +50,11 @@ export function BatchPanel({ batch, error, fetching, cancelling, onCancel, onRef
               {item.registrationResult ? t(`museRegister.records.status.${item.registrationResult}`) : stateLabel(item.state, t)}
             </Badge>
             {item.result?.accountId ? <span className="text-muted-foreground">#{item.result.accountId}</span> : null}
+            {item.manualReason && <span className="text-xs text-muted-foreground">{item.manualReason}</span>}
             {running && item.state === "awaiting_otp" && item.sessionId && (
               <BatchManualCode key={item.sessionId} sessionId={item.sessionId} disabled={cancelling} onRefresh={onRefresh} />
             )}
-            {item.errorMessage ? <span className="w-full break-words text-destructive sm:w-auto">{item.errorMessage}</span> : null}
+            {item.errorMessage ? <><span className="w-full break-words text-destructive sm:w-auto">{item.errorMessage}</span><UpstreamButton diagnostic={item} /></> : null}
           </div>
         ))}
       </div>
@@ -142,7 +144,7 @@ export function SessionDetails({ session, submitting, pending, onSubmit, onResen
       </div>
       {(session.state === "awaiting_otp" || session.state === "auto_waiting") ? (
         <div className="rounded-lg border border-border/70 bg-secondary/25 p-3">
-          {session.manualFallback && <p role="status" className="mb-2 text-xs text-muted-foreground">{t("museRegister.manualFallback")}</p>}
+          {session.manualFallback && <p role="status" className="mb-2 text-xs text-muted-foreground">{session.manualReason && session.manualReason + " · "}{t("museRegister.manualFallback")}</p>}
           {session.state === "auto_waiting" ? (
             <p className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />{t("museRegister.autoWaiting")}</p>
           ) : (
@@ -159,7 +161,10 @@ export function SessionDetails({ session, submitting, pending, onSubmit, onResen
       {session.errorMessage ? (
         <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <p className="break-words text-sm">{session.errorMessage}</p>
+          <div className="min-w-0 space-y-2">
+            <p className="break-words text-sm">{session.errorMessage}</p>
+            <UpstreamButton diagnostic={session} />
+          </div>
         </div>
       ) : null}
       {session.accountId && Number.isSafeInteger(session.accountId) && ["failed", "cancelled", "blocked"].includes(session.state) ? (

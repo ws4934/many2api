@@ -7,7 +7,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
-import { checkMuseBinding } from "./muse-register-api";
+import { UpstreamButton } from "./upstream-response";
+import { checkMuseBinding, museFailure } from "./muse-register-api";
 
 export function CheckBindingButton({ accountId }: { accountId: string }) {
   const { t } = useTranslation();
@@ -37,7 +38,12 @@ export function BindingDialog({ accountId, onClose }: { accountId: string; onClo
           <DialogDescription>{t("accounts.muse.bindingHelp")}</DialogDescription>
         </DialogHeader>
         {check.isFetching ? <Spinner className="mx-auto my-6" /> :
-          check.isError || !data ? <p className="text-sm text-destructive" role="alert">{t("accounts.muse.bindingError")}</p> : (
+          check.isError || !data ? (
+            <div className="space-y-2" role="alert">
+              <p className="text-sm text-destructive">{museFailure(check.error) ? check.error?.message : t("accounts.muse.bindingError")}</p>
+              <UpstreamButton diagnostic={museFailure(check.error)} />
+            </div>
+          ) : (
             <div className="min-w-0 space-y-4">
               <div className="space-y-1.5 rounded-lg bg-muted/60 p-3">
                 <div className="flex items-center justify-between gap-2">

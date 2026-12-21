@@ -14,6 +14,7 @@ import { Pagination } from "@/shared/components/pagination";
 import { clampPage } from "@/shared/lib/pagination";
 import { cn } from "@/shared/lib/cn";
 import { clearRegistrationRecords, getRegistrationRecord, listRegistrationRecords, recordStates, type RegistrationRecord, type RecordStatus } from "./muse-register-api";
+import { UpstreamButton } from "./upstream-response";
 import { CheckBindingButton } from "./binding-dialog";
 import { privateMutation } from "./queries";
 
@@ -94,6 +95,7 @@ function RecordDetails({ id }: { id: string }) {
               <div className="min-w-0">
                 <p className="font-medium">{t(ns + ".failureReason")}</p>
                 <p className="mt-1 break-words leading-5">{record.errorMessage}</p>
+                {record.upstream && <div className="mt-2"><UpstreamButton diagnostic={record} /></div>}
               </div>
             </div>
           )}
@@ -110,6 +112,7 @@ function RecordDetails({ id }: { id: string }) {
                   event.step.includes("failed") ? "bg-red-500" : !record.finishedAt && "group-last:bg-primary")} />
                 <div className="min-w-0 flex-1">
                   <p className="text-sm leading-5">{t(`${ns}.step.${event.step}`)}</p>
+                  {event.reason && <p className="text-xs leading-5 text-muted-foreground">{event.reason}</p>}
                   {record.errorCode && record.finishedAt && index === (record.timeline?.length ?? 0) - 1 && (
                     <code className="block break-all text-xs text-destructive">{record.errorCode}</code>
                   )}
