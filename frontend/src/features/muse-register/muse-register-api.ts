@@ -19,13 +19,13 @@ const registrationResult = isOptional(isOneOf(...registrationResults));
 const responseFormats = ["json", "html", "text", "empty", "large", "other"] as const;
 export type MuseDiagnostic = {
   errorCode?: string;
-  upstream?: { status: number; format: typeof responseFormats[number]; code?: string; message?: string };
+  upstream?: { status: number; format: typeof responseFormats[number]; code?: string; message?: string; location?: string };
 };
 const diagnosticFields = {
   errorCode: isOptional(isString),
   upstream: isOptional(hasShape({
     status: (v) => typeof v === "number" && Number.isInteger(v) && v >= 100 && v < 600,
-    format: isOneOf(...responseFormats), code: isOptional(isString), message: isOptional(isString),
+    format: isOneOf(...responseFormats), code: isOptional(isString), message: isOptional(isString), location: isOptional(isString),
   })),
 };
 const isDiagnostic = hasShape(diagnosticFields);

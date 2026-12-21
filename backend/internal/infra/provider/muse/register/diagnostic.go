@@ -8,24 +8,26 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
 
-// UpstreamResponse is a projection of the failing response, never a body,
-// request, URL or header dump. Status is the observed status, not our gateway's.
+// UpstreamResponse is a projection of the failing response. Status is the
+// observed status, not our gateway's. Location contains only public URL parts.
 type UpstreamResponse struct {
-	Status  int    `json:"status"`
-	Format  string `json:"format"`
-	Code    string `json:"code,omitempty"`
-	Message string `json:"message,omitempty"`
+	Status   int    `json:"status"`
+	Format   string `json:"format"`
+	Location string `json:"location,omitempty"`
+	Code     string `json:"code,omitempty"`
+	Message  string `json:"message,omitempty"`
 }
 
 var (
 	diagnosticCode = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{1,47}$`)
-	diagnosticText = regexp.MustCompile(`^[\p{L}\p{M}0-9 .,!?'’()，。！？、：；“”\-]+$`)
+	diagnosticText = regexp.MustCompile(`^[\p{L}\p{M}0-9 .,!?'’():，。！？、：；“”\-]+$`)
 	privateText    = regexp.MustCompile(`(?i)token|secret|private|cookie|password|passcode|bearer|authorization|session[_-]?id|csrf|hatch_|api[_ -]?key|credential|验证码.{0,5}[0-9]|[0-9]{4}|[a-z0-9]{28}|[a-z0-9]\.[a-z0-9]|[a-z]+[0-9]+[a-z]+`)
 )
 
@@ -36,6 +38,9 @@ func (u *UpstreamResponse) Safe() *UpstreamResponse {
 		return nil
 	}
 	out := &UpstreamResponse{Status: u.Status, Format: u.Format}
+	if pageRedirect(u.Status) {
+		out.Location = diagnosticLocation(u.Location)
+	}
 	switch out.Format {
 	case "empty", "html", "other", "large":
 		return out
@@ -112,7 +117,7 @@ func upstreamResponse(status int, body []byte) *UpstreamResponse {
 			return responseFields(status, fields)
 		}
 		u.Format = "other"
-		if status >= 400 && len(body) <= 960 && utf8.Valid(body) {
+		if (status >= 400 || pageRedirect(status)) && len(body) <= 960 && utf8.Valid(body) {
 			u.Format, u.Message = "text", string(body)
 		}
 	}
@@ -123,7 +128,58 @@ func upstreamResponse(status int, body []byte) *UpstreamResponse {
 // local storage failure must not inherit the last successful response.
 func (e RegistrationError) withResponse(resp *http.Response, body []byte) *RegistrationError {
 	e.Upstream = upstreamResponse(resp.StatusCode, body)
+	if pageRedirect(resp.StatusCode) && len(resp.Header.Values("Location")) == 1 {
+		e.Upstream.Location = diagnosticLocation(resp.Header.Get("Location"))
+	}
 	return &e
+}
+
+var (
+	publicPathPart  = regexp.MustCompile(`^[a-zA-Z0-9._~-]{0,48}$`)
+	publicLocale    = regexp.MustCompile(`^[a-zA-Z]{2,3}([-_][a-zA-Z]{2,4}){0,2}$`)
+	privatePathPart = regexp.MustCompile(`(?i)^(token|code|otp|reset|verify|magic-link|session|auth-token|invite|user|users)$`)
+	opaquePathPart  = regexp.MustCompile(`(?i)secret|private-|bearer|eyJ[a-z0-9_-]+\.|[0-9]{4}|[a-z0-9]{25}|[0-9a-f]{8}-[0-9a-f]{4}-`)
+)
+
+// Preserve normal routes and locale selections. A Location can also carry
+// credentials in userinfo, path segments, callback parameters or fragments.
+func diagnosticLocation(raw string) string {
+	if raw == "" || len(raw) > 8192 || strings.Contains(raw, "\\") {
+		return ""
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Opaque != "" || (u.Scheme != "" && u.Scheme != "https" && u.Scheme != "http") {
+		return ""
+	}
+	parts := strings.Split(u.EscapedPath(), "/")
+	hideNext := false
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		decoded, err := url.PathUnescape(part)
+		label := privatePathPart.MatchString(decoded)
+		if err != nil || hideNext || !publicPathPart.MatchString(decoded) || opaquePathPart.MatchString(decoded) {
+			parts[i] = "..."
+		} else {
+			parts[i] = decoded
+		}
+		hideNext = label && !hideNext
+	}
+	query := url.Values{}
+	for key, values := range u.Query() {
+		switch strings.ToLower(key) {
+		case "lang", "hl", "locale", "country", "region":
+			if len(values) == 1 && publicLocale.MatchString(values[0]) {
+				query.Set(key, values[0])
+			}
+		}
+	}
+	safe := &url.URL{Scheme: u.Scheme, Host: u.Host, Path: strings.Join(parts, "/"), RawQuery: query.Encode()}
+	if result := safe.String(); len(result) <= 512 {
+		return result
+	}
+	return ""
 }
 
 func (e RegistrationError) withJSON(data map[string]any) *RegistrationError {

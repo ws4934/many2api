@@ -1150,7 +1150,7 @@ const resources = {
       settingsAdobe: { title: "Adobe Firefly", sherlockMintAPI: "Mint 服务地址", sherlockMintAPIHelp: "签发 x-arp-session-id 的 mint 服务基址，网关调用它的 GET /mint；Docker Compose 部署默认 http://mint:8777。公网地址只能用 HTTPS（443 端口）。留空则无法提交 Adobe 任务。点「测试」会由网关用输入框里的地址实际请求一次 /mint，没有缓存时可能要几十秒。", testMint: "测试", mintTestPassed: "Mint 服务可用，耗时 {{duration}}", timeout: "上游请求超时", timeoutHelp: "单次 Adobe 上游请求（提交、轮询、上传、下载）的超时，不限制整个任务的时长。范围 5 秒–30 分钟，默认 60 秒。" },
       museRegister: {
         upstream: {
-          view: "查看上游响应", title: "上游响应", help: "仅显示脱敏后的错误字段，不含请求内容或响应头。",
+          view: "查看上游响应", title: "上游响应", help: "显示上游返回的错误信息。跳转地址会省略敏感参数。", location: "跳转目标（Location）",
           local: "本地错误码", code: "上游错误码", message: "上游错误信息", format: "响应格式",
           formats: { json: "JSON", html: "HTML", text: "纯文本", empty: "空响应", large: "响应过大", other: "其他" },
           omitted: "未提取到可安全显示的错误信息。", html: "上游返回了网页，已隐藏页面内容。", empty: "上游未返回响应正文。", large: "响应正文过大，已省略。",
@@ -2080,7 +2080,7 @@ const resources = {
       settingsAdobe: { title: "Adobe Firefly", sherlockMintAPI: "Mint service URL", sherlockMintAPIHelp: "Base URL of the mint service that issues x-arp-session-id; the gateway calls its GET /mint. Docker Compose deployments default to http://mint:8777. Public addresses must use HTTPS on port 443. Leave empty and Adobe jobs cannot be submitted. Test makes the gateway send one real /mint request to the address in the box; without a cached token it can take tens of seconds.", testMint: "Test", mintTestPassed: "Mint service OK in {{duration}}", timeout: "Upstream request timeout", timeoutHelp: "Timeout for each Adobe upstream request (submit, poll, upload, download); it does not cap the whole job. From 5 seconds to 30 minutes. Default 60 seconds." },
       museRegister: {
         upstream: {
-          view: "View upstream response", title: "Upstream response", help: "Only redacted error fields are shown. Requests and response headers are excluded.",
+          view: "View upstream response", title: "Upstream response", help: "Shows error details from the upstream service. Sensitive redirect parameters are omitted.", location: "Redirect target (Location)",
           local: "Local error code", code: "Upstream error code", message: "Upstream message", format: "Response format",
           formats: { json: "JSON", html: "HTML", text: "Plain text", empty: "Empty", large: "Oversized", other: "Other" },
           omitted: "No error message could be displayed safely.", html: "The upstream service returned a web page. Its contents are hidden.", empty: "The response had no body.", large: "The response body was too large to display.",

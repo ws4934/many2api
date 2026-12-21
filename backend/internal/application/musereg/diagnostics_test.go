@@ -61,6 +61,32 @@ func TestProviderErrorCoverage(t *testing.T) {
 	}
 }
 
+func TestBlockedRedirectPreservesOnlyPublicLocation(t *testing.T) {
+	ctx := t.Context()
+	const want = "https://elsewhere.invalid/en/welcome?lang=en"
+	s, _ := registrationFixtureWithOverride(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/" {
+			t.Error("unexpected request after redirect")
+		}
+		w.Header().Set("Location", want+"&token=private-marker#private-marker")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+		return true
+	})
+	_, err := s.Start(ctx, 1, StartInput{})
+	var failure *StartFailure
+	if !errors.As(err, &failure) || failure.code != "muse_redirect_external" || failure.Details().Upstream.HTTPStatus() != 307 || failure.Details().Upstream.Location != want {
+		t.Fatal("missing or unsafe redirect details")
+	}
+	page, err := s.Records(ctx, 1, "failed", 1, 10)
+	if err != nil || len(page.Items) != 1 || page.Items[0].Upstream != nil {
+		t.Fatal("unexpected redirect summary", err)
+	}
+	row, err := s.Record(ctx, 1, page.Items[0].ID)
+	if err != nil || row.Upstream == nil || row.Upstream.Location != want || !strings.Contains(row.ErrorMessage, "307") {
+		t.Fatal("missing redirect target in record", err)
+	}
+}
+
 func TestUpstreamRecordScopeAndRetention(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, code string

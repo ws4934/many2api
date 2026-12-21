@@ -314,7 +314,7 @@ func (r *Registrar) acquire(ctx context.Context, reg *RegistrationState) (*infra
 	return lease, err
 }
 
-func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, target, kind string, body []byte, extra map[string]string) (*http.Response, []byte, error) {
+func (r *Registrar) doOnce(ctx context.Context, reg *RegistrationState, method, target, kind string, body []byte, extra map[string]string) (*http.Response, []byte, error) {
 	identity := r.identity(reg)
 	version := r.chromeVersion()
 	ua := identity.userAgent(version)
@@ -419,6 +419,12 @@ func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, targ
 	}
 	response, err := lease.Do(request)
 	if err != nil {
+		// The HTTP client may reject malformed Location before returning
+		// a response, even when its automatic redirect policy is off.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) && strings.HasPrefix(urlErr.Err.Error(), "failed to parse Location header") {
+			return nil, nil, regErr(http.StatusBadGateway, "muse_redirect_invalid", "跳转地址无效", false)
+		}
 		if reg.TaskProxy == nil {
 			r.egress.FeedbackForScope(ctx, scope, lease.NodeID, 0, err)
 		} else if lease.ProxyURL != "" && ctx.Err() == nil {
@@ -793,7 +799,8 @@ func (r *Registrar) bootstrapSession(ctx context.Context, reg *RegistrationState
 			if nextHost == prevHost {
 				kind = "html_same"
 			}
-			resp, body, err = r.do(ctx, reg, http.MethodGet, currentURL, kind, nil, map[string]string{"Referer": r.siteURL + "/"})
+			// Bootstrap owns its redirect chain and must inspect each disclosure.
+			resp, body, err = r.doOnce(ctx, reg, http.MethodGet, currentURL, kind, nil, map[string]string{"Referer": r.siteURL + "/"})
 			if err != nil {
 				return err
 			}

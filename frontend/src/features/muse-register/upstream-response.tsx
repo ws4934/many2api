@@ -29,10 +29,18 @@ export function UpstreamButton({ diagnostic }: { diagnostic?: MuseDiagnostic }) 
           <Badge variant={reply.status >= 400 ? "destructive" : "secondary"}>HTTP {reply.status}</Badge>
           <span className="text-xs text-muted-foreground">{t(ns + ".formats." + reply.format)}</span>
         </div>
-        <div className="min-w-0 space-y-1.5 rounded-lg border bg-muted/50 p-3">
-          <p className="text-xs text-muted-foreground">{t(ns + ".message")}</p>
-          <p className="break-words text-sm leading-6 [overflow-wrap:anywhere]">{reply.message || t(ns + "." + omitted)}</p>
-        </div>
+        {reply.location && (
+          <div className="min-w-0 space-y-1.5 rounded-lg border bg-muted/50 p-3">
+            <p className="text-xs text-muted-foreground">{t(ns + ".location")}</p>
+            <code className="block break-all text-sm leading-5" dir="ltr">{reply.location}</code>
+          </div>
+        )}
+        {(reply.message || !reply.location) && (
+          <div className="min-w-0 space-y-1.5 rounded-lg border bg-muted/50 p-3">
+            <p className="text-xs text-muted-foreground">{t(ns + ".message")}</p>
+            <p className="break-words text-sm leading-6 [overflow-wrap:anywhere]">{reply.message || t(ns + "." + omitted)}</p>
+          </div>
+        )}
         {(reply.code || diagnostic.errorCode) && (
           <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-xs leading-5">
             {reply.code && <><dt className="text-muted-foreground">{t(ns + ".code")}</dt><dd className="break-all font-mono">{reply.code}</dd></>}
