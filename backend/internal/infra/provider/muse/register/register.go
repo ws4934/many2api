@@ -421,11 +421,8 @@ func (r *Registrar) doOnce(ctx context.Context, reg *RegistrationState, method, 
 		}
 		if reg.TaskProxy == nil {
 			r.egress.FeedbackForScope(ctx, scope, lease.NodeID, 0, err)
-		} else if lease.ProxyURL != "" && ctx.Err() == nil {
-			if code := ConnectionErrorCode(err, true); code != "" {
-				return nil, nil, regErr(http.StatusBadGateway, code, ErrTaskProxy.Message, false)
-			}
-			return nil, nil, ErrTaskProxy
+		} else if lease.ProxyURL != "" && ctx.Err() != context.Canceled {
+			return nil, nil, taskProxyFailure(err)
 		}
 		return nil, nil, err
 	}
@@ -436,6 +433,9 @@ func (r *Registrar) doOnce(ctx context.Context, reg *RegistrationState, method, 
 	}
 	reg.Cookies = applyRegistrationSetCookies(reg.Cookies, response.Header.Values("Set-Cookie"), cmp.Or(r.cookieHost, request.URL.Hostname()), time.Now())
 	if readErr != nil {
+		if reg.TaskProxy != nil && lease.ProxyURL != "" && ctx.Err() != context.Canceled {
+			return response, nil, taskProxyFailure(readErr)
+		}
 		return response, nil, readErr
 	}
 	if kind == "html" || kind == "html_same" || kind == "html_site" || kind == "html_cross" || kind == "accountscenter_html" {

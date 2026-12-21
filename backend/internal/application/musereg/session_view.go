@@ -53,6 +53,15 @@ var errorMessages = map[string]string{
 	"muse_proxy_timeout":              "通过所选代理请求 Muse 超时",
 	"muse_proxy_dns_failed":           "通过所选代理请求 Muse 时域名解析失败",
 	"muse_proxy_tls_failed":           "通过所选代理请求 Muse 时证书验证失败",
+	"muse_proxy_refused":              "连接所选代理时被拒绝，请核对代理地址和端口",
+	"muse_proxy_unreachable":          "无法连接所选代理，网络或主机不可达",
+	"muse_proxy_reset":                "通过代理请求 Muse 时连接被重置或断开",
+	"muse_proxy_eof":                  "通过代理请求 Muse 时连接提前关闭，未收到完整响应（EOF）",
+	"muse_proxy_tls_protocol":         "代理链路的 TLS 握手异常，请核对代理协议和端口",
+	"muse_proxy_socks_auth":           "SOCKS5 代理认证失败，请核对代理用户名和密码",
+	"muse_proxy_socks_method":         "SOCKS5 代理不接受当前认证方式",
+	"muse_proxy_socks_protocol":       "代理未返回有效的 SOCKS5 握手响应，请核对协议和端口",
+	"muse_proxy_socks_failed":         "SOCKS 代理未能建立到目标站点的连接",
 	"start_failed":                    "无法启动注册会话，请先核对邮箱和账号状态",
 	"muse_home_failed":                "无法打开 Muse 首页",
 	"muse_redirect_missing":           "页面要求跳转，但未返回目标地址",
@@ -128,14 +137,15 @@ func (p *sessionPayload) stripPrivateData() {
 	if !p.ManualFallback || manualReasons[p.ManualReason] == "" {
 		p.ManualReason = ""
 	}
-	if p.Status == "done" || p.Status == "cancelled" || errorMessages[p.ErrorCode] == "" {
+	known := knownFailure(p.ErrorCode)
+	if p.Status == "done" || p.Status == "cancelled" || !known {
 		p.Upstream = nil
 	} else {
 		p.Upstream = p.Upstream.Safe()
 	}
 	if p.Status == "cancelled" || p.Status == "done" {
 		p.ErrorCode = ""
-	} else if errorMessages[p.ErrorCode] == "" && (p.ErrorCode != "" || p.Status == "failed" || p.Status == "blocked") {
+	} else if !known && (p.ErrorCode != "" || p.Status == "failed" || p.Status == "blocked") {
 		p.ErrorCode = "muse_registration_failed"
 		switch p.Kind {
 		case "rebind":

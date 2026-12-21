@@ -171,6 +171,43 @@ func TestRegistrationUsesOnlyTaskRouteThroughOTP(t *testing.T) {
 	}
 }
 
+func TestProxyConnectFailureIsNotAMuseResponse(t *testing.T) {
+	ctx := t.Context()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			t.Error("expected CONNECT")
+		}
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		_, _ = io.WriteString(conn, "HTTP/1.1 502 private-marker\r\nContent-Length: 0\r\n\r\n")
+	}))
+	defer proxy.Close()
+	s := registrationTestService(t, "https://example.invalid")
+	mockGmail(t, http.StatusOK, false)
+	if _, err := s.ImportEmailPoolLines(ctx, []string{"one@gmail.com----ya29.first"}); err != nil {
+		t.Fatal(err)
+	}
+	profile := addTestProxy(t, s, "fixture", "http://test:private-marker@"+proxy.Listener.Addr().String())
+	_, err := s.Start(ctx, 1, StartInput{ProxyProfileID: profile.ID})
+	var failure *StartFailure
+	if !errors.As(err, &failure) || failure.code != "muse_proxy_connect_502" || failure.Details().Upstream != nil ||
+		!strings.Contains(failure.Error(), "代理 CONNECT：HTTP 502") || strings.Contains(failure.Error(), "private-marker") {
+		t.Fatal("missing or unsafe proxy failure")
+	}
+	page, err := s.Records(ctx, 1, "failed", 1, 10)
+	if err != nil || len(page.Items) != 1 || page.Items[0].ErrorMessage != failure.Error() {
+		t.Fatal("missing proxy failure summary", err)
+	}
+	record, err := s.Record(ctx, 1, page.Items[0].ID)
+	if err != nil || record.ErrorCode != failure.code || record.Upstream != nil || record.ErrorMessage != failure.Error() {
+		t.Fatal("wrong proxy failure in registration history", err)
+	}
+}
+
 func TestBatchValidatesBeforeClaimAndNeverFallsBack(t *testing.T) {
 	ctx := t.Context()
 	var rejected atomic.Int32
@@ -225,7 +262,8 @@ func TestBatchValidatesBeforeClaimAndNeverFallsBack(t *testing.T) {
 		t.Fatalf("each failed connection should count once even after profile deletion: %v %v", groups, err)
 	}
 	for _, item := range batch.Items {
-		if item.ErrorCode != ErrTaskProxy.Code || item.ErrorMessage != ErrTaskProxy.Message {
+		if item.ErrorCode != "muse_proxy_connect_407" || !strings.Contains(item.ErrorMessage, "代理认证未通过") ||
+			!strings.Contains(item.ErrorMessage, "HTTP 407") || item.Upstream != nil {
 			t.Errorf("expected a safe proxy error for row %d, got %q", item.Index, item.ErrorCode)
 		}
 	}

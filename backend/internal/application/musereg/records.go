@@ -87,7 +87,7 @@ func (s *Service) writeTrace(admin uint64, id string, change account.MuseRecordU
 	if !ok {
 		return
 	}
-	if errorMessages[change.ErrorCode] == "" {
+	if !knownFailure(change.ErrorCode) {
 		change.ErrorCode = ""
 		change.UpstreamStatus = 0
 		change.EncryptedUpstream = ""

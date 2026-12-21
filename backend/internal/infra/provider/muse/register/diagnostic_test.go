@@ -3,10 +3,50 @@ package register
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
+	"net/url"
 	"strings"
+	"syscall"
 	"testing"
+
+	infraegress "github.com/chenyme/grok2api/backend/internal/infra/egress"
 )
+
+func TestTaskProxyFailureClassification(t *testing.T) {
+	socks := func(msg string) error { return &net.OpError{Op: "socks connect", Err: errors.New(msg)} }
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{
+		{&infraegress.ProxyConnectError{StatusCode: 429}, "muse_proxy_connect_429"},
+		{socks("username/password authentication failed"), "muse_proxy_socks_auth"},
+		{socks("no acceptable authentication methods"), "muse_proxy_socks_method"},
+		{socks("unexpected protocol version 72"), "muse_proxy_socks_protocol"},
+		{socks("unknown error private-marker"), "muse_proxy_socks_failed"},
+		{syscall.ECONNREFUSED, "muse_proxy_refused"},
+		{syscall.ECONNRESET, "muse_proxy_reset"},
+		{syscall.EHOSTUNREACH, "muse_proxy_unreachable"},
+		{io.ErrUnexpectedEOF, "muse_proxy_eof"},
+		{io.EOF, "muse_proxy_eof"},
+		{errors.New("private-marker CONNECT 407"), "muse_proxy_failed"},
+	} {
+		err := &url.Error{Op: "Get", URL: "https://example.invalid/?code=private-marker", Err: tc.err}
+		var cause *RegistrationError
+		if !errors.As(taskProxyFailure(err), &cause) || cause.Code != tc.code || cause.Upstream != nil || strings.Contains(cause.Error(), "private-marker") {
+			t.Errorf("wrong or unsafe classification: %s", tc.code)
+		}
+		if ConnectionErrorCode(err, false) != "" {
+			t.Error("direct request was classified as a proxy failure")
+		}
+	}
+	for _, raw := range []string{"407", "muse_proxy_connect_200", "muse_proxy_connect_099", "muse_proxy_connect_600", "muse_proxy_connect_407 private-marker"} {
+		if ProxyConnectStatus(raw) != 0 {
+			t.Fatal("invalid proxy status accepted")
+		}
+	}
+}
 
 func TestUpstreamProjection(t *testing.T) {
 	for _, tc := range []struct{ body, format, code, message string }{

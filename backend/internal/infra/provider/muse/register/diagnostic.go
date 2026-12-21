@@ -6,13 +6,18 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
+
+	infraegress "github.com/chenyme/grok2api/backend/internal/infra/egress"
 )
 
 // UpstreamResponse is a projection of the failing response. Status is the
@@ -196,6 +201,13 @@ func (e RegistrationError) withCause(err error) *RegistrationError {
 	return &e
 }
 
+func taskProxyFailure(err error) error {
+	if code := ConnectionErrorCode(err, true); code != "" {
+		return regErr(http.StatusBadGateway, code, ErrTaskProxy.Message, false)
+	}
+	return ErrTaskProxy
+}
+
 // Return only fixed classifications. Network errors can embed proxy URLs,
 // certificates, addresses, request parameters and credentials.
 func ConnectionErrorCode(err error, proxy bool) string {
@@ -218,7 +230,54 @@ func ConnectionErrorCode(err error, proxy bool) string {
 			return "muse_proxy_tls_failed"
 		}
 		return "muse_tls_failed"
-	default:
+	}
+	if !proxy {
 		return ""
 	}
+	var connect *infraegress.ProxyConnectError
+	var op *net.OpError
+	var record tls.RecordHeaderError
+	switch {
+	case errors.As(err, &connect):
+		return proxyConnectPrefix + strconv.Itoa(connect.StatusCode)
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "muse_proxy_refused"
+	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH):
+		return "muse_proxy_unreachable"
+	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
+		return "muse_proxy_reset"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "muse_proxy_eof"
+	case errors.As(err, &record):
+		return "muse_proxy_tls_protocol"
+	case errors.As(err, &op) && op.Op == "socks connect" && op.Err != nil:
+		// x/net/socks exposes these as plain errors inside net.OpError.
+		switch op.Err.Error() {
+		case "username/password authentication failed", "invalid username/password":
+			return "muse_proxy_socks_auth"
+		case "no acceptable authentication methods":
+			return "muse_proxy_socks_method"
+		}
+		if strings.HasPrefix(op.Err.Error(), "unexpected protocol version ") {
+			return "muse_proxy_socks_protocol"
+		}
+		return "muse_proxy_socks_failed"
+	}
+	return ""
+}
+
+// Keep the proxy status in the local code. Upstream is reserved for a
+// response from Muse, which does not exist when CONNECT was refused.
+const proxyConnectPrefix = "muse_proxy_connect_"
+
+func ProxyConnectStatus(code string) int {
+	raw, ok := strings.CutPrefix(code, proxyConnectPrefix)
+	if !ok || len(raw) != 3 {
+		return 0
+	}
+	status, err := strconv.Atoi(raw)
+	if err != nil || status < 100 || status > 599 || status == http.StatusOK {
+		return 0
+	}
+	return status
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 
 	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
 )
@@ -34,7 +35,27 @@ func (e *StartFailure) Details() FailureDetails {
 	return FailureDetails{ErrorCode: e.code, Upstream: e.upstream.Safe()}
 }
 
+func knownFailure(code string) bool {
+	return errorMessages[code] != "" || museregister.ProxyConnectStatus(code) != 0
+}
+
 func failureMessage(code string, status int) string {
+	if proxyStatus := museregister.ProxyConnectStatus(code); proxyStatus != 0 {
+		reason := "代理未能建立到目标站点的隧道"
+		switch proxyStatus {
+		case http.StatusProxyAuthRequired:
+			reason = "代理认证未通过，请核对代理凭据或 IP 白名单"
+		case http.StatusForbidden:
+			reason = "代理拒绝连接目标站点"
+		case http.StatusTooManyRequests:
+			reason = "代理限制了请求频率"
+		case http.StatusServiceUnavailable:
+			reason = "代理服务暂不可用"
+		case http.StatusGatewayTimeout:
+			reason = "代理连接目标站点超时"
+		}
+		return fmt.Sprintf("%s（代理 CONNECT：HTTP %d）", reason, proxyStatus)
+	}
 	message := errorMessages[code]
 	if message != "" && status >= 300 && status <= 599 {
 		return fmt.Sprintf("%s（HTTP %d）", message, status)
@@ -64,7 +85,7 @@ func classifyProviderFailure(err error, fallback string) *StartFailure {
 		if code == "muse_account_not_found" {
 			code = "account_not_found"
 		}
-		if errorMessages[code] != "" {
+		if knownFailure(code) {
 			return &StartFailure{code: code, upstream: upstream.Upstream.Safe()}
 		}
 	}

@@ -99,6 +99,16 @@ func newBrowserClient(proxyURL, userAgent string) (*browserClient, error) {
 	return &browserClient{inner: client}, nil
 }
 
+// ProxyConnectError reports a tunnel refusal, not an HTTP response from
+// the destination. Never retain the proxy's untrusted reason phrase.
+type ProxyConnectError struct {
+	StatusCode int
+}
+
+func (e *ProxyConnectError) Error() string {
+	return fmt.Sprintf("代理 CONNECT 返回 %d", e.StatusCode)
+}
+
 // ConnectDialContext tunnels through an HTTP(S) proxy with CONNECT. The dial and
 // the proxy handshake end with ctx and within direct.Timeout.
 func ConnectDialContext(proxy *url.URL, direct *net.Dialer) func(context.Context, string, string) (net.Conn, error) {
@@ -142,7 +152,7 @@ func ConnectDialContext(proxy *url.URL, direct *net.Dialer) func(context.Context
 				reader := bufio.NewReader(io.LimitReader(conn, 64<<10))
 				var response *http.Response
 				if response, err = http.ReadResponse(reader, request); err == nil && response.StatusCode != http.StatusOK {
-					err = fmt.Errorf("代理 CONNECT 返回 %s", response.Status)
+					err = &ProxyConnectError{StatusCode: response.StatusCode}
 				}
 				if err == nil {
 					conn = &bufferedProxyConn{Conn: conn, reader: io.MultiReader(reader, conn)}
@@ -198,7 +208,7 @@ func connectHTTP2(conn net.Conn, request *http.Request) (net.Conn, error) {
 		_ = reader.Close()
 		_ = writer.Close()
 		_ = client.Close()
-		return nil, fmt.Errorf("代理 CONNECT 返回 %s", response.Status)
+		return nil, &ProxyConnectError{StatusCode: response.StatusCode}
 	}
 	return &http2ProxyConn{Conn: conn, writer: writer, reader: response.Body}, nil
 }
