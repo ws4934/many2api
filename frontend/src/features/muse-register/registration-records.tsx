@@ -14,6 +14,7 @@ import { Pagination } from "@/shared/components/pagination";
 import { clampPage } from "@/shared/lib/pagination";
 import { cn } from "@/shared/lib/cn";
 import { clearRegistrationRecords, getRegistrationRecord, listRegistrationRecords, recordStates, type RegistrationRecord, type RecordStatus } from "./muse-register-api";
+import { CheckBindingButton } from "./binding-dialog";
 import { privateMutation } from "./queries";
 
 const ns = "museRegister.records";
@@ -88,6 +89,9 @@ function RecordDetails({ id }: { id: string }) {
             {record.finishedAt && <><dt>{t(ns + ".end")}</dt><dd>{date(record.finishedAt)}</dd></>}
           </dl>
           {record.errorMessage && <p className="mt-3 flex gap-2 text-sm text-destructive"><CircleAlert className="size-4 shrink-0" />{record.errorMessage}</p>}
+          {record.accountId && record.finishedAt && (
+            <div className="mt-3"><CheckBindingButton accountId={record.accountId} /></div>
+          )}
           <h3 className="mt-6 mb-4 text-sm font-semibold">{t(ns + ".timeline")}</h3>
           <ol className="space-y-0">
             {record.timeline?.map((event, index) => (

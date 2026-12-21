@@ -1,4 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
+import { CheckBindingButton } from "./binding-dialog";
 import { privateMutation, stateLabel } from "./queries";
 import { AlertCircle, CheckCircle2, Copy, RefreshCw, XCircle } from "lucide-react";
 import { useId, useState } from "react";
@@ -160,6 +161,9 @@ export function SessionDetails({ session, submitting, pending, onSubmit, onResen
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <p className="break-words text-sm">{session.errorMessage}</p>
         </div>
+      ) : null}
+      {session.accountId && Number.isSafeInteger(session.accountId) && ["failed", "cancelled", "blocked"].includes(session.state) ? (
+        <CheckBindingButton accountId={String(session.accountId)} />
       ) : null}
       {session.state === "done" && result ? (
         <div className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs">
