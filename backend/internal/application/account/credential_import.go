@@ -348,19 +348,36 @@ func (s *Service) credentialFromSeed(seed provider.CredentialSeed) (accountdomai
 // CreateMuseRegistration keeps registration distinct from credential import:
 // it may only insert an account with its own live reservation.
 func (s *Service) CreateMuseRegistration(ctx context.Context, seed provider.CredentialSeed, owner string) (uint64, error) {
+	return s.CommitMuseRegistration(ctx, seed, owner, accountdomain.MuseRegistrationCommit{})
+}
+
+// CommitMuseRegistration couples the reserved address and account to the
+// durable registration result. Older callers without a record remain valid.
+func (s *Service) CommitMuseRegistration(ctx context.Context, seed provider.CredentialSeed, owner string, commit accountdomain.MuseRegistrationCommit) (uint64, error) {
 	value, err := s.credentialFromSeed(seed)
 	if err != nil {
 		return 0, err
 	}
-	creator, ok := s.accounts.(interface {
-		CreateMuseRegistration(context.Context, accountdomain.Credential, string) (uint64, error)
-	})
-	if !ok {
-		return 0, errors.New("当前存储不支持创建 Muse 账号")
-	}
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialStateWriteTimeout)
 	defer cancel()
-	id, err := creator.CreateMuseRegistration(saveCtx, value, owner)
+	var id uint64
+	if commit.TaskID != "" {
+		creator, ok := s.accounts.(interface {
+			CommitMuseRegistration(context.Context, accountdomain.Credential, string, accountdomain.MuseRegistrationCommit) (uint64, error)
+		})
+		if !ok {
+			return 0, errors.New("当前存储不支持保存 Muse 注册结果")
+		}
+		id, err = creator.CommitMuseRegistration(saveCtx, value, owner, commit)
+	} else {
+		creator, ok := s.accounts.(interface {
+			CreateMuseRegistration(context.Context, accountdomain.Credential, string) (uint64, error)
+		})
+		if !ok {
+			return 0, errors.New("当前存储不支持创建 Muse 账号")
+		}
+		id, err = creator.CreateMuseRegistration(saveCtx, value, owner)
+	}
 	if err == nil {
 		s.WakeCredentialRefresh()
 	}

@@ -12,7 +12,12 @@ export type MuseRegistrationOptionsDTO = {
   batchMaxEmails?: number;
 };
 
+const registrationResults = ["success", "age", "waitlist", "face", "checkpoint", "failed", "cancelled"] as const;
+type RegistrationResult = typeof registrationResults[number];
+const registrationResult = isOptional(isOneOf(...registrationResults));
+
 export type MuseBatchItemDTO = {
+  registrationResult?: RegistrationResult;
   index: number;
   email: string;
   provider: string;
@@ -74,6 +79,7 @@ export type MuseRegistrationResultDTO = {
 };
 
 export type MuseRegistrationSessionDTO = {
+  registrationResult?: RegistrationResult;
   nextSessionId?: string;
   accountId?: number;
   mailRoute?: { source: string; delivery: string };
@@ -154,7 +160,7 @@ const resultValidator = hasShape({
 });
 
 const decodeSession = createObjectDecoder<MuseRegistrationSessionDTO>("muse registration session", {
-  sessionId: isString, nextSessionId: isOptional(isString), accountId: isOptional(isNumber),
+  registrationResult, sessionId: isString, nextSessionId: isOptional(isString), accountId: isOptional(isNumber),
   mailRoute: isOptional(hasShape({ source: isString, delivery: isString })),
   kind: isOptional(isString),
   state: isString,
@@ -168,7 +174,7 @@ const decodeSession = createObjectDecoder<MuseRegistrationSessionDTO>("muse regi
 });
 
 const batchItemValidator = hasShape({
-  index: isNumber, email: isString, provider: isString, state: isString,
+  registrationResult, index: isNumber, email: isString, provider: isString, state: isString,
   sessionId: isOptional(isString), result: isOptional(resultValidator),
   errorCode: isOptional(isString), errorMessage: isOptional(isString),
 });
@@ -357,7 +363,7 @@ export function getRegistrationStats({ signal }: { signal: AbortSignal }) {
   return apiRequest("/api/admin/v1/muse/registrations/stats", { signal }, decodeStats);
 }
 
-export const recordStates = ["queued", "running", "success", "age", "waitlist", "face", "checkpoint", "failed", "cancelled"] as const;
+export const recordStates = ["queued", "running", ...registrationResults] as const;
 export type RecordStatus = typeof recordStates[number];
 export type RegistrationRecord = {
   id: string;
@@ -367,7 +373,7 @@ export type RegistrationRecord = {
   batch: boolean;
   accountId?: string;
   status: RecordStatus;
-  result?: string;
+  result?: RegistrationResult;
   lastStep: string;
   errorMessage?: string;
   createdAt: string;
@@ -377,7 +383,7 @@ export type RegistrationRecord = {
 
 const validRecord = hasShape({
   id: isString, email: isString, proxy: isString, batch: isBoolean, target: isOptional(isString), accountId: isOptional(isString),
-  status: isOneOf(...recordStates), result: isOptional(isString), lastStep: isString, errorMessage: isOptional(isString),
+  status: isOneOf(...recordStates), result: registrationResult, lastStep: isString, errorMessage: isOptional(isString),
   createdAt: isString, finishedAt: isOptional(isString), timeline: isOptional(isArrayOf(hasShape({ step: isString, at: isString }))),
 });
 const decodeRecords = createPaginatedDecoder<RegistrationRecord>(validRecord);

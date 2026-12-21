@@ -53,11 +53,24 @@ func (r *MuseTaskStore) Get(ctx context.Context, id string, now time.Time) (acco
 }
 
 func (r *MuseTaskStore) Update(ctx context.Context, v account.AuthSession) error {
+	return updateMuseTask(r.db.db.WithContext(ctx), v)
+}
+
+func (r *MuseTaskStore) FinishWithRecord(ctx context.Context, v account.AuthSession, recordID string, change account.MuseRecordUpdate) error {
+	return r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := updateMuseTask(tx, v); err != nil {
+			return err
+		}
+		return updateMuseRecord(tx, v.AdminID, recordID, change)
+	})
+}
+
+func updateMuseTask(tx *gorm.DB, v account.AuthSession) error {
 	if v.Provider != account.ProviderMuse || v.EncryptedState == "" {
 		return repository.ErrConflict
 	}
 	now := time.Now().UTC()
-	return changedOne(r.db.db.WithContext(ctx).Model(&museTaskModel{}).
+	return changedOne(tx.Model(&museTaskModel{}).
 		Where("id=? AND kind=? AND admin_id=? AND revision=? AND finished=false AND expires_at=? AND expires_at>?", v.ID, v.Kind, v.AdminID, v.Revision, v.ExpiresAt, now).
 		Updates(map[string]any{"revision": v.Revision + 1, "encrypted_state": v.EncryptedState, "finished": v.Finished, "ready_at": now.Add(time.Minute)}))
 }

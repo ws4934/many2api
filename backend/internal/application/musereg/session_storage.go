@@ -88,11 +88,25 @@ func (s *Service) loadSession(ctx context.Context, sessionID string, adminID uin
 }
 
 func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload) error {
+	// Capture only the record reference and outcome before terminal redaction.
+	recordID, change := payload.RecordID, terminalRecord(payload)
 	if err := s.sealSession(&session, payload); err != nil {
 		return err
 	}
 	session.Revision = payload.revision
-	if err := s.sessions.Update(ctx, session); err != nil {
+	var err error
+	if store, ok := s.sessions.(recordStore); ok && change.Finish {
+		change.Event.At = payload.UpdatedAt
+		change.ErrorCode = payload.ErrorCode
+		// The shared upstream error also covers waitlists and identity checks.
+		if change.ErrorCode == "geo_blocked" && change.Result != "" && change.Result != "failed" {
+			change.ErrorCode = ""
+		}
+		err = store.FinishWithRecord(ctx, session, recordID, change)
+	} else {
+		err = s.sessions.Update(ctx, session)
+	}
+	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
 			return ErrSessionNotFound
 		}

@@ -161,7 +161,9 @@ export function MuseRegisterPage() {
     mutationFn: (code: string) => submitMuseRegistrationOTP(sessionId as string, code),
     onSuccess: (data) => {
       cacheSession(data);
-      if (data.state === "done") toast.success(t(data.kind === "rebind" ? "museRegister.rebindDone" : "museRegister.done"));
+      if (data.state === "done" && data.registrationResult && data.registrationResult !== "success") {
+        toast.info(t(`museRegister.records.status.${data.registrationResult}`));
+      } else if (data.state === "done") toast.success(t(data.kind === "rebind" ? "museRegister.rebindDone" : "museRegister.done"));
       else if (data.state === "failed" || data.state === "blocked") toast.error(data.errorMessage || t("museRegister.failed"));
     },
     onError: (error: Error) => toast.error(error.message),

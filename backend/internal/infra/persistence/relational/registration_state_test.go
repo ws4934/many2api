@@ -220,9 +220,21 @@ func TestMuseDurableTasksAndEmailClaims(t *testing.T) {
 		if _, err := repo.CreateMuseRegistration(ctx, value, owner+"-stale"); err == nil {
 			t.Fatal("wrong owner created account")
 		}
-		accountID, err := repo.CreateMuseRegistration(ctx, value, owner)
+		commit := account.MuseRegistrationCommit{TaskID: id, AdminID: session.AdminID, GroupID: "direct", Result: "success", At: now}
+		// A missing record must roll the account and mailbox binding back as well.
+		if _, err := repo.CommitMuseRegistration(ctx, value, owner, commit); err == nil {
+			t.Fatal("missing record accepted")
+		}
+		if err := store.CreateRecords(ctx, []account.MuseRegistrationRecord{{ID: id, AdminID: session.AdminID, Status: "running", Timeline: "[]", ExpiresAt: session.ExpiresAt}}); err != nil {
+			t.Fatal(err)
+		}
+		accountID, err := repo.CommitMuseRegistration(ctx, value, owner, commit)
 		if err != nil {
 			t.Fatal(err)
+		}
+		saved, err := store.GetRecord(ctx, session.AdminID, id)
+		if err != nil || saved.Result != "success" || saved.AccountID != accountID {
+			t.Fatal(saved.Result, err)
 		}
 		value.EncryptedState = "overwritten"
 		if _, err := repo.CreateMuseRegistration(ctx, value, owner); err == nil {
@@ -269,8 +281,12 @@ func TestMuseRegistrationHistory(t *testing.T) {
 		group := uuid.NewString()[:12]
 		now := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 		sample := account.MuseRegistrationSample{GroupID: group, GroupName: "example", FinishedAt: now, Outcome: account.MuseProduct}
+		var oldest string
 		for i := 0; i < 34; i++ {
 			sample.TaskID = uuid.NewString()
+			if i == 0 {
+				oldest = sample.TaskID
+			}
 			if i == 33 {
 				sample.Outcome = account.MuseWaitlist
 			}
@@ -280,6 +296,13 @@ func TestMuseRegistrationHistory(t *testing.T) {
 		}
 		sample.Outcome = account.MuseFail
 		if err := store.RecordRegistration(ctx, sample); err != nil {
+			t.Fatal(err)
+		}
+		// A replay after archival must neither change the counters nor return
+		// the old task to the visible window, even with a new outcome/time.
+		sample.TaskID = oldest
+		sample.FinishedAt = now.Add(time.Hour)
+		if err := NewMuseTaskStore(db).RecordRegistration(ctx, sample); err != nil {
 			t.Fatal(err)
 		}
 		rows, counts, err := NewMuseTaskStore(db).RegistrationHistory(ctx)

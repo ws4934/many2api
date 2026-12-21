@@ -43,7 +43,9 @@ export function BatchPanel({ batch, error, fetching, cancelling, onCancel, onRef
             <span className="w-6 shrink-0 text-muted-foreground">#{item.index}</span>
             <span className="min-w-0 flex-1 truncate font-mono">{item.email}</span>
             <Badge variant="outline">{t(`museRegister.providers.${item.provider}`)}</Badge>
-            <Badge variant={item.state === "done" ? "default" : item.state === "failed" || item.state === "blocked" ? "destructive" : item.state === "cancelled" ? "outline" : "secondary"}>{stateLabel(item.state, t)}</Badge>
+            <Badge variant={item.registrationResult === "success" ? "default" : item.registrationResult === "failed" || item.state === "failed" ? "destructive" : "secondary"}>
+              {item.registrationResult ? t(`museRegister.records.status.${item.registrationResult}`) : stateLabel(item.state, t)}
+            </Badge>
             {item.result?.accountId ? <span className="text-muted-foreground">#{item.result.accountId}</span> : null}
             {item.errorMessage ? <span className="w-full break-words text-destructive sm:w-auto">{item.errorMessage}</span> : null}
           </div>
@@ -100,6 +102,7 @@ export function SessionDetails({ session, submitting, pending, onSubmit, onResen
   };
 
   const result = session.result;
+  const notActivated = session.kind === "register" && session.registrationResult && session.registrationResult !== "success";
   const route = session.mailRoute;
   const channel = route?.delivery === "omnimail" ? (route.source === "icloud" ? "icloud" : "omnimail") : route?.delivery || session.emailProvider || "manual";
   return (
@@ -135,7 +138,10 @@ export function SessionDetails({ session, submitting, pending, onSubmit, onResen
       ) : null}
       {session.state === "done" && result ? (
         <div className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs">
-          <p className="flex items-center gap-2 font-medium text-primary"><CheckCircle2 className="h-4 w-4" />{t(session.kind === "rebind" ? "museRegister.rebindDone" : "museRegister.resultTitle")}</p>
+          <p className="flex items-center gap-2 font-medium text-primary">
+            {notActivated ? <><AlertCircle className="h-4 w-4 text-amber-500" />{t(`museRegister.records.status.${session.registrationResult}`)}</> :
+              <><CheckCircle2 className="h-4 w-4" />{t(session.kind === "rebind" ? "museRegister.rebindDone" : "museRegister.resultTitle")}</>}
+          </p>
           {result.oldEmail ? <InfoRow label={t("museRegister.oldEmail")} value={result.oldEmail} /> : null}
           {result.newEmail ? <InfoRow label={t("museRegister.newEmail")} value={result.newEmail} /> : null}
           {result.boundEmail ? <InfoRow label={t("museRegister.boundEmail")} value={result.boundEmail} mono /> : <InfoRow label={t("museRegister.email")} value={result.email} />}

@@ -2,11 +2,13 @@ package musereg
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
+	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
 type taskQueue interface {
@@ -94,12 +96,36 @@ func (s *Service) recoverTasks(ctx context.Context) error {
 			}
 		case "confirming", "resending":
 			if now.Sub(p.UpdatedAt) > 5*time.Minute {
-				p.Status, p.ErrorCode = "failed", "interrupted"
-				_, _ = s.finishSession(ctx, session, p)
+				if err := s.finishInterrupted(ctx, session, p); err != nil {
+					s.logger.Error("muse_interrupted_recovery_failed")
+				}
 			}
 		}
 	}
 	return nil
+}
+
+// An account transaction may have committed after the last session checkpoint.
+// Reconstruct its public summary without repeating any external operation.
+func (s *Service) finishInterrupted(ctx context.Context, session account.AuthSession, p *sessionPayload) error {
+	p.Status, p.ErrorCode = "failed", "interrupted"
+	if store, ok := s.sessions.(recordStore); ok && p.Kind == "register" && p.RecordID != "" {
+		row, err := store.GetRecord(ctx, session.AdminID, p.RecordID)
+		if err != nil && !errors.Is(err, repository.ErrNotFound) {
+			return err
+		}
+		if row.AccountID != 0 && row.Result != "" {
+			p.AccountID, p.RegistrationResult, p.Reservation = row.AccountID, row.Result, ""
+			result := &ResultView{AccountID: row.AccountID, AccountCreated: true, Email: p.Reg.Email}
+			if p.FollowUp != nil {
+				p.Registered, p.ErrorCode = result, "followup_failed"
+			} else {
+				p.Result, p.Status, p.ErrorCode = result, "done", ""
+			}
+		}
+	}
+	_, err := s.finishSession(ctx, session, p)
+	return err
 }
 
 func (s *Service) resumeMailbox(ctx context.Context, session account.AuthSession, p *sessionPayload) {

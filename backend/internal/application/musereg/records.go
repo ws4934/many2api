@@ -13,6 +13,8 @@ import (
 )
 
 type recordStore interface {
+	RegistrationResults(context.Context, uint64, []string) (map[string]string, error)
+	FinishWithRecord(context.Context, account.AuthSession, string, account.MuseRecordUpdate) error
 	CreateRecords(context.Context, []account.MuseRegistrationRecord) error
 	UpdateRecord(context.Context, uint64, string, account.MuseRecordUpdate) error
 	ListRecords(context.Context, uint64, string, int, int) ([]account.MuseRegistrationRecord, int64, error)
@@ -61,7 +63,7 @@ func (s *Service) openRecords(ctx context.Context, admin uint64, proxy museregis
 		if err != nil {
 			return err
 		}
-		rows = append(rows, account.MuseRegistrationRecord{ID: item.SessionID, AdminID: admin, Batch: batch, EncryptedEmail: encrypted, GroupName: proxy.GroupName,
+		rows = append(rows, account.MuseRegistrationRecord{ID: item.SessionID, AdminID: admin, Batch: batch, EncryptedEmail: encrypted, GroupID: proxy.GroupID, GroupName: proxy.GroupName,
 			CreatedAt: now, UpdatedAt: now, ExpiresAt: expires, Timeline: string(events), Status: status, LastStep: step})
 	}
 	return store.CreateRecords(ctx, rows)
@@ -93,38 +95,26 @@ func (s *Service) progress(admin uint64, id string) func(string) {
 }
 
 func recordResult(reg *museregister.RegistrationState, saved bool) string {
-	switch reg.Outcome {
-	case account.MuseProduct:
-		if saved {
-			return "success"
-		}
-	case account.MuseWaitlist:
-		return "waitlist"
-	case account.MuseCheckpoint:
-		switch reg.Checkpoint {
-		case "age", "face":
-			return reg.Checkpoint
-		default:
-			return "checkpoint"
-		}
+	if reg.Outcome == account.MuseProduct && !saved {
+		return "failed"
 	}
-	return "failed"
+	return reg.Outcome.Result(reg.Checkpoint)
 }
 
 // A follow-up never replaces the actual registration result. Only the child
 // ends the timeline once the handoff has succeeded.
-func (s *Service) endRecord(admin uint64, id, kind, status, code string, reg *museregister.RegistrationState, following bool) {
-	if id == "" {
-		return
+func terminalRecord(p *sessionPayload) account.MuseRecordUpdate {
+	if p.RecordID == "" || !terminal(p.Status) {
+		return account.MuseRecordUpdate{}
 	}
-	change := account.MuseRecordUpdate{Finish: true, ErrorCode: code}
+	change := account.MuseRecordUpdate{Finish: true}
 	step := "finished"
 	switch {
-	case kind == "rebind" || following:
-		if kind == "register" && status == "done" {
-			return
+	case p.Kind == "rebind" || p.Registered != nil:
+		if p.Kind == "register" && p.Status == "done" {
+			return account.MuseRecordUpdate{}
 		}
-		switch status {
+		switch p.Status {
 		case "done":
 			step = "released"
 		case "cancelled":
@@ -132,18 +122,17 @@ func (s *Service) endRecord(admin uint64, id, kind, status, code string, reg *mu
 		default:
 			step = "rebind_failed"
 		}
-	case status == "cancelled":
+	case p.Status == "cancelled":
 		step, change.Result = "cancelled", "cancelled"
-	case status != "done":
-		change.Result = recordResult(reg, false)
-		step = change.Result
-		// The shared upstream error also covers waitlists and identity checks.
-		// Prefer the specific result over an unrelated region/age warning.
-		if code == "geo_blocked" && change.Result != "failed" {
-			change.ErrorCode = ""
+	case p.Status != "done":
+		change.Result, step = p.RegistrationResult, p.RegistrationResult
+		change.Attempted = true
+		if p.Reg != nil && p.Reg.TaskProxy != nil {
+			change.GroupID = p.Reg.TaskProxy.GroupID
 		}
 	}
-	s.trace(admin, id, step, change)
+	change.Event.Step = step
+	return change
 }
 
 func (s *Service) recordView(row account.MuseRegistrationRecord) (RecordView, error) {

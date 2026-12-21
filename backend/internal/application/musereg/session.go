@@ -105,19 +105,23 @@ func (s *Service) finishSession(ctx context.Context, session accountdomain.AuthS
 	defer cancel()
 	// Saving a terminal session deliberately strips the proxy snapshot.
 	reg := payload.Reg
-	recordID, following := payload.RecordID, payload.Registered != nil
 	failedRegistration := payload.Kind == "register" && payload.Registered == nil && (payload.Status == "failed" || payload.Status == "blocked")
+	legacyFailure := failedRegistration && payload.RecordID == ""
+	if failedRegistration {
+		payload.RegistrationResult = recordResult(reg, false)
+	} else if payload.Kind == "register" && payload.Registered == nil && payload.Status == "cancelled" {
+		payload.RegistrationResult = "cancelled"
+	}
 	owner := payload.Reservation
 	if err := s.saveSession(saveCtx, session, payload); err != nil {
 		return SessionView{}, err
 	}
-	if failedRegistration {
+	if legacyFailure {
 		s.recordRegistration(session.ID, reg, false)
 	}
 	if owner != "" {
 		_ = s.settle(owner, emailpool.Review, 0, cmp.Or(payload.ErrorCode, payload.Status))
 	}
-	s.endRecord(session.AdminID, recordID, payload.Kind, payload.Status, payload.ErrorCode, reg, following)
 	return s.view(session, payload), nil
 }
 

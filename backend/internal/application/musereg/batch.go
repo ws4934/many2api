@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,14 +40,15 @@ type BatchInput struct {
 }
 
 type BatchItemView struct {
-	Index        int         `json:"index"`
-	Email        string      `json:"email"`
-	Provider     string      `json:"provider"`
-	State        string      `json:"state"`
-	SessionID    string      `json:"sessionId,omitempty"`
-	Result       *ResultView `json:"result,omitempty"`
-	ErrorCode    string      `json:"errorCode,omitempty"`
-	ErrorMessage string      `json:"errorMessage,omitempty"`
+	RegistrationResult string      `json:"registrationResult,omitempty"`
+	Index              int         `json:"index"`
+	Email              string      `json:"email"`
+	Provider           string      `json:"provider"`
+	State              string      `json:"state"`
+	SessionID          string      `json:"sessionId,omitempty"`
+	Result             *ResultView `json:"result,omitempty"`
+	ErrorCode          string      `json:"errorCode,omitempty"`
+	ErrorMessage       string      `json:"errorMessage,omitempty"`
 }
 
 type BatchView struct {
@@ -65,14 +67,15 @@ type mailInput struct {
 	Email, Provider, Credential string
 }
 type batchItem struct {
-	Email        string
-	Provider     string
-	PoolID       uint64
-	State        string
-	SessionID    string
-	Result       *ResultView
-	ErrorCode    string
-	ErrorMessage string
+	RegistrationResult string
+	Email              string
+	Provider           string
+	PoolID             uint64
+	State              string
+	SessionID          string
+	Result             *ResultView
+	ErrorCode          string
+	ErrorMessage       string
 }
 
 type batchTask struct {
@@ -274,7 +277,38 @@ func (s *Service) loadBatch(ctx context.Context, adminID uint64, id string) (acc
 	if err != nil || json.Unmarshal([]byte(raw), &task) != nil || task.ID != id || task.AdminID != adminID || !task.ExpiresAt.Equal(session.ExpiresAt) {
 		return session, nil, ErrSessionStorage
 	}
+	// Legacy checkpoints recorded session completion, not product access.
+	// Reconcile only those items using this authenticated batch's own IDs.
+	var missing []string
+	for _, item := range task.Items {
+		if item.RegistrationResult == "" && (item.State == "done" || item.State == "blocked") && item.SessionID != "" {
+			missing = append(missing, item.SessionID)
+		}
+	}
+	if len(missing) > 0 {
+		results, err := s.batchResults(ctx, adminID, missing)
+		if err != nil {
+			return session, nil, err
+		}
+		for _, item := range task.Items {
+			if item.RegistrationResult == "" {
+				item.RegistrationResult = results[item.SessionID]
+			}
+		}
+	}
 	return session, &task, nil
+}
+
+func (s *Service) batchResults(ctx context.Context, adminID uint64, ids []string) (map[string]string, error) {
+	store, ok := s.sessions.(recordStore)
+	if !ok {
+		return nil, nil
+	}
+	rows, err := store.RegistrationResults(ctx, adminID, ids)
+	if err != nil {
+		return nil, ErrSessionStorage
+	}
+	return rows, nil
 }
 
 func (s *Service) GetBatch(ctx context.Context, adminID uint64, id string) (BatchView, error) {
@@ -364,11 +398,12 @@ func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomai
 		}
 	}
 	if current == nil {
-		summary := s.batchView(task)
+		// Batch execution and product access are separate. A completed waitlist
+		// is an unsuccessful registration, not a failed batch execution.
 		switch {
 		case cancelling:
 			task.State = "cancelled"
-		case summary.Failed == summary.Total:
+		case !slices.ContainsFunc(task.Items, func(item *batchItem) bool { return item.State == "done" || item.State == "cancelled" }):
 			task.State = "failed"
 		default:
 			task.State = "done"
@@ -376,7 +411,8 @@ func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomai
 		return false, s.storeBatch(parent, session, task, false)
 	}
 	if current.State == "pending" {
-		if current.SessionID == "" {
+		legacy := current.SessionID == ""
+		if legacy {
 			current.SessionID = uuid.NewString()
 		}
 		current.State = "starting"
@@ -384,6 +420,11 @@ func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomai
 			return false, err
 		}
 		session.Revision++
+		if legacy {
+			if err := s.openRecords(parent, task.AdminID, task.Proxy, []*batchItem{current}, true, task.ExpiresAt); err != nil {
+				return false, err
+			}
+		}
 		s.progress(task.AdminID, current.SessionID)("started")
 		mode := "custom"
 		if len(task.InviteCodes) == 0 {
@@ -417,6 +458,26 @@ func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomai
 		if current.State == "starting" && ctx.Err() == nil && s.now().Sub(task.UpdatedAt) < 2*time.Minute {
 			return true, nil
 		}
+		results, err := s.batchResults(parent, task.AdminID, []string{current.SessionID})
+		if err != nil {
+			return false, err
+		}
+		// A batch outlives its interactive children. Do not turn a committed
+		// result into a timeout (or a later cancellation) on recovery.
+		if result := results[current.SessionID]; result != "" {
+			current.RegistrationResult = result
+			switch result {
+			case "success":
+				current.State = "done"
+			case "cancelled":
+				current.State = "cancelled"
+			case "failed":
+				current.State = "failed"
+			default:
+				current.State = "blocked"
+			}
+			return false, s.storeBatch(parent, session, task, false)
+		}
 		if cancelling {
 			current.State = "cancelled"
 		} else {
@@ -435,6 +496,7 @@ func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomai
 		if view.State == current.State {
 			return true, nil
 		}
+		current.RegistrationResult = view.RegistrationResult
 		current.State, current.Result, current.ErrorCode, current.ErrorMessage = view.State, view.Result, view.ErrorCode, view.ErrorMessage
 	}
 	return false, s.storeBatch(parent, session, task, false)
@@ -448,18 +510,16 @@ func (s *Service) batchView(task *batchTask) BatchView {
 	}
 	for index, item := range task.Items {
 		iv := BatchItemView{
-			Index: index + 1, Email: item.Email, Provider: item.Provider, State: item.State,
+			Index: index + 1, Email: item.Email, Provider: item.Provider, State: item.State, RegistrationResult: item.RegistrationResult,
 			SessionID: item.SessionID, Result: item.Result, ErrorCode: item.ErrorCode, ErrorMessage: item.ErrorMessage,
 		}
-		switch item.State {
-		case "done":
+		if terminal(item.State) {
 			view.Completed++
-			view.Succeeded++
-		case "failed", "blocked":
-			view.Completed++
-			view.Failed++
-		case "cancelled":
-			view.Completed++
+			if item.RegistrationResult == "success" {
+				view.Succeeded++
+			} else if item.State != "cancelled" {
+				view.Failed++
+			}
 		}
 		view.Items = append(view.Items, iv)
 	}

@@ -140,49 +140,51 @@ type ResultView struct {
 }
 
 type SessionView struct {
-	MailRoute     emailprovider.Route `json:"mailRoute"`
-	NextSessionID string              `json:"nextSessionId,omitempty"`
-	SessionID     string              `json:"sessionId"`
-	Kind          string              `json:"kind,omitempty"`
-	AccountID     uint64              `json:"accountId,omitempty"`
-	State         string              `json:"state"`
-	Email         string              `json:"email,omitempty"`
-	Mailbox       string              `json:"mailbox,omitempty"`
-	EmailProvider string              `json:"emailProvider,omitempty"`
-	ExpiresAt     time.Time           `json:"expiresAt"`
-	Logs          []string            `json:"logs"`
-	Result        *ResultView         `json:"result,omitempty"`
-	ErrorCode     string              `json:"errorCode,omitempty"`
-	ErrorMessage  string              `json:"errorMessage,omitempty"`
+	RegistrationResult string              `json:"registrationResult,omitempty"`
+	MailRoute          emailprovider.Route `json:"mailRoute"`
+	NextSessionID      string              `json:"nextSessionId,omitempty"`
+	SessionID          string              `json:"sessionId"`
+	Kind               string              `json:"kind,omitempty"`
+	AccountID          uint64              `json:"accountId,omitempty"`
+	State              string              `json:"state"`
+	Email              string              `json:"email,omitempty"`
+	Mailbox            string              `json:"mailbox,omitempty"`
+	EmailProvider      string              `json:"emailProvider,omitempty"`
+	ExpiresAt          time.Time           `json:"expiresAt"`
+	Logs               []string            `json:"logs"`
+	Result             *ResultView         `json:"result,omitempty"`
+	ErrorCode          string              `json:"errorCode,omitempty"`
+	ErrorMessage       string              `json:"errorMessage,omitempty"`
 }
 
 type sessionPayload struct {
-	RecordID       string              `json:"recordId,omitempty"`
-	Reservation    string              `json:"reservation,omitempty"`
-	PoolID         uint64              `json:"poolId,omitempty"`
-	Since          time.Time           `json:"since,omitempty"`
-	Deadline       time.Time           `json:"deadline,omitempty"`
-	Baseline       map[string]struct{} `json:"baseline,omitempty"`
-	FollowUp       *RebindInput        `json:"followUp,omitempty"`
-	NextSessionID  string              `json:"nextSessionId,omitempty"`
-	Registered     *ResultView         `json:"registered,omitempty"`
-	revision       uint64
-	Binding        *sessionBinding                  `json:"binding,omitempty"`
-	Kind           string                           `json:"kind,omitempty"`
-	AccountID      uint64                           `json:"accountId,omitempty"`
-	RebindOldEmail string                           `json:"rebindOldEmail,omitempty"`
-	RebindResult   *ResultView                      `json:"rebindResult,omitempty"` // Legacy sessions only.
-	Reg            *museregister.RegistrationState  `json:"reg"`
-	Status         string                           `json:"status"`
-	Events         []sessionEvent                   `json:"events,omitempty"`
-	EmailProvider  string                           `json:"emailProvider"`
-	Profile        museregister.RegistrationProfile `json:"profile"`
-	InviteCodes    []string                         `json:"inviteCodes,omitempty"`
-	Result         *ResultView                      `json:"result,omitempty"`
-	AccountCreated bool                             `json:"accountCreated,omitempty"` // Legacy sessions only.
-	ErrorCode      string                           `json:"errorCode,omitempty"`
-	CreatedAt      time.Time                        `json:"createdAt"`
-	UpdatedAt      time.Time                        `json:"updatedAt"`
+	RegistrationResult string              `json:"registrationResult,omitempty"`
+	RecordID           string              `json:"recordId,omitempty"`
+	Reservation        string              `json:"reservation,omitempty"`
+	PoolID             uint64              `json:"poolId,omitempty"`
+	Since              time.Time           `json:"since,omitempty"`
+	Deadline           time.Time           `json:"deadline,omitempty"`
+	Baseline           map[string]struct{} `json:"baseline,omitempty"`
+	FollowUp           *RebindInput        `json:"followUp,omitempty"`
+	NextSessionID      string              `json:"nextSessionId,omitempty"`
+	Registered         *ResultView         `json:"registered,omitempty"`
+	revision           uint64
+	Binding            *sessionBinding                  `json:"binding,omitempty"`
+	Kind               string                           `json:"kind,omitempty"`
+	AccountID          uint64                           `json:"accountId,omitempty"`
+	RebindOldEmail     string                           `json:"rebindOldEmail,omitempty"`
+	RebindResult       *ResultView                      `json:"rebindResult,omitempty"` // Legacy sessions only.
+	Reg                *museregister.RegistrationState  `json:"reg"`
+	Status             string                           `json:"status"`
+	Events             []sessionEvent                   `json:"events,omitempty"`
+	EmailProvider      string                           `json:"emailProvider"`
+	Profile            museregister.RegistrationProfile `json:"profile"`
+	InviteCodes        []string                         `json:"inviteCodes,omitempty"`
+	Result             *ResultView                      `json:"result,omitempty"`
+	AccountCreated     bool                             `json:"accountCreated,omitempty"` // Legacy sessions only.
+	ErrorCode          string                           `json:"errorCode,omitempty"`
+	CreatedAt          time.Time                        `json:"createdAt"`
+	UpdatedAt          time.Time                        `json:"updatedAt"`
 }
 
 type sessionMutex struct {

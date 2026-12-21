@@ -72,3 +72,69 @@ func TestRegistrationStatsWindowAndPrivacy(t *testing.T) {
 		t.Fatal("leaked task id, address or proxy")
 	}
 }
+
+func TestRegistrationRecoveryPreservesSavedAndCountsExpiredAttempts(t *testing.T) {
+	ctx := t.Context()
+	s := registrationTestService(t, "")
+	start := s.now().Truncate(time.Microsecond)
+	expires := start.Add(20 * time.Minute)
+	route := register.TaskProxy{GroupID: "direct"}
+	for _, id := range []string{"committed", "sent", "preflight", "cancelled", "change"} {
+		state := &register.RegistrationState{ID: id, TaskProxy: &route, Email: id + "@example.org"}
+		if err := s.openRecords(ctx, 1, route, []*batchItem{{SessionID: id, Email: state.Email}}, false, expires); err != nil {
+			t.Fatal(err)
+		}
+		if id == "preflight" {
+			continue
+		}
+		s.progress(1, id)("waiting")
+		if id == "cancelled" {
+			s.trace(1, id, "cancelled", account.MuseRecordUpdate{Result: "cancelled", Finish: true})
+			continue
+		}
+		if id == "committed" || id == "change" {
+			session := account.AuthSession{ID: id, AdminID: 1, Provider: account.ProviderMuse, Kind: sessionKind, ExpiresAt: expires}
+			p := &sessionPayload{Kind: "register", RecordID: id, Status: "confirming", Reg: state, CreatedAt: start}
+			if id == "change" {
+				p.FollowUp = &RebindInput{EmailProvider: "manual"}
+			}
+			if err := s.createSession(ctx, session, p); err != nil {
+				t.Fatal(err)
+			}
+			// The account committed but the interactive checkpoint did not.
+			s.trace(1, id, "saved", account.MuseRecordUpdate{AccountID: 11, Result: "success", Attempted: true})
+		}
+	}
+	other := NewService(s.registrar, s.pool, nil, s.accounts, s.sessions, s.cipher, Config{})
+	now := start.Add(6 * time.Minute)
+	other.now = func() time.Time { return now }
+	if err := other.recoverTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	view, err := other.Get(ctx, "committed", 1)
+	if err != nil || view.State != "done" || view.RegistrationResult != "success" || view.AccountID != 11 {
+		t.Fatal(view.State, view.RegistrationResult, err)
+	}
+	now = expires.Add(5 * time.Minute)
+	for range 2 {
+		if err := other.recoverTasks(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row, err := other.Record(ctx, 1, "change")
+	if err != nil || row.Status != "success" || row.LastStep != "rebind_failed" || row.ErrorMessage != errorMessages["followup_failed"] {
+		t.Fatal(row, err)
+	}
+	row, err = other.Record(ctx, 1, "committed")
+	if err != nil || row.Status != "success" || row.LastStep != "finished" || row.ErrorMessage != "" {
+		t.Fatal(row, err)
+	}
+	row, err = other.Record(ctx, 1, "sent")
+	if err != nil || row.Status != "failed" || row.LastStep != "expired" || row.FinishedAt == nil || !row.FinishedAt.Equal(expires) {
+		t.Fatal(row, err)
+	}
+	report, err := other.RegistrationStats(ctx)
+	if err != nil || report.Totals != (RegistrationTotals{Total: 3, Successes: 2, Unsuccessful: 1, Failures: 1, SuccessRate: 67}) {
+		t.Fatal(report.Totals, err)
+	}
+}

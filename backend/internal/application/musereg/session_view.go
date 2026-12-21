@@ -87,7 +87,7 @@ func (p *sessionPayload) stripPrivateData() {
 	}
 
 	summary := sessionPayload{
-		revision: p.revision, Binding: p.Binding,
+		revision: p.revision, Binding: p.Binding, RegistrationResult: p.RegistrationResult,
 		Kind: p.Kind, Status: p.Status, AccountID: p.AccountID, EmailProvider: p.EmailProvider,
 		Reg:       &museregister.RegistrationState{Email: p.Reg.Email},
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, Events: p.Events, ErrorCode: p.ErrorCode,
@@ -132,7 +132,7 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 	if p.Status == "done" {
 		next = p.NextSessionID
 	}
-	return SessionView{MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
+	return SessionView{RegistrationResult: p.RegistrationResult, MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
 		SessionID: session.ID, Kind: p.Kind, AccountID: p.AccountID, State: p.Status,
 		Email: p.Reg.Email, Mailbox: p.Reg.Mailbox, EmailProvider: p.EmailProvider,
 		ExpiresAt: session.ExpiresAt, Logs: logs, Result: p.Result,

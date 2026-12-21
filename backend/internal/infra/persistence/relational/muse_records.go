@@ -25,56 +25,91 @@ func (r *MuseTaskStore) CreateRecords(ctx context.Context, rows []account.MuseRe
 
 func (r *MuseTaskStore) UpdateRecord(ctx context.Context, admin uint64, id string, patch account.MuseRecordUpdate) error {
 	return r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var row museRegistrationRecordModel
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("admin_id=? AND id=? AND finished_at IS NULL", admin, id).Take(&row).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		return updateMuseRecord(tx, admin, id, patch)
+	})
+}
+
+// updateMuseRecord commits the first registration result and its statistic
+// in one transaction. Follow-up steps never change that result.
+func updateMuseRecord(tx *gorm.DB, admin uint64, id string, patch account.MuseRecordUpdate) error {
+	var row museRegistrationRecordModel
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("admin_id=? AND id=? AND finished_at IS NULL", admin, id).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) && patch.Event.Step != "saved" {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if patch.Event.Step == "expired" {
+		if row.ExpiresAt.After(patch.Event.At) {
 			return nil
 		}
+		patch.Event.At = row.ExpiresAt
+		if row.Result == "" {
+			patch.Result = "failed"
+		}
+	}
+	if row.GroupID == "" {
+		row.GroupID = patch.GroupID
+	}
+	if patch.Attempted || patch.Event.Step == "connecting" || patch.Event.Step == "waiting" || patch.Event.Step == "otp_sent" {
+		row.Attempted = true
+	}
+	if patch.AccountID != 0 && row.AccountID != 0 && row.AccountID != patch.AccountID {
+		return repository.ErrConflict
+	}
+	if patch.Finish && row.AccountID != 0 && row.Result != "" && patch.Result != "" {
+		patch.Result = ""
+		patch.Event.Step = "finished"
+		patch.ErrorCode = ""
+	}
+	var events []account.MuseRecordEvent
+	if err := json.Unmarshal([]byte(row.Timeline), &events); err != nil {
+		return err
+	}
+	if row.LastStep != patch.Event.Step {
+		events = append(events, patch.Event)
+		if len(events) > 256 {
+			events = append(events[:1], events[len(events)-255:]...)
+		}
+		encoded, err := json.Marshal(events)
 		if err != nil {
 			return err
 		}
-		if patch.Event.Step == "expired" && row.ExpiresAt.After(patch.Event.At) {
-			return nil
-		}
-		var events []account.MuseRecordEvent
-		if err := json.Unmarshal([]byte(row.Timeline), &events); err != nil {
-			return err
-		}
-		if row.LastStep != patch.Event.Step {
-			events = append(events, patch.Event)
-			if len(events) > 256 {
-				events = append(events[:1], events[len(events)-255:]...)
+		row.Timeline = string(encoded)
+	}
+	row.Status = "running"
+	row.LastStep, row.UpdatedAt = patch.Event.Step, patch.Event.At
+	if patch.Result != "" && row.Result == "" {
+		row.Result = patch.Result
+		if row.Attempted {
+			sample := account.MuseRegistrationSample{
+				TaskID: id, GroupID: row.GroupID, GroupName: row.GroupName,
+				Outcome: account.MuseOutcomeForResult(row.Result), FinishedAt: patch.Event.At,
 			}
-			encoded, err := json.Marshal(events)
-			if err != nil {
+			if err := recordRegistration(tx, sample); err != nil {
 				return err
 			}
-			row.Timeline = string(encoded)
 		}
-		row.Status = "running"
-		row.LastStep, row.UpdatedAt = patch.Event.Step, patch.Event.At
-		if patch.Result != "" {
-			row.Result = patch.Result
+	}
+	if patch.AccountID != 0 {
+		row.AccountID = patch.AccountID
+	}
+	if patch.EncryptedTarget != "" {
+		row.EncryptedTarget = patch.EncryptedTarget
+	}
+	if !patch.ExpiresAt.IsZero() {
+		row.ExpiresAt = patch.ExpiresAt
+	}
+	if patch.Finish {
+		row.FinishedAt = &patch.Event.At
+		row.Status = row.Result
+		if row.Status == "" {
+			row.Status = "failed"
 		}
-		if patch.AccountID != 0 {
-			row.AccountID = patch.AccountID
-		}
-		if patch.EncryptedTarget != "" {
-			row.EncryptedTarget = patch.EncryptedTarget
-		}
-		if !patch.ExpiresAt.IsZero() {
-			row.ExpiresAt = patch.ExpiresAt
-		}
-		if patch.Finish {
-			row.FinishedAt = &row.UpdatedAt
-			row.Status = row.Result
-			if row.Status == "" {
-				row.Status = "failed"
-			}
-			row.ErrorCode = patch.ErrorCode
-		}
-		return tx.Model(&museRegistrationRecordModel{}).Where("admin_id=? AND id=? AND finished_at IS NULL", admin, id).Updates(&row).Error
-	})
+		row.ErrorCode = patch.ErrorCode
+	}
+	return tx.Model(&museRegistrationRecordModel{}).Where("admin_id=? AND id=? AND finished_at IS NULL", admin, id).Updates(&row).Error
 }
 
 func (r *MuseTaskStore) ExpireRecords(ctx context.Context, now time.Time) error {
@@ -90,6 +125,32 @@ func (r *MuseTaskStore) ExpireRecords(ctx context.Context, now time.Time) error 
 		}
 	}
 	return nil
+}
+
+// RegistrationResults is only used for IDs from a verified encrypted batch.
+// Statistics outlive the private timeline and carry no mailbox information.
+func (r *MuseTaskStore) RegistrationResults(ctx context.Context, admin uint64, ids []string) (map[string]string, error) {
+	db := r.db.db.WithContext(ctx)
+	var rows []museRegistrationRecordModel
+	if err := db.Select("id,result").Where("admin_id=? AND id IN ? AND result<>''", admin, ids).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	results := make(map[string]string, len(rows))
+	for _, row := range rows {
+		results[row.ID] = row.Result
+	}
+	if len(results) < len(ids) {
+		var samples []museRegistrationSampleModel
+		if err := db.Select("task_id,outcome").Where("task_id IN ?", ids).Find(&samples).Error; err != nil {
+			return nil, err
+		}
+		for _, sample := range samples {
+			if results[sample.TaskID] == "" {
+				results[sample.TaskID] = sample.Outcome.Result("")
+			}
+		}
+	}
+	return results, nil
 }
 
 func (r *MuseTaskStore) ListRecords(ctx context.Context, admin uint64, status string, page, size int) ([]account.MuseRegistrationRecord, int64, error) {

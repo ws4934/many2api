@@ -149,6 +149,15 @@ func (r *AccountRepository) UpdateCredentialSession(ctx context.Context, expecte
 // CreateMuseRegistration is insert-only: a collision must not refresh or
 // mutate an existing account. Bind the reserved email in the same transaction.
 func (r *AccountRepository) CreateMuseRegistration(ctx context.Context, value account.Credential, owner string) (uint64, error) {
+	return r.CommitMuseRegistration(ctx, value, owner, account.MuseRegistrationCommit{})
+}
+
+// CommitMuseRegistration persists the account, pool binding and immutable
+// result together. The interactive session can be reconstructed after a crash.
+func (r *AccountRepository) CommitMuseRegistration(ctx context.Context, value account.Credential, owner string, commit account.MuseRegistrationCommit) (uint64, error) {
+	if commit.TaskID != "" && (owner != "register:"+commit.TaskID || commit.AdminID == 0 || account.MuseOutcomeForResult(commit.Result) == "") {
+		return 0, repository.ErrConflict
+	}
 	if value.Provider != account.ProviderMuse || owner == "" || value.Email == "" {
 		return 0, repository.ErrConflict
 	}
@@ -166,9 +175,14 @@ func (r *AccountRepository) CreateMuseRegistration(ctx context.Context, value ac
 			return err
 		}
 		id = result.ID
-		return changedOne(tx.Model(&emailPoolEntryModel{}).
+		if err := changedOne(tx.Model(&emailPoolEntryModel{}).
 			Where("kind='gmail' AND email=? AND used_for=? AND status='used' AND health='reserved' AND reserved_until>?", normalizePoolEmail(value.Email), owner, time.Now().UTC()).
-			Updates(map[string]any{"account_id": id, "health": "bound", "reserved_until": nil, "last_error": ""}))
+			Updates(map[string]any{"account_id": id, "health": "bound", "reserved_until": nil, "last_error": ""})); err != nil || commit.TaskID == "" {
+			return err
+		}
+		return updateMuseRecord(tx, commit.AdminID, commit.TaskID, account.MuseRecordUpdate{
+			Event: account.MuseRecordEvent{Step: "saved", At: commit.At}, AccountID: id, Result: commit.Result, GroupID: commit.GroupID, Attempted: true,
+		})
 	})
 	if err != nil {
 		return 0, mapError(err)

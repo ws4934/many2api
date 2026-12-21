@@ -53,17 +53,13 @@ type RegistrationGroup struct {
 	Results     []RegistrationCell `json:"results"`
 }
 
-// Record once per actual Muse registration attempt, never per batch wrapper,
-// user action, failed mailbox preflight or subsequent email change.
+// Fallback for sessions started before private registration records existed.
 func (s *Service) recordRegistration(id string, reg *museregister.RegistrationState, saved bool) {
 	store, ok := s.sessions.(registrationHistory)
 	if !ok || reg == nil || reg.TaskProxy == nil || reg.TaskProxy.GroupID == "" {
 		return
 	}
-	outcome := reg.Outcome
-	if outcome == "" || (outcome == account.MuseProduct && !saved) {
-		outcome = account.MuseFail
-	}
+	outcome := account.MuseOutcomeForResult(recordResult(reg, saved))
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := store.RecordRegistration(ctx, account.MuseRegistrationSample{

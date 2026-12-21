@@ -12,6 +12,40 @@ const (
 	MuseOutcomeWindow             = 30
 )
 
+// Result keeps a known checkpoint subtype without guessing an unspecified one.
+func (o MuseOutcome) Result(checkpoint string) string {
+	switch o {
+	case MuseProduct:
+		return "success"
+	case MuseWaitlist:
+		return "waitlist"
+	case MuseCheckpoint:
+		if checkpoint == "age" || checkpoint == "face" {
+			return checkpoint
+		}
+		return "checkpoint"
+	default:
+		return "failed"
+	}
+}
+
+// MuseOutcomeForResult maps the detailed registration result (not session
+// completion or a later email change) to the site-wide reporting buckets.
+func MuseOutcomeForResult(result string) MuseOutcome {
+	switch result {
+	case "success":
+		return MuseProduct
+	case "age", "face", "checkpoint":
+		return MuseCheckpoint
+	case "waitlist":
+		return MuseWaitlist
+	case "failed":
+		return MuseFail
+	default:
+		return ""
+	}
+}
+
 // No credentials, emails or user identifiers belong in site-wide statistics.
 // The task key is used for deduplication only and is never returned by the API.
 type MuseRegistrationSample struct {
@@ -28,6 +62,8 @@ type MuseRegistrationRecord struct {
 	ID              string
 	AdminID         uint64
 	Batch           bool
+	GroupID         string
+	Attempted       bool
 	GroupName       string
 	EncryptedEmail  string
 	EncryptedTarget string
@@ -48,7 +84,18 @@ type MuseRecordEvent struct {
 	At   time.Time `json:"at"`
 }
 
+// MuseRegistrationCommit identifies the record that must be saved with the account.
+type MuseRegistrationCommit struct {
+	AdminID uint64
+	TaskID  string
+	GroupID string
+	Result  string
+	At      time.Time
+}
+
 type MuseRecordUpdate struct {
+	GroupID         string
+	Attempted       bool
 	Event           MuseRecordEvent
 	Result          string
 	AccountID       uint64

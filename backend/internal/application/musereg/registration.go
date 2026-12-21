@@ -86,7 +86,7 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 	}
 	progress := s.progress(adminID, sessionID)
 	progress("claimed")
-	started := false
+	started, attempted := false, false
 	failure, reason := emailpool.Available, ""
 	defer func() {
 		if started {
@@ -101,7 +101,7 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 		if errors.Is(ctx.Err(), context.Canceled) {
 			step, result = "cancelled", "cancelled"
 		}
-		s.trace(adminID, sessionID, step, accountdomain.MuseRecordUpdate{Result: result, Finish: true, ErrorCode: code})
+		s.trace(adminID, sessionID, step, accountdomain.MuseRecordUpdate{Result: result, Finish: true, ErrorCode: code, Attempted: attempted, GroupID: proxy.GroupID})
 	}()
 	credential, err := s.mailboxCredential(entry, cfg)
 	if err != nil {
@@ -161,11 +161,7 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 	}
 	// From here on the selected route is actually being used. Include
 	// connection/start failures even if no interactive session can be created.
-	defer func() {
-		if !started && !errors.Is(ctx.Err(), context.Canceled) {
-			s.recordRegistration(sessionID, reg, false)
-		}
-	}()
+	attempted = true
 	progress("connecting")
 	startResult, err := registrar.Start(ctx, reg, prepared.Email, discardProviderLog)
 	if err != nil {
@@ -264,7 +260,13 @@ func (s *Service) confirmRegistration(ctx context.Context, session accountdomain
 		AccessToken: string(encoded), RefreshToken: string(encoded),
 		ExpiresAt: result.ExpiresAt, State: state,
 	}
-	id, err := s.accounts.CreateMuseRegistration(ctx, seed, payload.Reservation)
+	commit := accountdomain.MuseRegistrationCommit{
+		AdminID: session.AdminID, TaskID: payload.RecordID, At: s.now(), Result: recordResult(payload.Reg, true),
+	}
+	if proxy := payload.Reg.TaskProxy; proxy != nil {
+		commit.GroupID = proxy.GroupID
+	}
+	id, err := s.accounts.CommitMuseRegistration(ctx, seed, payload.Reservation, commit)
 	if err != nil {
 		payload.Status, payload.ErrorCode = "failed", "account_save_failed"
 		if errors.Is(err, repository.ErrConflict) {
@@ -272,8 +274,10 @@ func (s *Service) confirmRegistration(ctx context.Context, session accountdomain
 		}
 		return s.finishSession(ctx, session, payload)
 	}
-	s.recordRegistration(session.ID, payload.Reg, true)
-	s.trace(session.AdminID, payload.RecordID, "saved", accountdomain.MuseRecordUpdate{AccountID: id, Result: recordResult(payload.Reg, true)})
+	if payload.RecordID == "" {
+		s.recordRegistration(session.ID, payload.Reg, true)
+	}
+	payload.RegistrationResult = commit.Result
 	payload.Reservation = ""
 	payload.AccountID = id
 	payload.Result = &ResultView{

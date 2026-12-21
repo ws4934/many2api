@@ -277,7 +277,8 @@ func TestResumeWaitingFromDurableCheckpoint(t *testing.T) {
 	t.Fatal("recovery did not complete")
 }
 
-func TestRegistrationContinuesToRebindWithoutBrowser(t *testing.T) {
+func registrationFlowFixture(t *testing.T, destination string) (*Service, *atomic.Int32) {
+	t.Helper()
 	ctx := t.Context()
 	var verified, deleted atomic.Bool
 	var additions atomic.Int32
@@ -300,7 +301,10 @@ func TestRegistrationContinuesToRebindWithoutBrowser(t *testing.T) {
 			w.Header().Add("Set-Cookie", "datr=meta-datr; Domain=.auth.meta.com; Path=/")
 			io.WriteString(w, `<html>"disclosureText":"ok","disclosureVersion":"HATCH_ROW_v0"</html>`)
 		case "/access":
-			io.WriteString(w, `{"resolvedDestination":"main_app","status":{"ccvStatus":"not_required","isGeoGated":false,"hasHatchAccess":true}}`)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resolvedDestination": destination,
+				"status":              map[string]any{"ccvStatus": "not_required", "isGeoGated": false, "hasHatchAccess": destination == "main_app"},
+			})
 		case "/api/session":
 			io.WriteString(w, `{"status":"assigned","vm_id":"vm-test","vm_name":"vm-test","endpoint_url":"wss://vm-test.example"}`)
 		case "/api/hatch/token":
@@ -346,13 +350,50 @@ func TestRegistrationContinuesToRebindWithoutBrowser(t *testing.T) {
 			w.WriteHeader(404)
 		}
 	}))
-	defer site.Close()
+	t.Cleanup(site.Close)
 	mockGmail(t, 200, true)
 	s := registrationTestService(t, site.URL)
 	s.cfg.MaxConcurrent = 1
 	if _, err := s.ImportEmailPoolLines(ctx, []string{"selected@gmail.com----ya29.fixture"}); err != nil {
 		t.Fatal(err)
 	}
+	return s, &additions
+}
+
+func TestBatchReportsRegistrationResultInsteadOfSessionCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		destination, result string
+		successes           int
+	}{
+		{"main_app", "success", 1}, {"waitlist", "waitlist", 0}, {"face_verification", "face", 0},
+	} {
+		t.Run(tc.destination, func(t *testing.T) {
+			ctx := t.Context()
+			s, _ := registrationFlowFixture(t, tc.destination)
+			batch, err := s.StartBatch(ctx, 1, BatchInput{UsePool: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			batch = waitBatch(t, s, batch.ID)
+			item := batch.Items[0]
+			if batch.State != "done" || item.State != "done" || item.RegistrationResult != tc.result || batch.Succeeded != tc.successes || batch.Failed != 1-tc.successes || batch.Completed != 1 {
+				t.Fatalf("state=%s result=%s succeeded=%d failed=%d", item.State, item.RegistrationResult, batch.Succeeded, batch.Failed)
+			}
+			record, err := s.Record(ctx, 1, item.SessionID)
+			if err != nil || record.Status != tc.result || record.AccountID == 0 {
+				t.Fatal(record.Status, err)
+			}
+			report, err := s.RegistrationStats(ctx)
+			if err != nil || report.Totals.Total != 1 || report.Totals.Successes != int64(tc.successes) || report.Groups[0].Results[0].Outcome != account.MuseOutcomeForResult(tc.result) {
+				t.Fatal(report, err)
+			}
+		})
+	}
+}
+
+func TestRegistrationContinuesToRebindWithoutBrowser(t *testing.T) {
+	ctx := t.Context()
+	s, additions := registrationFlowFixture(t, "main_app")
 	first, err := s.Start(ctx, 1, StartInput{AutoRebind: &RebindInput{EmailProvider: "manual", NewEmail: "new@example.org"}})
 	if err != nil {
 		t.Fatal(err)
@@ -433,6 +474,40 @@ func TestRegistrationContinuesToRebindWithoutBrowser(t *testing.T) {
 	groups := report.Groups
 	if err != nil || report.Totals.Total != 1 || report.Totals.Successes != 1 || len(groups) != 1 || groups[0].ID != "direct" || len(groups[0].Results) != 1 || groups[0].SuccessRate != 100 {
 		t.Fatal("registration and rebind must be one product outcome", groups, err)
+	}
+}
+
+func TestBatchRecoversResultsAfterChildExpiryAndHistoryClear(t *testing.T) {
+	ctx := t.Context()
+	s := registrationTestService(t, "")
+	now := s.now().Truncate(time.Microsecond)
+	proxy := reg.TaskProxy{GroupID: "direct"}
+	task := &batchTask{ID: "before-upgrade", AdminID: 1, State: "running", CreatedAt: now, ExpiresAt: now.Add(time.Hour), Items: []*batchItem{
+		{SessionID: "old-waitlist", State: "done", Email: "a@example.org"},
+		{SessionID: "expired-success", State: "confirming", Email: "b@example.org"},
+	}}
+	session := account.AuthSession{Kind: batchKind, ID: task.ID, AdminID: 1, Provider: account.ProviderMuse, ExpiresAt: task.ExpiresAt}
+	if err := s.storeBatch(ctx, session, task, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.openRecords(ctx, 1, proxy, task.Items, true, task.ExpiresAt); err != nil {
+		t.Fatal(err)
+	}
+	for i, item := range task.Items {
+		s.trace(1, item.SessionID, "saved", account.MuseRecordUpdate{Result: []string{"waitlist", "success"}[i], Attempted: true, AccountID: uint64(i + 1)})
+		s.trace(1, item.SessionID, "finished", account.MuseRecordUpdate{Finish: true})
+	}
+	if n, err := s.ClearFinishedRecords(ctx, 1); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	s.runBatch(task.ID, 1)
+	batch := waitBatch(t, s, task.ID)
+	if batch.Succeeded != 1 || batch.Failed != 1 || batch.Items[0].RegistrationResult != "waitlist" || batch.Items[1].RegistrationResult != "success" {
+		t.Fatal("lost results", batch)
+	}
+	report, err := s.RegistrationStats(ctx)
+	if err != nil || report.Totals.Total != 2 || report.Totals.Waitlisted != 1 || report.Totals.Successes != 1 {
+		t.Fatal(report.Totals, err)
 	}
 }
 
