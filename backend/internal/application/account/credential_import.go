@@ -361,7 +361,7 @@ func (s *Service) CommitMuseRegistration(ctx context.Context, seed provider.Cred
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialStateWriteTimeout)
 	defer cancel()
 	var id uint64
-	if commit.TaskID != "" {
+	if commit.TaskID != "" || commit.Result != "" {
 		creator, ok := s.accounts.(interface {
 			CommitMuseRegistration(context.Context, accountdomain.Credential, string, accountdomain.MuseRegistrationCommit) (uint64, error)
 		})

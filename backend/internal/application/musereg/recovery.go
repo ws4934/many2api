@@ -117,7 +117,7 @@ func (s *Service) finishInterrupted(ctx context.Context, session account.AuthSes
 		if row.AccountID != 0 && row.Result != "" {
 			p.AccountID, p.RegistrationResult, p.Reservation = row.AccountID, row.Result, ""
 			result := &ResultView{AccountID: row.AccountID, AccountCreated: true, Email: p.Reg.Email}
-			if p.FollowUp != nil {
+			if p.FollowUp != nil && row.Result == "success" {
 				p.Registered, p.ErrorCode = result, "followup_failed"
 			} else {
 				p.Result, p.Status, p.ErrorCode = result, "done", ""
@@ -176,6 +176,12 @@ func (s *Service) continueRebind(id string, adminID uint64) {
 	defer cancel()
 	session, p, err := s.loadSession(ctx, id, adminID)
 	if err != nil || p.Status != "rebind_pending" || p.FollowUp == nil || p.Registered == nil {
+		return
+	}
+	// Old checkpoints may have scheduled a follow-up for an unconfirmed account.
+	if !p.AccessVerified || p.RegistrationResult != "success" {
+		p.Status, p.ErrorCode = "failed", "followup_unverified"
+		_, _ = s.finishSession(ctx, session, p)
 		return
 	}
 	if !p.Registered.AccountCreated || p.Registered.Existing || p.AccountID == 0 || p.AccountID != p.FollowUp.AccountID || p.Reg.TaskProxy == nil || p.NextSessionID == "" {

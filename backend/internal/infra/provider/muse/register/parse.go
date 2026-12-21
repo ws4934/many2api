@@ -2,7 +2,6 @@ package register
 
 import (
 	"encoding/json"
-	"regexp"
 	"strings"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
@@ -51,27 +50,62 @@ func extractJSONObject(text string, start int) string {
 // parseAccessStatus parses resolvedDestination and the nested status object
 // from the /access RSC HTML.
 func parseAccessStatus(html string) (string, map[string]any) {
-	text := rscText(html)
+	text := html
 	m := resolvedDestRe.FindStringSubmatchIndex(text)
+	if m == nil {
+		text = rscText(html)
+		m = resolvedDestRe.FindStringSubmatchIndex(text)
+	}
 	if len(m) < 4 {
-		return "", map[string]any{}
+		return "", nil
 	}
-	dest := text[m[2]:m[3]]
-	rest := text[m[1]:]
-	statusIdx := regexp.MustCompile(`"status"\s*:\s*\{`).FindStringIndex(rest)
-	if len(statusIdx) < 2 {
-		return dest, map[string]any{}
+	// Only pair a destination with the status of the same object. A later
+	// component in the HTML can have an unrelated "status" object.
+	start := enclosingObjectStart(text, m[0])
+	if start < 0 {
+		return "", nil
 	}
-	start := m[1] + statusIdx[1] - 1
-	obj := extractJSONObject(text, start)
-	if obj == "" {
-		return dest, map[string]any{}
+	var snapshot struct {
+		Destination string         `json:"resolvedDestination"`
+		Status      map[string]any `json:"status"`
 	}
-	var status map[string]any
-	if err := json.Unmarshal([]byte(obj), &status); err != nil {
-		return dest, map[string]any{}
+	if json.Unmarshal([]byte(extractJSONObject(text, start)), &snapshot) != nil || snapshot.Destination != text[m[2]:m[3]] {
+		return "", nil
 	}
-	return dest, status
+	return snapshot.Destination, snapshot.Status
+}
+
+// Walk backwards across complete nested siblings (including status itself
+// when it precedes resolvedDestination), skipping braces inside strings.
+func enclosingObjectStart(text string, end int) int {
+	depth := 0
+	quoted := false
+	for i := end - 1; i >= 0; i-- {
+		if text[i] == '"' {
+			j := i - 1
+			for j >= 0 && text[j] == '\\' {
+				j--
+			}
+			if (i-j)%2 == 1 {
+				quoted = !quoted
+			}
+			i = j + 1
+			continue
+		}
+		if quoted {
+			continue
+		}
+		switch text[i] {
+		case '}':
+			depth++
+		case '{':
+			if depth == 0 {
+				return i
+			}
+			depth--
+		}
+	}
+	return -1
 }
 
 // parseDisclosure extracts dynamic TOS disclosure text/version from RSC HTML.
@@ -88,13 +122,13 @@ func parseDisclosure(html string) (string, string) {
 }
 
 func isGeoBlocked(dest string, status map[string]any) bool {
-	if dest == "waitlist_joined" {
+	if strings.EqualFold(strings.TrimSpace(dest), "waitlist_joined") {
 		return true
 	}
 	if v, ok := status["isGeoGated"].(bool); ok && v {
 		return true
 	}
-	if v, ok := status["ccvStatus"].(string); ok && v == "ccv_required" {
+	if v, ok := status["ccvStatus"].(string); ok && strings.EqualFold(strings.TrimSpace(v), "ccv_required") {
 		return true
 	}
 	return false
@@ -119,13 +153,13 @@ func boolField(m map[string]any, key string) bool {
 // Do not label an unspecified checkpoint as a face check.
 func checkpointType(destination string, status map[string]any) string {
 	dest := strings.ToLower(strings.TrimSpace(destination))
-	challenge := strings.ToLower(strField(status, "checkpointType"))
+	challenge := strings.ToLower(strings.TrimSpace(strField(status, "checkpointType")))
 	switch {
 	case dest == "face_verification" || dest == "face_check" || challenge == "face" || challenge == "face_verification" || boolField(status, "isFaceVerificationRequired"):
 		return "face"
 	case dest == "age" || dest == "age_gate" || dest == "age_verification" || challenge == "age" || boolField(status, "isAgeGated"):
 		return "age"
-	case dest == "checkpoint" || dest == "ccv" || strings.EqualFold(strField(status, "ccvStatus"), "ccv_required") || strings.EqualFold(strField(status, "ccvStatus"), "required"):
+	case dest == "checkpoint" || dest == "ccv" || strings.EqualFold(strings.TrimSpace(strField(status, "ccvStatus")), "ccv_required") || strings.EqualFold(strings.TrimSpace(strField(status, "ccvStatus")), "required"):
 		return "checkpoint"
 	}
 	return ""
@@ -136,7 +170,7 @@ func checkpointType(destination string, status map[string]any) string {
 func accessOutcome(destination string, status map[string]any) account.MuseOutcome {
 	dest := strings.ToLower(strings.TrimSpace(destination))
 
-	waitlist := strings.ToLower(strField(status, "waitlistStatus"))
+	waitlist := strings.ToLower(strings.TrimSpace(strField(status, "waitlistStatus")))
 	switch {
 	case checkpointType(dest, status) != "":
 		return account.MuseCheckpoint
@@ -145,11 +179,9 @@ func accessOutcome(destination string, status map[string]any) account.MuseOutcom
 	case boolField(status, "isGeoGated"):
 		return account.MuseFail
 	case dest == "product" || dest == "main_app":
-		if access, known := status["hasHatchAccess"].(bool); known && !access {
+		if access, present := status["hasHatchAccess"]; present && access != true {
 			return account.MuseFail
 		}
-		return account.MuseProduct
-	case boolField(status, "hasHatchAccess"):
 		return account.MuseProduct
 	default:
 		return account.MuseFail

@@ -158,6 +158,7 @@ type SessionView struct {
 }
 
 type sessionPayload struct {
+	AccessVerified     bool                `json:"accessVerified,omitempty"`
 	RegistrationResult string              `json:"registrationResult,omitempty"`
 	RecordID           string              `json:"recordId,omitempty"`
 	Reservation        string              `json:"reservation,omitempty"`

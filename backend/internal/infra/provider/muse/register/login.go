@@ -180,10 +180,7 @@ func (r *Registrar) InviteInfo(ctx context.Context, reg *RegistrationState, _ fu
 }
 
 func validInviteStatus(info map[string]any) bool {
-	if success, present := info["success"]; present && success != true {
-		return false
-	}
-	return info["error"] == nil && info["errors"] == nil && strings.TrimSpace(strField(info, "invite_state")) != ""
+	return validResponse(info) && strings.TrimSpace(strField(info, "invite_state")) != ""
 }
 
 type InviteRedeemResult struct {

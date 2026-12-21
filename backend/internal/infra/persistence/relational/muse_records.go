@@ -34,7 +34,7 @@ func (r *MuseTaskStore) UpdateRecord(ctx context.Context, admin uint64, id strin
 func updateMuseRecord(tx *gorm.DB, admin uint64, id string, patch account.MuseRecordUpdate) error {
 	var row museRegistrationRecordModel
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("admin_id=? AND id=? AND finished_at IS NULL", admin, id).Take(&row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) && patch.Event.Step != "saved" {
+	if errors.Is(err, gorm.ErrRecordNotFound) && patch.AccountID == 0 {
 		return nil
 	}
 	if err != nil {

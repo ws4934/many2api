@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ func TestRegistrationFlowWithFakeServer(t *testing.T) {
 	var mu sync.Mutex
 	var calls []string
 	var confirmCookie string
+	var accessReads atomic.Int32
 	disclosureHTML := `self.__next_f.push([1,"{\"disclosureText\":\"同意条款\",\"disclosureVersion\":\"HATCH_ROW_v0\"}"])`
 	accessHTML := `self.__next_f.push([1,"{\"resolvedDestination\":\"activation\",\"status\":{\"waitlistStatus\":\"waitlisted\",\"ccvStatus\":\"not_required\",\"isGeoGated\":false,\"hasHatchAccess\":true,\"nested\":{\"x\":1}}}"])`
 
@@ -92,7 +94,11 @@ func TestRegistrationFlowWithFakeServer(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/auth/save-account":
 			_, _ = io.WriteString(w, `{"saved":true}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/access":
-			_, _ = io.WriteString(w, accessHTML)
+			if accessReads.Add(1) == 1 {
+				_, _ = io.WriteString(w, accessHTML)
+			} else {
+				_, _ = io.WriteString(w, `{"resolvedDestination":"product","status":{"hasHatchAccess":true,"isTosAccepted":true}}`)
+			}
 		case r.Method == http.MethodPost && r.URL.Path == "/api/hatch/accept-tos":
 			if r.Header.Get("Referer") != serverURL(r)+"/access/disclosure" {
 				t.Errorf("accept-tos referer = %q", r.Header.Get("Referer"))
@@ -158,8 +164,8 @@ func TestRegistrationFlowWithFakeServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConfirmAndComplete: %v logs=%v", err, logs)
 	}
-	if reg.Outcome != "PRODUCT" {
-		t.Fatal("verified redemption cleared waitlist but outcome was", reg.Outcome)
+	if reg.Outcome != "PRODUCT" || accessReads.Load() != 3 {
+		t.Fatal("expected status reads before and after terms, then after redemption", reg.Outcome, accessReads.Load())
 	}
 	if result.FrlAccountID != "acct1" || result.VMID != "vm-1" || result.HatchSess != "sess123" || result.OwnInviteCode != "OWN1" || result.OwnInviteRemaining != 3 || result.InviteCode != "GOOD" {
 		t.Fatalf("result = %#v", result)
@@ -256,9 +262,29 @@ func TestAccessOutcome(t *testing.T) {
 		{"activation", map[string]any{"ccvStatus": "ccv_required", "hasHatchAccess": true}, "AGE_CHECKPOINT"},
 		{"main_app", map[string]any{"isGeoGated": true}, "FAIL"},
 		{"", nil, "FAIL"},
+		{"unknown", map[string]any{"hasHatchAccess": true}, "FAIL"},
+		{"product", map[string]any{"hasHatchAccess": "false"}, "FAIL"},
 	} {
 		if got := accessOutcome(tc.dest, tc.status); string(got) != tc.want {
 			t.Errorf("dest=%s: got %q want %q", tc.dest, got, tc.want)
 		}
+	}
+}
+
+func TestAccessSnapshotMustBeSelfContained(t *testing.T) {
+	for _, body := range []string{
+		`{"resolvedDestination":"product"} {"status":{"hasHatchAccess":true}}`,
+		`{"resolvedDestination":"product","status":{"hasHatchAccess":true}`,
+		`{"resolvedDestination":"product","status":{"unrelated":true}}`,
+		`{"resolvedDestination":"product","status":{"hasHatchAccess":true,"isGeoGated":"false"}}`,
+		`{"resolvedDestination":"unknown","status":{"hasHatchAccess":true}}`,
+	} {
+		if validAccessSnapshot(parseAccessStatus(body)) {
+			t.Fatal("accepted malformed or unrelated fields", body)
+		}
+	}
+	dest, status := parseAccessStatus(`<html>1:{"status":{"hasHatchAccess":true},"nested":{"v":"} \" {"},"resolvedDestination":"product"}</html>`)
+	if dest != "product" || !validAccessSnapshot(dest, status) {
+		t.Fatal("status preceding destination was lost")
 	}
 }

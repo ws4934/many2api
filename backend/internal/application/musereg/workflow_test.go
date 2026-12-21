@@ -279,10 +279,18 @@ func TestResumeWaitingFromDurableCheckpoint(t *testing.T) {
 
 func registrationFlowFixture(t *testing.T, destination string) (*Service, *atomic.Int32) {
 	t.Helper()
+	return registrationFixtureWithOverride(t, destination, nil)
+}
+
+func registrationFixtureWithOverride(t *testing.T, destination string, override func(http.ResponseWriter, *http.Request) bool) (*Service, *atomic.Int32) {
+	t.Helper()
 	ctx := t.Context()
 	var verified, deleted atomic.Bool
 	var additions atomic.Int32
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if override != nil && override(w, r) {
+			return
+		}
 		switch r.URL.Path {
 		case "/":
 			io.WriteString(w, "ok")
@@ -382,6 +390,10 @@ func TestBatchReportsRegistrationResultInsteadOfSessionCompletion(t *testing.T) 
 			record, err := s.Record(ctx, 1, item.SessionID)
 			if err != nil || record.Status != tc.result || record.AccountID == 0 {
 				t.Fatal(record.Status, err)
+			}
+			stored, _, err := s.accounts.GetCredentialState(ctx, record.AccountID)
+			if err != nil || stored.Enabled != (tc.successes == 1) {
+				t.Fatal("pending account became active", stored.Enabled, err)
 			}
 			report, err := s.RegistrationStats(ctx)
 			if err != nil || report.Totals.Total != 1 || report.Totals.Successes != int64(tc.successes) || report.Groups[0].Results[0].Outcome != account.MuseOutcomeForResult(tc.result) {

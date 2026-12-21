@@ -221,6 +221,12 @@ func (s *Service) confirmRegistration(ctx context.Context, session accountdomain
 		}
 		return s.finishSession(ctx, session, payload)
 	}
+	switch payload.Reg.Outcome {
+	case accountdomain.MuseProduct, accountdomain.MuseWaitlist, accountdomain.MuseCheckpoint:
+	default:
+		payload.Status, payload.ErrorCode = "failed", "muse_access_failed"
+		return s.finishSession(ctx, session, payload)
+	}
 	if result.Existing {
 		payload.Status, payload.ErrorCode = "blocked", "already_registered"
 		return s.finishSession(ctx, session, payload)
@@ -286,7 +292,8 @@ func (s *Service) confirmRegistration(ctx context.Context, session accountdomain
 		OwnInviteUseCount: result.OwnInviteUseCount, OwnInviteRemaining: result.OwnInviteRemaining,
 		AccountID: id, AccountCreated: true,
 	}
-	if payload.FollowUp != nil {
+	if payload.FollowUp != nil && commit.Result == "success" {
+		payload.AccessVerified = true
 		payload.FollowUp.AccountID = id
 		payload.NextSessionID = uuid.NewString()
 		payload.Registered = payload.Result

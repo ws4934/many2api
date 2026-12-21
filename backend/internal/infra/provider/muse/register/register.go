@@ -11,7 +11,6 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -84,39 +83,38 @@ type RegistrationState struct {
 	Checkpoint string       `json:"-"`
 	// Captured during confirmation, never inferred from a later login or rebind.
 	Outcome            accountdomain.MuseOutcome `json:"-"`
-	waitlistCleared    bool
-	OTPSendAttempted   bool                 `json:"-"`
-	ID                 string               `json:"id"`
-	Email              string               `json:"email,omitempty"`
-	Mailbox            string               `json:"mailbox,omitempty"`
-	EmailProvider      string               `json:"emailProvider,omitempty"`
-	IdentityKey        string               `json:"identityKey"`
-	Lang               string               `json:"lang,omitempty"`
-	Region             string               `json:"region,omitempty"`
-	EgressAffinity     string               `json:"egressAffinity"`
-	EgressNodeID       uint64               `json:"egressNodeId,omitempty"`
-	TaskProxy          *TaskProxy           `json:"taskProxy,omitempty"` // nil for account operations
-	CSRFToken          string               `json:"csrf,omitempty"`
-	WaterfallID        string               `json:"waterfallId,omitempty"`
-	Cookies            []cookie             `json:"cookies,omitempty"`
-	TOSContentVersion  string               `json:"tosContentVersion,omitempty"`
-	FrlAccessToken     string               `json:"frlAccessToken,omitempty"`
-	FrlAccountID       string               `json:"frlAccountId,omitempty"`
-	DisclosureText     string               `json:"disclosureText,omitempty"`
-	DisclosureVersion  string               `json:"disclosureVersion,omitempty"`
-	Flow               string               `json:"flow,omitempty"`
-	HasMuseAccount     bool                 `json:"hasMuseAccount,omitempty"`
-	Existing           bool                 `json:"existing,omitempty"`
-	VMID               string               `json:"vmId,omitempty"`
-	VMName             string               `json:"vmName,omitempty"`
-	VMEndpoint         string               `json:"vmEndpoint,omitempty"`
-	InviteCode         string               `json:"inviteCode,omitempty"`
-	OwnInviteCode      string               `json:"ownInviteCode,omitempty"`
-	OwnInviteMaxUses   int                  `json:"ownInviteMaxUses,omitempty"`
-	OwnInviteUseCount  int                  `json:"ownInviteUseCount,omitempty"`
-	OwnInviteRemaining int                  `json:"ownInviteRemaining,omitempty"`
-	ACS                *AccountsCenterState `json:"acs,omitempty"`
-	FalcoUser          map[string]any       `json:"falcoUser,omitempty"`
+	OTPSendAttempted   bool                      `json:"-"`
+	ID                 string                    `json:"id"`
+	Email              string                    `json:"email,omitempty"`
+	Mailbox            string                    `json:"mailbox,omitempty"`
+	EmailProvider      string                    `json:"emailProvider,omitempty"`
+	IdentityKey        string                    `json:"identityKey"`
+	Lang               string                    `json:"lang,omitempty"`
+	Region             string                    `json:"region,omitempty"`
+	EgressAffinity     string                    `json:"egressAffinity"`
+	EgressNodeID       uint64                    `json:"egressNodeId,omitempty"`
+	TaskProxy          *TaskProxy                `json:"taskProxy,omitempty"` // nil for account operations
+	CSRFToken          string                    `json:"csrf,omitempty"`
+	WaterfallID        string                    `json:"waterfallId,omitempty"`
+	Cookies            []cookie                  `json:"cookies,omitempty"`
+	TOSContentVersion  string                    `json:"tosContentVersion,omitempty"`
+	FrlAccessToken     string                    `json:"frlAccessToken,omitempty"`
+	FrlAccountID       string                    `json:"frlAccountId,omitempty"`
+	DisclosureText     string                    `json:"disclosureText,omitempty"`
+	DisclosureVersion  string                    `json:"disclosureVersion,omitempty"`
+	Flow               string                    `json:"flow,omitempty"`
+	HasMuseAccount     bool                      `json:"hasMuseAccount,omitempty"`
+	Existing           bool                      `json:"existing,omitempty"`
+	VMID               string                    `json:"vmId,omitempty"`
+	VMName             string                    `json:"vmName,omitempty"`
+	VMEndpoint         string                    `json:"vmEndpoint,omitempty"`
+	InviteCode         string                    `json:"inviteCode,omitempty"`
+	OwnInviteCode      string                    `json:"ownInviteCode,omitempty"`
+	OwnInviteMaxUses   int                       `json:"ownInviteMaxUses,omitempty"`
+	OwnInviteUseCount  int                       `json:"ownInviteUseCount,omitempty"`
+	OwnInviteRemaining int                       `json:"ownInviteRemaining,omitempty"`
+	ACS                *AccountsCenterState      `json:"acs,omitempty"`
+	FalcoUser          map[string]any            `json:"falcoUser,omitempty"`
 	// RebindAccountID makes rebind requests reuse the existing account's egress affinity.
 	RebindAccountID uint64 `json:"rebindAccountId,omitempty"`
 }
@@ -551,7 +549,13 @@ func defaultProfile(p RegistrationProfile) RegistrationProfile {
 	return p
 }
 
-func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationState, code string, profile RegistrationProfile, inviteCodes []string, log func(string)) (*RegistrationResult, error) {
+func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationState, code string, profile RegistrationProfile, inviteCodes []string, log func(string)) (_ *RegistrationResult, err error) {
+	// A destination alone is insufficient when a later validation fails.
+	defer func() {
+		if err != nil && reg.Outcome == accountdomain.MuseProduct {
+			reg.Outcome = accountdomain.MuseFail
+		}
+	}()
 	if log == nil {
 		log = func(string) {}
 	}
@@ -635,7 +639,7 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	if err := r.bootstrapSession(ctx, reg, log); err != nil {
 		return nil, err
 	}
-	if reg.DisclosureText == "" {
+	if reg.DisclosureText == "" || reg.DisclosureVersion == "" {
 		if resp, body, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/access/disclosure", "html_same", nil, nil); err == nil && resp.StatusCode == http.StatusOK {
 			text, version := parseDisclosure(string(body))
 			if text != "" {
@@ -647,21 +651,14 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	if _, _, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/auth/save-account", "json", nil, nil); err != nil {
 		log("save-account 失败: " + err.Error())
 	}
-	accessResp, accessBody, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/access", "html_same", nil, nil)
-	if err != nil {
+	// The first snapshot is a precondition, not the registration result.
+	if err := r.checkRegistrationAccess(ctx, reg, false); err != nil {
 		return nil, err
 	}
-	if accessResp.StatusCode != http.StatusOK {
-		return nil, regErr(accessResp.StatusCode, "muse_access_failed", fmt.Sprintf("/access 返回 HTTP %d", accessResp.StatusCode), false)
-	}
-	dest, status := parseAccessStatus(string(accessBody))
-	reg.Checkpoint = checkpointType(dest, status)
-	reg.Outcome = accessOutcome(dest, status)
-	if isGeoBlocked(dest, status) {
-		return nil, regErr(http.StatusForbidden, "geo_blocked", fmt.Sprintf("账号被地区/年龄验证拦截（resolvedDestination=%s ccvStatus=%s isGeoGated=%v）", dest, strField(status, "ccvStatus"), boolField(status, "isGeoGated")), true)
-	}
 	reg.step("access")
-	log(fmt.Sprintf("access OK dest=%s ccvStatus=%s hasHatchAccess=%v", dest, strField(status, "ccvStatus"), boolField(status, "hasHatchAccess")))
+	if reg.Outcome == accountdomain.MuseCheckpoint {
+		return registrationSummary(reg), nil
+	}
 	if r.cfg.FalcoEnabled {
 		r.sendRegistrationTelemetry(ctx, reg, log)
 	}
@@ -669,8 +666,15 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	if err := r.acceptTOS(ctx, reg, log); err != nil {
 		return nil, err
 	}
+	if err := r.checkRegistrationAccess(ctx, reg, true); err != nil {
+		return nil, err
+	}
+	reg.step("access_rechecked")
+	if reg.Outcome != accountdomain.MuseProduct {
+		return registrationSummary(reg), nil
+	}
 	if _, _, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/hatch/stateful-sharing", "json", nil, nil); err != nil {
-		log("stateful-sharing 失败: " + err.Error())
+		log("stateful-sharing 未确认")
 	}
 	if err := r.wakeAndReadSession(ctx, reg, log); err != nil {
 		return nil, err
@@ -679,44 +683,47 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 		return nil, err
 	}
 	log("invite OK")
-
-	result := &RegistrationResult{
-		Existing: reg.Existing, Email: reg.Email, FrlAccountID: reg.FrlAccountID,
-		VMID: reg.VMID, VMName: reg.VMName, VMEndpoint: reg.VMEndpoint,
-	}
+	var attempts []InviteAttempt
 	if len(inviteCodes) > 0 {
 		ok, usedCode, reason, tried := r.redeemMany(ctx, reg, inviteCodes, log)
-		result.InviteTried = tried
+		attempts = tried
 		if ok {
-			// A successful redemption may explicitly clear an earlier waitlist.
-			if reg.Outcome == accountdomain.MuseWaitlist && boolField(status, "hasHatchAccess") && reg.waitlistCleared {
-				reg.Outcome = accountdomain.MuseProduct
-			}
 			reg.step("invite_applied")
 			reg.InviteCode = usedCode
-			result.InviteCode = usedCode
+			// A redemption response is not proof of current product access.
+			if err := r.checkRegistrationAccess(ctx, reg, true); err != nil {
+				return nil, err
+			}
+			reg.step("access_rechecked")
+			if reg.Outcome != accountdomain.MuseProduct {
+				return registrationSummary(reg), nil
+			}
 			scratch := r.scratchInvite(ctx, reg, log)
 			if code := strField(scratch, "code"); code != "" {
 				reg.OwnInviteCode = code
-				result.OwnInviteCode = code
-				result.OwnInviteMaxUses = intField(scratch, "max_uses")
-				result.OwnInviteUseCount = intField(scratch, "use_count")
-				result.OwnInviteRemaining = max(result.OwnInviteMaxUses-result.OwnInviteUseCount, 0)
-				reg.OwnInviteMaxUses, reg.OwnInviteUseCount, reg.OwnInviteRemaining = result.OwnInviteMaxUses, result.OwnInviteUseCount, result.OwnInviteRemaining
-				log(fmt.Sprintf("own invite=%s max_uses=%d use_count=%d remaining=%d", code, result.OwnInviteMaxUses, result.OwnInviteUseCount, result.OwnInviteRemaining))
+				reg.OwnInviteMaxUses = intField(scratch, "max_uses")
+				reg.OwnInviteUseCount = intField(scratch, "use_count")
+				reg.OwnInviteRemaining = max(reg.OwnInviteMaxUses-reg.OwnInviteUseCount, 0)
 			}
 		} else {
 			log(fmt.Sprintf("邀请码均不可用（最后原因: %s）", reason))
 		}
 	}
-	finalCookies := museCookies(reg.Cookies)
-	result.Cookies = finalCookies
-	result.IdentityKey = reg.IdentityKey
-	result.ExpiresAt = jarExpiry(finalCookies)
-	result.HatchSess = cookieValue(finalCookies, cookieSession)
-	result.FrlAccessToken = reg.FrlAccessToken
-	result.MetaCookies = metaCookies(reg.Cookies)
+	result := registrationSummary(reg)
+	result.InviteTried = attempts
 	return result, nil
+}
+
+func registrationSummary(reg *RegistrationState) *RegistrationResult {
+	cookies := museCookies(reg.Cookies)
+	return &RegistrationResult{
+		Existing: reg.Existing, Email: reg.Email, FrlAccountID: reg.FrlAccountID,
+		VMID: reg.VMID, VMName: reg.VMName, VMEndpoint: reg.VMEndpoint,
+		InviteCode: reg.InviteCode, OwnInviteCode: reg.OwnInviteCode, OwnInviteMaxUses: reg.OwnInviteMaxUses,
+		OwnInviteUseCount: reg.OwnInviteUseCount, OwnInviteRemaining: reg.OwnInviteRemaining,
+		IdentityKey: reg.IdentityKey, Cookies: cookies, ExpiresAt: jarExpiry(cookies),
+		HatchSess: cookieValue(cookies, cookieSession), FrlAccessToken: reg.FrlAccessToken, MetaCookies: metaCookies(reg.Cookies),
+	}
 }
 
 func intField(m map[string]any, key string) int {
@@ -776,17 +783,9 @@ func (r *Registrar) bootstrapSession(ctx context.Context, reg *RegistrationState
 }
 
 func (r *Registrar) acceptTOS(ctx context.Context, reg *RegistrationState, log func(string)) error {
-	text := reg.DisclosureText
-	if text == "" {
-		if strings.HasPrefix(strings.ToLower(r.lang(reg)), "zh") {
-			text = "继续即表示你同意 Muse 条款和 Meta 的 AI 条款，其中包含与你的权利和责任相关的重要信息。请阅读 Muse 隐私政策，详细了解 Muse 如何保护用户隐私。"
-		} else {
-			text = "次に進むことで、Muse利用規約およびMetaのAI利用規約に同意するものとします。これには利用者の権利と責任に関する重要な情報が含まれています。プライバシーに関するMuseのアプローチについて詳しくはMuseプライバシーポリシーをご覧ください。"
-		}
-	}
-	version := reg.DisclosureVersion
-	if version == "" {
-		version = "HATCH_ROW_v0"
+	text, version := reg.DisclosureText, reg.DisclosureVersion
+	if strings.TrimSpace(text) == "" || strings.TrimSpace(version) == "" {
+		return regErr(http.StatusBadGateway, "muse_disclosure_missing", "未能确认当前条款内容和版本", false)
 	}
 	body, _ := json.Marshal(map[string]any{
 		"saw_meta_ai_tos": false, "client_request_timestamp": strconv.FormatInt(time.Now().Unix(), 10),
@@ -799,65 +798,12 @@ func (r *Registrar) acceptTOS(ctx context.Context, reg *RegistrationState, log f
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode != http.StatusOK {
-		return regErr(resp.StatusCode, "muse_accept_tos_failed", fmt.Sprintf("accept-tos 返回 HTTP %d: %s", resp.StatusCode, truncate(string(data), 160)), false)
+	reply := r.jsonBody(data)
+	if resp.StatusCode != http.StatusOK || !validResponse(reply) || !boolField(reply, "success") {
+		return regErr(http.StatusBadGateway, "muse_accept_tos_failed", "未能确认服务条款", false)
 	}
 	reg.step("terms")
 	log("accept-tos OK")
-	return nil
-}
-
-func (r *Registrar) wakeAndReadSession(ctx context.Context, reg *RegistrationState, log func(string)) error {
-	read := func() (map[string]any, error) {
-		resp, data, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/api/session?vm_state=live", "get_json", nil, nil)
-		if err != nil {
-			return nil, err
-		}
-		if resp.StatusCode != http.StatusOK {
-			return nil, regErr(resp.StatusCode, "muse_session_failed", fmt.Sprintf("/api/session 返回 HTTP %d: %s", resp.StatusCode, truncate(string(data), 160)), false)
-		}
-		return r.jsonBody(data), nil
-	}
-	info, err := read()
-	if err != nil {
-		return err
-	}
-	reg.VMID = strField(info, "vm_id")
-	reg.VMName = strField(info, "vm_name")
-	reg.VMEndpoint = strField(info, "endpoint_url")
-	if reg.VMID == "" {
-		if resp, page, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/?aymh_complete=1", "html_same", nil, nil); err == nil && resp.StatusCode == http.StatusOK {
-			if m := vmIDRe.FindStringSubmatch(string(page)); len(m) > 1 {
-				reg.VMID = m[1]
-			}
-		}
-	}
-	if reg.VMID != "" {
-		wakeBody, _ := json.Marshal(map[string]any{
-			"vm_id": reg.VMID, "retry_count": 0, "connect_attempt_id": uuid.NewString(),
-			"wake_trigger": "mount", "open_id": uuid.NewString(), "away_ms": 0,
-		})
-		if _, _, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/hatch/vm/wake", "json", wakeBody, nil); err == nil {
-			log("vm/wake mount OK")
-		}
-		if info2, err := read(); err == nil {
-			if v := strField(info2, "vm_id"); v != "" {
-				reg.VMID = v
-			}
-			if v := strField(info2, "vm_name"); v != "" {
-				reg.VMName = v
-			}
-			if v := strField(info2, "endpoint_url"); v != "" {
-				reg.VMEndpoint = v
-			}
-		}
-	}
-	if reg.VMEndpoint != "" && reg.VMName != "" {
-		tokenBody, _ := json.Marshal(map[string]any{"vmAddress": reg.VMEndpoint, "vmName": reg.VMName, "force_refresh": true})
-		_, _, _ = r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/hatch/token", "json", tokenBody, nil)
-	}
-	reg.step("session_ready")
-	log(fmt.Sprintf("session OK vm_id=%s vm_name=%s", reg.VMID, reg.VMName))
 	return nil
 }
 
@@ -885,8 +831,6 @@ func (r *Registrar) redeemMany(ctx context.Context, reg *RegistrationState, code
 			if reason == "" {
 				reason = "redeemed"
 			}
-			waitlist, present := payload["waitlistStatus"]
-			reg.waitlistCleared = present && waitlist == nil && strings.EqualFold(reason, "redeemed")
 			tried = append(tried, InviteAttempt{Code: code, OK: true, Reason: reason})
 			log(fmt.Sprintf("redeem %s OK reason=%s", code, reason))
 			return true, code, reason, tried
@@ -935,8 +879,6 @@ func asList(v any) []any {
 	}
 	return nil
 }
-
-var vmIDRe = regexp.MustCompile(`vmId[\\"]*:[\\"]*([0-9a-fA-F-]{36})`)
 
 var registerFirstNames = []string{
 	"James", "John", "Robert", "Michael", "William", "David", "Richard", "Joseph", "Thomas", "Charles",

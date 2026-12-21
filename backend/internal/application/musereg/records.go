@@ -122,6 +122,10 @@ func terminalRecord(p *sessionPayload) account.MuseRecordUpdate {
 		default:
 			step = "rebind_failed"
 		}
+	case p.Status == "done" && p.FollowUp != nil && p.RegistrationResult != "success":
+		step = "rebind_skipped"
+	case p.Status == "done" && p.RegistrationResult != "" && p.RegistrationResult != "success":
+		step = p.RegistrationResult
 	case p.Status == "cancelled":
 		step, change.Result = "cancelled", "cancelled"
 	case p.Status != "done":
