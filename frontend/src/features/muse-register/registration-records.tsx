@@ -11,6 +11,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Spinner } from "@/components/ui/spinner";
 import { ApiError } from "@/shared/api/client";
 import { Pagination } from "@/shared/components/pagination";
+import { clampPage } from "@/shared/lib/pagination";
 import { cn } from "@/shared/lib/cn";
 import { clearRegistrationRecords, getRegistrationRecord, listRegistrationRecords, recordStates, type RegistrationRecord, type RecordStatus } from "./muse-register-api";
 import { privateMutation } from "./queries";
@@ -140,6 +141,13 @@ export function RegistrationRecords() {
     },
     onError: (err: Error) => toast.error(err.message),
   });
+
+  // Polling can remove the final row on a filtered page. Reset selection
+  // before rendering or exporting anything from the replacement page.
+  if (query.data) {
+    const validPage = clampPage(page, query.data.total, pageSize);
+    if (page !== validPage) changePage(validPage);
+  }
 
   return (
     <section className="min-w-0 space-y-4" aria-labelledby="record-heading">
