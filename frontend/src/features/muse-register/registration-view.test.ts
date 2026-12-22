@@ -63,3 +63,19 @@ test("an explicit empty backup selection survives refresh without persisting pro
     assert.equal(parseRegistrationView(serializeRegistrationView({ ...input, backupProxyIds: ["9"] })).autoRotateProxy, false);
   }
 });
+
+test("review selections retain their operation and only a numeric mailbox reference", () => {
+  const selected = { ...parseRegistrationView(null), poolId: "review:27" };
+  assert.equal(parseRegistrationView(serializeRegistrationView(selected)).poolId, "review:27");
+  for (const poolId of ["review:0", "review:mail@example.org", "review:../7"]) {
+    assert.equal(parseRegistrationView(JSON.stringify({ poolId })).poolId, "auto");
+  }
+});
+
+test("restore the domain login tab and task without persisting the login address", () => {
+  const value = { ...parseRegistrationView(null), mode: "login" as const, sessionId: "login-1", loginEmail: "private@example.org" };
+  const stored = serializeRegistrationView(value);
+  assert(!stored.includes(value.loginEmail));
+  assert.equal(parseRegistrationView(stored).mode, "login");
+  assert.equal(parseRegistrationView(stored).sessionId, "login-1");
+});

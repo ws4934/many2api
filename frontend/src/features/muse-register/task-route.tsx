@@ -10,13 +10,13 @@ import { EgressProxyProfiles, ProxyProfilePicker } from "@/features/settings/egr
 import { listEgressNodes } from "@/features/settings/settings-api";
 import { maxBackupProxies } from "./registration-view";
 
-export function RegistrationProxy({ value, onChange }: { value: string; onChange: (id: string) => void }) {
+export function RegistrationProxy({ value, onChange, login }: { value: string; login?: boolean; onChange: (id: string) => void }) {
   const { t } = useTranslation();
   const [library, setLibrary] = useState<"create" | "manage" | null>(null);
   return (
     <div className="min-w-0 space-y-1.5">
       <div className="flex items-center justify-between gap-2">
-        <Label htmlFor="muse-reg-proxy">{t("museRegister.proxy")}</Label>
+        <Label htmlFor="muse-reg-proxy">{t(login ? "museRegister.loginProxy" : "museRegister.proxy")}</Label>
         <Button type="button" variant="link" className="h-auto px-0 text-xs" onClick={() => setLibrary("manage")}>
           {t("egressProxyProfiles.libraryTitle")}
         </Button>

@@ -1,4 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
+import { StartupProgress } from "./startup-progress";
 import { UpstreamButton } from "./upstream-response";
 import { CheckBindingButton } from "./binding-dialog";
 import { privateMutation, stateLabel } from "./queries";
@@ -119,8 +120,10 @@ function InfoRow({ label, value, mono }: { label: string; value: string; mono?: 
   );
 }
 
-export function SessionDetails({ session, submitting, pending, onSubmit, onResend }: {
+export function SessionDetails({ session, submitting, pending, onLogin, onCancel, onRebind, onSubmit, onResend, onPrepareRegistration }: {
+  onPrepareRegistration?: () => void;
   session: MuseRegistrationSessionDTO; submitting: boolean; pending: boolean;
+  onLogin: () => void; onCancel: () => void; onRebind: (id: number) => void;
   onSubmit: (code: string) => void; onResend: () => void;
 }) {
   const { t } = useTranslation();
@@ -129,24 +132,43 @@ export function SessionDetails({ session, submitting, pending, onSubmit, onResen
   };
 
   const result = session.result;
-  const notActivated = session.kind === "register" && session.registrationResult && session.registrationResult !== "success";
+  const accessSession = session.kind === "register" || session.kind === "login";
+  const notActivated = accessSession && session.registrationResult && session.registrationResult !== "success";
+  const rebindId = accessSession && !notActivated && !session.nextSessionId ? result?.accountId : undefined;
   const route = session.mailRoute;
   const channel = route?.delivery === "omnimail" ? (route.source === "icloud" ? "icloud" : "omnimail") : route?.delivery || session.emailProvider || "manual";
   return (
     <div className="space-y-3">
       <div className="grid gap-2 text-xs sm:grid-cols-2">
         <InfoRow label={t("museRegister.sessionId")} value={session.sessionId} mono />
-        <InfoRow label={t(session.kind === "rebind" ? "museRegister.rebindMethod" : "museRegister.registrationPool")} value={t(`museRegister.providers.${channel}`)} />
+        {session.emailProvider && <InfoRow label={t(session.kind === "login" ? "museRegister.loginChannel" : session.kind === "rebind" ? "museRegister.rebindMethod" : "museRegister.registrationPool")} value={t(`museRegister.providers.${channel}`)} />}
         <InfoRow label={t("museRegister.email")} value={session.email || "-"} />
         {session.accountId && !result && <InfoRow label={t("museRegister.savedAccountId")} value={String(session.accountId)} mono />}
         {session.mailbox && session.mailbox !== session.email ? <InfoRow label={t("museRegister.forwardTarget")} value={session.mailbox} /> : null}
         <InfoRow label={t("museRegister.expiresAt")} value={new Date(session.expiresAt).toLocaleString()} />
       </div>
+      {session.startup && <StartupProgress timing={session.startup} />}
+      {session.state === "awaiting_login" && (
+        <div className="space-y-2 rounded-lg border border-primary/25 bg-primary/5 p-3 text-sm">
+          <p role="status" className="font-medium">{t("museRegister.existingPrompt")}</p>
+          <p className="leading-6 text-muted-foreground">{t("museRegister.existingHelp")}</p>
+          <div className="flex flex-wrap gap-2 pt-1">
+            <Button size="sm" disabled={submitting} onClick={onLogin}>{submitting && <Spinner />}{t("museRegister.continueLogin")}</Button>
+            <Button size="sm" variant="outline" disabled={submitting} onClick={onCancel}>{t("common.cancel")}</Button>
+          </div>
+        </div>
+      )}
       {(session.state === "awaiting_otp" || session.state === "auto_waiting") ? (
         <div className="rounded-lg border border-border/70 bg-secondary/25 p-3">
           {session.manualFallback && <p role="status" className="mb-2 text-xs text-muted-foreground">{session.manualReason && session.manualReason + " · "}{t("museRegister.manualFallback")}</p>}
           {session.state === "auto_waiting" ? (
-            <p className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />{t("museRegister.autoWaiting")}</p>
+            <>
+              <p className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />{t("museRegister.autoWaiting")}</p>
+              <details key={session.sessionId} className="mt-2 text-xs">
+                <summary className="mb-2 cursor-pointer">{t("museRegister.providers.manual")}</summary>
+                <CodeInput busy={submitting} pending={pending} onSubmit={onSubmit} />
+              </details>
+            </>
           ) : (
             <CodeInput
               key={session.sessionId}
@@ -158,11 +180,18 @@ export function SessionDetails({ session, submitting, pending, onSubmit, onResen
           )}
         </div>
       ) : null}
-      {session.errorMessage ? (
+      {onPrepareRegistration ? (
+        <div className="space-y-2 rounded-lg border border-border bg-secondary/30 p-3 text-sm">
+          <p role="status">{t(session.emailProvider === "manual" ? "museRegister.unregisteredManual" : "museRegister.unregisteredReleased")}</p>
+          <Button type="button" size="sm" variant="outline" disabled={submitting} onClick={onPrepareRegistration}>
+            {t("museRegister.prepareRegistration")}
+          </Button>
+        </div>
+      ) : session.errorMessage ? (
         <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <div className="min-w-0 space-y-2">
-            <p className="break-words text-sm">{session.errorMessage}</p>
+            <p className="break-words text-sm">{session.kind === "login" && session.errorCode === "account_not_found" ? t("museRegister.domainNotFound") : session.errorMessage}</p>
             <UpstreamButton diagnostic={session} />
           </div>
         </div>
@@ -170,17 +199,20 @@ export function SessionDetails({ session, submitting, pending, onSubmit, onResen
       {session.accountId && Number.isSafeInteger(session.accountId) && ["failed", "cancelled", "blocked"].includes(session.state) ? (
         <CheckBindingButton accountId={String(session.accountId)} />
       ) : null}
-      {session.state === "done" && notActivated && !session.accountId && !result?.accountId && (
+      {session.state === "done" && notActivated && !result?.accountId && (
         <p role="status" className="rounded-lg border border-amber-500/25 bg-amber-500/5 p-3 text-sm leading-6">
-          {t("museRegister.notSaved")}
+          {t(session.accountId ? "museRegister.boundPending" : "museRegister.notSaved")}
         </p>
       )}
       {session.state === "done" && result && (!notActivated || result.accountId) ? (
         <div className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs">
           <p className="flex items-center gap-2 font-medium text-primary">
             {notActivated ? <><AlertCircle className="h-4 w-4 text-amber-500" />{t("museRegister.records.step.saved_pending")}</> :
-              <><CheckCircle2 className="h-4 w-4" />{t(session.kind === "rebind" ? "museRegister.rebindDone" : "museRegister.resultTitle")}</>}
+              <><CheckCircle2 className="h-4 w-4" />{t(session.kind === "rebind" ? "museRegister.rebindDone" : result.existing ? "museRegister.loginSaved" : "museRegister.resultTitle")}</>}
           </p>
+          {accessSession && result.existing && result.accountCreated === false && (
+            <p className="text-muted-foreground">{t("museRegister.boundRefreshed")}</p>
+          )}
           {result.keptOldEmail && <p className="text-muted-foreground">{t("museRegister.records.step.retained")}</p>}
           {result.oldEmail ? <InfoRow label={t("museRegister.oldEmail")} value={result.oldEmail} /> : null}
           {result.newEmail ? <InfoRow label={t("museRegister.newEmail")} value={result.newEmail} /> : null}
@@ -197,7 +229,13 @@ export function SessionDetails({ session, submitting, pending, onSubmit, onResen
               <Button variant="ghost" size="sm" onClick={() => copy(result.ownInviteCode as string)}><Copy />{t("museRegister.copy")}</Button>
             </div>
           ) : null}
-          <div className="pt-1"><Button asChild variant="outline" size="sm"><Link to="/accounts?provider=muse">{t("museRegister.viewAccounts")}</Link></Button></div>
+          <div className="flex flex-wrap gap-2 pt-1">
+            {rebindId && Number.isSafeInteger(rebindId) && (
+              <Button size="sm" onClick={() => onRebind(rebindId)}>{t("museRegister.modeRebind")}</Button>
+            )}
+            {rebindId && <CheckBindingButton accountId={String(rebindId)} />}
+            <Button asChild variant="outline" size="sm"><Link to="/accounts?provider=muse">{t("museRegister.viewAccounts")}</Link></Button>
+          </div>
         </div>
       ) : null}
       <div>

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const modes = ["register", "rebind", "batch", "pool", "records", "stats"] as const;
+export const modes = ["register", "login", "rebind", "batch", "pool", "records", "stats"] as const;
 
 export const maxBackupProxies = 5;
 const selectionId = z.string().regex(/^[1-9]\d{0,18}$/);
@@ -20,7 +20,7 @@ const view = z.object({
   proxyProfileId: selectionId.catch(""),
   autoRotateProxy: z.boolean().catch(false),
   backupProxyIds: z.array(selectionId).max(maxBackupProxies).optional().catch(undefined),
-  poolId: selectionId.catch("auto"),
+  poolId: z.string().regex(/^(?:review:)?[1-9]\d{0,18}$/).catch("auto"),
   rebindNodeId: selectionId.catch(""),
   rebindAccountId: selectionId.catch(""),
   rebindDraft: rebindChoices.optional().catch(undefined),

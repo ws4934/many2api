@@ -31,7 +31,7 @@ function duration(start: string, end?: string) {
 function downloadRecords(rows: RegistrationRecord[]) {
   const csv = [
     ["email", "status", "registration_result", "proxy", "target", "mode", "account_id", "started_at", "finished_at", "last_step", "error"],
-    ...rows.map((r) => [r.email, r.status, r.result, r.proxy || "direct", r.target, r.batch ? "batch" : "single", r.accountId, r.createdAt, r.finishedAt, r.lastStep, r.errorMessage]),
+    ...rows.map((r) => [r.email, r.status, r.result, r.proxy || "direct", r.target, r.loginOnly ? "login" : r.batch ? "batch" : "single", r.accountId, r.createdAt, r.finishedAt, r.lastStep, r.errorMessage]),
   ].map((row) => row.map((raw) => {
     const text = raw ?? "";
     const safe = /^\s*[=+@-]/.test(text) ? "'" + text : text;
@@ -79,7 +79,7 @@ function RecordDetails({ id }: { id: string }) {
         <>
           <div className="mt-4 flex flex-wrap items-center gap-2 text-xs">
             <StateBadge state={record.status} />
-            <span>{t(ns + (record.batch ? ".batch" : ".single"))}</span>
+            <span>{t(ns + (record.loginOnly ? ".login" : record.batch ? ".batch" : ".single"))}</span>
             <span className="ml-auto tabular-nums">{t(ns + ".duration")} {duration(record.createdAt, record.finishedAt)}</span>
           </div>
           <dl className="mt-4 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-xl border bg-muted/30 p-3 text-xs leading-5 [&_dd]:break-all [&_dt]:text-muted-foreground">
@@ -221,6 +221,7 @@ export function RegistrationRecords() {
               <div className="flex flex-wrap items-center gap-2">
                 <span className="break-all font-mono text-sm">{row.email}</span>
                 <StateBadge state={row.status} />
+                {row.loginOnly && <span className="text-xs text-muted-foreground">{t(ns + ".login")}</span>}
               </div>
               <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                 <span className="break-all rounded bg-muted px-1.5 py-0.5">{row.proxy || t("museRegister.stats.direct")}</span>

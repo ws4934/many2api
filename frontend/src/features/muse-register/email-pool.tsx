@@ -14,8 +14,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Pagination } from "@/shared/components/pagination";
 import { useDebouncedValue } from "@/shared/hooks/use-debounced-value";
 import { clampPage } from "@/shared/lib/pagination";
-import { privateMutation } from "./queries";
-import { gmailPoolPage, toggleMailbox, importMuseEmailPool, releaseMuseEmailPoolEntry, deleteMuseEmailPoolEntry, startGmailOAuth, completeGmailOAuth, type MuseEmailPoolEntryDTO } from "@/features/muse-register/muse-register-api";
+import { MailboxStatus } from "./mailbox-status";
+import { gmailPoolQuery, privateMutation } from "./queries";
+import { toggleMailbox, importMuseEmailPool, releaseMuseEmailPoolEntry, deleteMuseEmailPoolEntry, startGmailOAuth, completeGmailOAuth, type MuseEmailPoolEntryDTO } from "@/features/muse-register/muse-register-api";
 
 function GmailOAuthForm({ onSaved }: { onSaved: () => void }) {
   const { t } = useTranslation();
@@ -85,20 +86,23 @@ function GmailOAuthForm({ onSaved }: { onSaved: () => void }) {
   );
 }
 
-export function MuseEmailPoolPanel() {
+export function MuseEmailPoolPanel({ onLogin, loginRoute, loginDisabled }: {
+  onLogin: (id: number, accountId?: number) => void; loginRoute?: string; loginDisabled: boolean;
+}) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [lines, setLines] = useState("");
+  const [login, setLogin] = useState<MuseEmailPoolEntryDTO | null>(null);
   const [confirmation, setConfirmation] = useState<{ entry: MuseEmailPoolEntryDTO; remove: boolean } | null>(null);
   const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const query = useDebouncedValue(search.trim());
   const searching = query !== search.trim();
   const poolQuery = useQuery({
-    queryKey: ["muse-email-pool", "gmail", page, pageSize, query],
-    queryFn: ({ signal }) => gmailPoolPage(page, pageSize, query, signal),
-    enabled: !searching, gcTime: 0, staleTime: 0,
+    ...gmailPoolQuery(page, pageSize, query, filter),
+    enabled: !searching,
     refetchInterval: ({ state }) => state.data?.items.some((item) =>
       item.state === "reserved" || item.state === "cooldown") ? 15_000 : false,
   });
@@ -168,14 +172,24 @@ export function MuseEmailPoolPanel() {
           {poolQuery.data && !searching && <Badge variant="secondary">{poolQuery.data.total}</Badge>}
           <Button className="ml-auto" variant="ghost" size="sm" onClick={refresh} disabled={poolQuery.isFetching || searching}><RefreshCw />{t("common.refresh")}</Button>
         </div>
+        <div role="group" aria-label={t("museRegister.filterStatus")} className="mb-3 flex flex-wrap gap-1">
+          {["", "available", "login", "waitlist", "verification", "review", "reserved", "bound", "unavailable"].map((key) => (
+            <button type="button" key={key} aria-pressed={filter === key}
+              className="rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted aria-pressed:bg-primary aria-pressed:text-primary-foreground"
+              onClick={() => { setFilter(key); setPage(1); }}>
+              {t(`museRegister.poolFilters.${key || "all"}`)}
+            </button>
+          ))}
+        </div>
         <Input type="search" className="mb-3" maxLength={320} autoComplete="off" placeholder={t("museRegister.searchEmail")}
           aria-label={t("museRegister.searchEmail")} value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} />
         {searching || poolQuery.isPending ? <div className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />{t("common.loading")}</div> : null}
         {poolQuery.isError ? <p className="text-xs text-destructive">{poolQuery.error.message}</p> : null}
-        {!searching && poolQuery.isSuccess && !items.length ? <p className="py-8 text-center text-xs text-muted-foreground">{t(query ? "common.noData" : "museRegister.poolEmptyList")}</p> : null}
+        {!searching && poolQuery.isSuccess && !items.length ? <p className="py-8 text-center text-xs text-muted-foreground">{t(query || filter ? "common.noData" : "museRegister.poolEmptyList")}</p> : null}
         <div key={`${query}:${page}:${pageSize}`} className="max-h-[460px] space-y-2 overflow-auto pr-1">
           {items.map((entry) => (
             <PoolRow key={entry.id} entry={entry} busy={changing} onToggle={() => toggle.mutate({ id: entry.id, disabled: entry.state !== "disabled" })}
+              onLogin={entry.canLogin ? () => setLogin(entry) : undefined} loginDisabled={loginDisabled}
               onRelease={() => setConfirmation({ entry, remove: false })} onDelete={() => setConfirmation({ entry, remove: true })} />
           ))}
         </div>
@@ -184,6 +198,22 @@ export function MuseEmailPoolPanel() {
             onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} />
         )}
       </section>
+      <AlertDialog open={!!login} onOpenChange={(open) => { if (!open) setLogin(null); }}>
+        {login && (
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t("museRegister.reviewLogin")}</AlertDialogTitle>
+              <AlertDialogDescription className="break-all">{login.email}</AlertDialogDescription>
+              <p className="text-sm">{login.accountId ? t("museRegister.reviewBound", { id: login.accountId }) : t("museRegister.reviewLoginHelp")}</p>
+              <p className="text-sm text-muted-foreground">{t("museRegister.proxy")} · {loginRoute || t("museRegister.readFailed")}</p>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+              <Button disabled={loginDisabled || !loginRoute} onClick={() => onLogin(login.id, login.accountId)}>{t("museRegister.continueLogin")}</Button>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        )}
+      </AlertDialog>
       <AlertDialog open={!!confirmation} onOpenChange={(open) => { if (!open && !changing) setConfirmation(null); }}>
         {confirmation && (
           <AlertDialogContent>
@@ -206,30 +236,31 @@ export function MuseEmailPoolPanel() {
   );
 }
 
-function PoolRow({ entry, busy, onRelease, onDelete, onToggle }: {
+function PoolRow({ entry, busy, onLogin, loginDisabled, onRelease, onDelete, onToggle }: {
+  onLogin?: () => void; loginDisabled: boolean;
   entry: MuseEmailPoolEntryDTO; onToggle: () => void; busy: boolean; onRelease: () => void; onDelete: () => void;
 }) {
   const { t } = useTranslation();
   const state = entry.state ?? (entry.status === "unused" ? "available" : "review");
-  const issue = state === "review" ? "review" : state === "invalid" || state === "cooldown" ? entry.lastError : undefined;
+  const issue = state === "invalid" || state === "cooldown" ? entry.lastError : undefined;
   const locked = state === "reserved" || state === "bound";
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-border/60 bg-secondary/15 px-3 py-2 text-xs">
       <div className="min-w-36 flex-1">
-        <p className="break-all font-mono">{entry.email}</p>
-        {entry.accountId && <span className="text-muted-foreground">{t("museRegister.savedAccountId")} · {entry.accountId}</span>}
+        <p className="break-all text-sm">{entry.email}</p>
+        {entry.accountId && <span className="text-muted-foreground">{t("museRegister.savedAccountId")} · {entry.accountId}
+          {entry.canReview && ` · ${t("museRegister.poolState.bound")}`}</span>}
         {issue && <p className="mt-1 text-muted-foreground">{t(`museRegister.poolIssue.${issue}`, { defaultValue: "" })}</p>}
         {state === "cooldown" && entry.retryAt && <p className="text-muted-foreground">{new Date(entry.retryAt).toLocaleTimeString()}</p>}
       </div>
-      <Badge variant={state === "invalid" ? "destructive" : state === "available" ? "default" : "secondary"}>
-        {t(`museRegister.poolState.${state}`)}
-      </Badge>
-      {!locked && <div className="ml-auto flex items-center gap-1 max-sm:w-full max-sm:justify-end">
+      <MailboxStatus entry={entry} />
+      {(!locked || onLogin) && <div className="ml-auto flex items-center gap-1 max-sm:w-full max-sm:justify-end">
+        {onLogin && <Button size="sm" onClick={onLogin} disabled={busy || loginDisabled}>{t("museRegister.reviewLogin")}</Button>}
         {state === "review" && <Button variant="outline" size="sm" onClick={onRelease} disabled={busy}>{t("museAccess.release")}</Button>}
-        {state !== "review" && <Button variant="outline" size="sm" onClick={onToggle} disabled={busy}>
+        {!locked && state !== "review" && <Button variant="outline" size="sm" onClick={onToggle} disabled={busy}>
           {t(state === "disabled" ? "common.enable" : "common.disable")}
         </Button>}
-        {state !== "review" && <Button variant="ghost" size="sm" className="text-destructive" onClick={onDelete} disabled={busy}>{t("museAccess.remove")}</Button>}
+        {!locked && state !== "review" && <Button variant="ghost" size="sm" className="text-destructive" onClick={onDelete} disabled={busy}>{t("museAccess.remove")}</Button>}
       </div>}
     </div>
   );
