@@ -3,7 +3,6 @@ package register
 import (
 	"context"
 	"errors"
-	"net"
 	"net/http"
 	"time"
 
@@ -55,13 +54,9 @@ func probeFailure(err error, phases []egress.ConnectionPhase) (*ConnectionFailur
 	case "muse_proxy_tls_failed":
 		code = "muse_proxy_probe_tls_failed"
 	case "muse_proxy_socks_failed":
-		// x/net/socks returns these replies as plain errors inside net.OpError.
-		var op *net.OpError
-		if errors.As(err, &op) && op.Op == "socks connect" && op.Err != nil {
-			switch op.Err.Error() {
-			case "general SOCKS server failure", "network unreachable", "host unreachable", "connection refused", "TTL expired":
-				retry = tryNewSID
-			}
+		if infraegress.IsSOCKSNetworkFailure(err) {
+			retry = tryNewSID
+			code = "muse_proxy_probe_socks_network"
 		}
 	case "":
 		code = "muse_proxy_probe_failed"

@@ -56,3 +56,18 @@ func ConnectionErrorCode(err error) string {
 	}
 	return ""
 }
+
+// IsSOCKSNetworkFailure distinguishes an unreachable tunnel from a proxy
+// authentication, policy or protocol rejection. x/net's internal socks
+// package wraps Reply.String() as "unknown error <reply>" in net.OpError.
+func IsSOCKSNetworkFailure(err error) bool {
+	var op *net.OpError
+	if !errors.As(err, &op) || op.Op != "socks connect" || op.Err == nil {
+		return false
+	}
+	switch strings.TrimPrefix(op.Err.Error(), "unknown error ") {
+	case "general SOCKS server failure", "network unreachable", "host unreachable", "connection refused", "TTL expired":
+		return true
+	}
+	return false
+}

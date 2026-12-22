@@ -131,7 +131,7 @@ func TestProxyProbeRecovery(t *testing.T) {
 		{io.EOF, "tls", tryNewSID},
 		{syscall.ECONNRESET, "socks", tryNewSID},
 		{&infraegress.ProxyConnectError{StatusCode: 503}, "tunnel", tryNewSID},
-		{socks("host unreachable"), "socks", tryNewSID},
+		{socks("unknown error host unreachable"), "socks", tryNewSID},
 		{socks("TTL expired"), "socks", tryNewSID},
 		{&net.DNSError{Name: "invalid.example"}, "dns", tryBackup},
 		{syscall.ECONNREFUSED, "tcp", tryBackup},
@@ -140,7 +140,7 @@ func TestProxyProbeRecovery(t *testing.T) {
 		{&infraegress.ProxyConnectError{StatusCode: 407}, "tunnel", stopProbe},
 		{&infraegress.ProxyConnectError{StatusCode: 429}, "tunnel", stopProbe},
 		{socks("username/password authentication failed"), "socks", stopProbe},
-		{socks("connection not allowed by ruleset"), "socks", stopProbe},
+		{socks("unknown error connection not allowed by ruleset"), "socks", stopProbe},
 		{socks("unknown private-marker"), "socks", stopProbe},
 		{errors.New("private-marker EOF 502"), "connection", stopProbe},
 	} {

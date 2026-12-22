@@ -88,6 +88,7 @@ var errorMessages = map[string]string{
 	"accountscenter_callback_failed":  "账号中心登录回调未完成，未读取或修改邮箱绑定。请重新登录该账号后再核对",
 	"accountscenter_bootstrap_failed": "账号中心初始化失败，未能读取邮箱绑定",
 	"saved_account_unavailable":       "未能唯一匹配已保存账号，请改用邮箱登录",
+	"muse_proxy_probe_socks_network":  "SOCKS 代理未能连接预检站点，请检查出口网络",
 	"muse_proxy_probe_failed":         "代理出网预检失败，请检查所选代理",
 	"muse_proxy_probe_timeout":        "代理出网预检超时",
 	"muse_proxy_probe_eof":            "代理出网预检时连接提前关闭（EOF）",

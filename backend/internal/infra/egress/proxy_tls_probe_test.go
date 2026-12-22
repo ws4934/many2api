@@ -22,6 +22,7 @@ func TestProxyTLSProbeSOCKS(t *testing.T) {
 	for _, tc := range []struct{ name, code, phase string }{
 		{"ok", "", "tls"}, {"rejected", "socks_auth", "socks"},
 		{"closed-tunnel", "eof", "tls"}, {"untrusted", "tls_failed", "tls"},
+		{"unreachable", "socks_failed", "socks"}, {"policy", "socks_failed", "socks"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -66,6 +67,14 @@ func TestProxyTLSProbeSOCKS(t *testing.T) {
 					t.Error("wrong target")
 					return
 				}
+				if tc.name == "unreachable" || tc.name == "policy" {
+					reply := byte(4) // host unreachable
+					if tc.name == "policy" {
+						reply = 2 // connection not allowed by ruleset
+					}
+					_, _ = c.Write([]byte{5, reply, 0, 1, 127, 0, 0, 1, 0, 0})
+					return
+				}
 				_, _ = c.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 80})
 				if tc.name == "closed-tunnel" {
 					header := read(5)
@@ -91,7 +100,14 @@ func TestProxyTLSProbeSOCKS(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
-			phases, err := probe.Check(ctx, &Lease{ProxyURL: "socks5h://route-test:fixture@" + listener.Addr().String()})
+			scheme := "socks5h"
+			if tc.name == "unreachable" || tc.name == "policy" {
+				scheme = "socks5"
+			}
+			phases, err := probe.Check(ctx, &Lease{ProxyURL: scheme + "://route-test:fixture@" + listener.Addr().String()})
+			if IsSOCKSNetworkFailure(err) != (tc.name == "unreachable") {
+				t.Error("unexpected SOCKS recovery decision")
+			}
 			if (err == nil) != (tc.code == "") || ConnectionErrorCode(err) != tc.code || len(phases) == 0 || phases[len(phases)-1].Stage != tc.phase {
 				t.Fatal("phase / outcome", phases, ConnectionErrorCode(err))
 			}
