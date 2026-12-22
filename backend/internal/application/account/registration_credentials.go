@@ -50,7 +50,7 @@ func (s *Service) UpdateRegisteredEmailAndState(ctx context.Context, expected ac
 
 // UpdateLoggedInCredential replaces the stored cookie/session tokens and
 // provider state for an existing account after a successful re-login.
-func (s *Service) UpdateLoggedInCredential(ctx context.Context, expected accountdomain.Credential, accessToken, refreshToken string, expiresAt time.Time, state map[string]string) error {
+func (s *Service) UpdateLoggedInCredential(ctx context.Context, expected accountdomain.Credential, accessToken, refreshToken string, expiresAt time.Time, state map[string]string, review *accountdomain.MuseLoginReview) error {
 	accessEncrypted, err := s.cipher.Encrypt(accessToken)
 	if err != nil {
 		return err
@@ -64,12 +64,14 @@ func (s *Service) UpdateLoggedInCredential(ctx context.Context, expected account
 		return err
 	}
 	updater, ok := s.accounts.(interface {
-		UpdateCredentialSession(ctx context.Context, expected accountdomain.Credential, encryptedAccess, encryptedRefresh string, expiresAt time.Time, encryptedState string) error
+		CommitMuseLogin(ctx context.Context, expected accountdomain.Credential, encryptedAccess, encryptedRefresh string, expiresAt time.Time, encryptedState string, review *accountdomain.MuseLoginReview) error
 	})
 	if !ok {
 		return errors.New("当前账号存储不支持更新登录凭据")
 	}
-	if err := updater.UpdateCredentialSession(ctx, expected, accessEncrypted, refreshEncrypted, expiresAt, stateEncrypted); err != nil {
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialStateWriteTimeout)
+	defer cancel()
+	if err := updater.CommitMuseLogin(saveCtx, expected, accessEncrypted, refreshEncrypted, expiresAt, stateEncrypted, review); err != nil {
 		return err
 	}
 	s.WakeCredentialRefresh()

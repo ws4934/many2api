@@ -16,7 +16,7 @@ func (s *Service) startAutoWorker(sessionID string, adminID uint64, emailProv em
 	s.cancels[sessionID] = cancel
 	s.mu.Unlock()
 	go func() {
-		defer s.stopPolling(sessionID)
+		defer s.stopPolling(sessionID, emailProv)
 		session, payload, err := s.loadSession(ctx, sessionID, adminID)
 		if err != nil || payload.Status != "auto_waiting" {
 			return

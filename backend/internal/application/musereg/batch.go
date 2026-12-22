@@ -120,6 +120,18 @@ func validateGmailCredential(parts []string) error {
 	}
 }
 
+func validateGmailAddress(email string) error {
+	if len(email) > 254 || !batchEmailRe.MatchString(email) {
+		return errors.New("邮箱格式无效")
+	}
+	at := strings.LastIndex(email, "@")
+	domain := email[at+1:]
+	if domain != "gmail.com" && domain != "googlemail.com" {
+		return errors.New("注册仅支持 Gmail 邮箱")
+	}
+	return nil
+}
+
 func parseBatchLine(line string) (mailInput, error) {
 	line = strings.TrimSpace(line)
 	if line == "" {
@@ -127,13 +139,8 @@ func parseBatchLine(line string) (mailInput, error) {
 	}
 	parts := strings.Split(line, "----")
 	email := strings.ToLower(strings.TrimSpace(parts[0]))
-	if !batchEmailRe.MatchString(email) {
-		return mailInput{}, errors.New("邮箱格式无效")
-	}
-	at := strings.LastIndex(email, "@")
-	domain := email[at+1:]
-	if domain != "gmail.com" && domain != "googlemail.com" {
-		return mailInput{}, errors.New("注册仅支持 Gmail 邮箱")
+	if err := validateGmailAddress(email); err != nil {
+		return mailInput{}, err
 	}
 	credParts := parts[1:]
 	if err := validateGmailCredential(credParts); err != nil {

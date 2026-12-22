@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +63,48 @@ func TestPoolPaginationAndPicker(t *testing.T) {
 			t.Fatalf("%s: status=%d or incorrect projection", tc.url, rec.Code)
 		}
 	}
+
+	var waitID string
+	for _, reason := range []string{"waitlist", "face"} {
+		entry, err := pool.ClaimRegistrationEmail(ctx, "gmail", 0, reason)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.SettleReservation(ctx, reason, emailpool.Review, 0, reason); err != nil {
+			t.Fatal(err)
+		}
+		if reason == "waitlist" {
+			waitID = strconv.FormatUint(entry.ID, 10)
+		}
+	}
+	check := func(url string, code int, fields ...string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest("GET", "/muse/email-pool"+url, nil))
+		body := rec.Body.String()
+		if rec.Code != code || strings.Contains(body, "private-marker") {
+			t.Fatalf("%s: unexpected response %d", url, rec.Code)
+		}
+		for _, field := range fields {
+			if !strings.Contains(body, field) {
+				t.Fatalf("%s missing %s: %s", url, field, body)
+			}
+		}
+	}
+	check("/available", 200, `"total":0`)
+	check("?kind=gmail&filter=reviewable&pageSize=1&page=2", 200, `"total":2`, "second@example.test")
+	check("?kind=gmail&filter=reviewable&id="+waitID, 200, `"total":1`, `"canReview":true`, `"lastError":"waitlist"`)
+	check("?kind=gmail&filter=waitlist&search=FIRST", 200, `"total":1`, "first@example.test")
+	check("?kind=gmail&filter=verification", 200, `"total":1`, `"lastError":"face"`)
+	check("?kind=gmail&filter=review", 200, `"total":0`)
+	check("?kind=gmail&filter=other", 400)
+	check("?kind=gmail&filter=reviewable&id=0", 400)
+	id, _ := strconv.ParseUint(waitID, 10, 64)
+	if _, err := pool.ClaimReviewLogin(ctx, id, "active"); err != nil {
+		t.Fatal(err)
+	}
+	check("?kind=gmail&filter=waitlist", 200, `"total":0`)
+	check("?kind=gmail&filter=reserved", 200, `"total":1`, "first@example.test")
 }
 
 func TestSessionErrorsAreRedacted(t *testing.T) {

@@ -35,6 +35,7 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 	group.POST("/rebind", middleware.WithAdminID(h.startRebind))
 	group.GET("/:id", middleware.WithAdminID(h.get))
 	group.POST("/:id/otp", middleware.WithAdminID(h.submitOTP))
+	group.POST("/:id/login", middleware.WithAdminID(h.continueLogin))
 	group.POST("/:id/resend", middleware.WithAdminID(h.resend))
 	group.DELETE("/:id", middleware.WithAdminID(h.cancel))
 
@@ -274,16 +275,24 @@ func poolPagination(c *gin.Context) (int, int) {
 	return page, size
 }
 
-func (h *Handler) availableAddresses(c *gin.Context, _ uint64) {
-	page, size := poolPagination(c)
+func poolSelection(c *gin.Context) (uint64, bool) {
 	var id uint64
 	if raw, present := c.GetQuery("id"); present {
 		var err error
 		id, err = strconv.ParseUint(raw, 10, 64)
 		if err != nil || id == 0 {
 			response.Error(c, http.StatusBadRequest, "invalidRequest", "邮箱池条目 ID 无效")
-			return
+			return 0, false
 		}
+	}
+	return id, true
+}
+
+func (h *Handler) availableAddresses(c *gin.Context, _ uint64) {
+	page, size := poolPagination(c)
+	id, ok := poolSelection(c)
+	if !ok {
+		return
 	}
 	result, err := h.service.AvailableAddresses(c.Request.Context(), id, c.Query("search"), page, size)
 	if err != nil {
@@ -295,9 +304,13 @@ func (h *Handler) availableAddresses(c *gin.Context, _ uint64) {
 
 func (h *Handler) listEmailPool(c *gin.Context, _ uint64) {
 	q := c.Request.URL.Query()
-	if q.Has("page") || q.Has("pageSize") || q.Has("search") {
+	if q.Has("page") || q.Has("pageSize") || q.Has("search") || q.Has("filter") || q.Has("id") {
 		page, size := poolPagination(c)
-		result, err := h.service.EmailPoolPage(c.Request.Context(), c.Query("kind"), c.Query("search"), page, size)
+		id, ok := poolSelection(c)
+		if !ok {
+			return
+		}
+		result, err := h.service.EmailPoolPage(c.Request.Context(), c.Query("kind"), c.Query("search"), c.Query("filter"), id, page, size)
 		if err != nil {
 			h.writeSession(c, http.StatusOK, museregapp.SessionView{}, err)
 			return
@@ -453,6 +466,11 @@ func (h *Handler) submitOTP(c *gin.Context, adminID uint64) {
 		return
 	}
 	view, err := h.service.SubmitOTP(c.Request.Context(), c.Param("id"), adminID, request.Code)
+	h.writeOTPResponse(c, view, err)
+}
+
+func (h *Handler) continueLogin(c *gin.Context, adminID uint64) {
+	view, err := h.service.ContinueLogin(c.Request.Context(), c.Param("id"), adminID)
 	h.writeOTPResponse(c, view, err)
 }
 

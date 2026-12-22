@@ -27,6 +27,13 @@ func (s *Service) Run(ctx context.Context) {
 	s.mu.Lock()
 	s.background = ctx
 	s.mu.Unlock()
+	// A previous worker may have persisted a definitive login response
+	// before settling the mailbox. Only reconcile its own finished task.
+	if store, ok := s.sessions.(recordStore); ok {
+		if err := store.ReconcileUnregisteredGmail(ctx); err != nil && ctx.Err() == nil {
+			s.logger.Error("muse_gmail_reconciliation_failed")
+		}
+	}
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -81,6 +88,13 @@ func (s *Service) recoverTasks(ctx context.Context) error {
 			continue
 		}
 		switch p.Status {
+		case "starting", "sending_otp":
+			// A restart may have interrupted a dispatch. Never replay it.
+			if now.Sub(p.CreatedAt) >= registrationStartBudget {
+				if err := s.finishInterrupted(ctx, session, p); err != nil {
+					s.logger.Error("muse_start_recovery_failed")
+				}
+			}
 		case "auto_waiting":
 			s.resumeMailbox(ctx, session, p)
 		case "rebind_pending":
@@ -109,14 +123,14 @@ func (s *Service) recoverTasks(ctx context.Context) error {
 // Reconstruct its public summary without repeating any external operation.
 func (s *Service) finishInterrupted(ctx context.Context, session account.AuthSession, p *sessionPayload) error {
 	p.Status, p.ErrorCode = "failed", "interrupted"
-	if store, ok := s.sessions.(recordStore); ok && p.Kind == "register" && p.RecordID != "" {
+	if store, ok := s.sessions.(recordStore); ok && p.trackedAccess() && p.RecordID != "" {
 		row, err := store.GetRecord(ctx, session.AdminID, p.RecordID)
 		if err != nil && !errors.Is(err, repository.ErrNotFound) {
 			return err
 		}
 		if row.AccountID != 0 && row.Result != "" {
 			p.AccountID, p.RegistrationResult, p.Reservation = row.AccountID, row.Result, ""
-			result := &ResultView{AccountID: row.AccountID, AccountCreated: true, Email: p.Reg.Email}
+			result := &ResultView{Existing: p.LoginApproved, AccountID: row.AccountID, AccountCreated: p.ExpectedCredential == nil, Email: p.Reg.Email}
 			if p.FollowUp != nil && row.Result == "success" {
 				p.Registered, p.ErrorCode = result, "followup_failed"
 			} else {

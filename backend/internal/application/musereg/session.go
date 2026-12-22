@@ -1,7 +1,6 @@
 package musereg
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,7 +8,6 @@ import (
 	"time"
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
-	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
@@ -117,14 +115,26 @@ func (s *Service) completeSession(ctx context.Context, sessionID string, adminID
 	}
 	switch payload.Kind {
 	case "login":
+		if payload.LoginApproved && payload.AccountID == 0 {
+			return s.confirmRegistration(ctx, session, payload, registrar, code)
+		}
 		return s.confirmLogin(ctx, session, payload, registrar, code)
 	case "rebind":
 		return s.confirmRebind(ctx, session, payload, registrar, code)
 	case "register":
+		if payload.LoginApproved && payload.AccountID != 0 {
+			return s.confirmLogin(ctx, session, payload, registrar, code)
+		}
 		return s.confirmRegistration(ctx, session, payload, registrar, code)
 	default:
 		return SessionView{}, ErrSessionStorage
 	}
+}
+
+// Pool logins share access checks and history with registrations. The
+// separate account-management dialog refreshes an existing account only.
+func (p *sessionPayload) trackedAccess() bool {
+	return p.Kind == "register" || (p.Kind == "login" && p.LoginApproved)
 }
 
 func (s *Service) finishSession(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload) (SessionView, error) {
@@ -133,15 +143,17 @@ func (s *Service) finishSession(ctx context.Context, session accountdomain.AuthS
 	defer cancel()
 	// Saving a terminal session deliberately strips the proxy snapshot.
 	reg := payload.Reg
+	if payload.Startup != nil && payload.Startup.FinishedAt == 0 {
+		payload.Startup.FinishedAt = s.now().UnixMilli()
+	}
 	// A finished task can have a known access result without a local account.
-	unsaved := payload.Kind == "register" && payload.Registered == nil && payload.AccountID == 0 && payload.Status != "cancelled"
+	unsaved := payload.trackedAccess() && payload.Registered == nil && (payload.AccountID == 0 || payload.LoginApproved && payload.Reservation != "") && payload.Status != "cancelled"
 	legacyUnsaved := unsaved && payload.RecordID == ""
 	if unsaved {
 		payload.RegistrationResult = recordResult(reg, false)
-	} else if payload.Kind == "register" && payload.Registered == nil && payload.Status == "cancelled" {
+	} else if payload.trackedAccess() && payload.Registered == nil && payload.Status == "cancelled" {
 		payload.RegistrationResult = "cancelled"
 	}
-	owner := payload.Reservation
 	if err := s.saveSession(saveCtx, session, payload); err != nil {
 		return SessionView{}, err
 	}
@@ -150,9 +162,6 @@ func (s *Service) finishSession(ctx context.Context, session accountdomain.AuthS
 	}
 	if legacyUnsaved {
 		s.recordRegistration(session.ID, reg, false)
-	}
-	if owner != "" {
-		_ = s.settle(owner, emailpool.Review, 0, cmp.Or(payload.ErrorCode, payload.RegistrationResult, payload.Status))
 	}
 	return s.view(session, payload), nil
 }
@@ -172,7 +181,7 @@ func (s *Service) Cancel(ctx context.Context, sessionID string, adminID uint64) 
 	if err != nil {
 		return SessionView{}, err
 	}
-	if payload.Status == "confirming" || payload.Status == "resending" || payload.Status == "rebind_starting" {
+	if payload.Status == "sending_otp" || payload.Status == "confirming" || payload.Status == "resending" || payload.Status == "rebind_starting" {
 		return s.view(session, payload), ErrSessionDone
 	}
 	if !terminal(payload.Status) {
@@ -211,12 +220,19 @@ func (s *Service) ResendOTP(ctx context.Context, sessionID string, adminID uint6
 		s.progress(adminID, payload.RecordID)("resend_failed")
 	} else {
 		s.progress(adminID, payload.RecordID)("otp_sent")
-		payload.ErrorCode = ""
+		payload.ErrorCode, payload.Upstream = "", nil
+		if session.TaskType == "register" && !payload.LoginApproved && payload.existingAddress() {
+			payload.awaitLogin()
+		}
 	}
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := s.saveSession(saveCtx, session, payload); err != nil {
 		return SessionView{}, err
+	}
+	if payload.Status == "awaiting_login" {
+		s.stopPolling(sessionID, nil)
+		s.progress(adminID, payload.RecordID)(payload.Status)
 	}
 	return s.view(session, payload), nil
 }

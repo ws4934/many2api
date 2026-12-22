@@ -1,12 +1,14 @@
 package musereg
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"time"
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
@@ -88,8 +90,19 @@ func (s *Service) loadSession(ctx context.Context, sessionID string, adminID uin
 }
 
 func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload) error {
-	// Capture only the record reference and outcome before terminal redaction.
+	// Capture ownership before sealSession removes the reservation and
+	// login consent. OTP dispatch alone never proves an address is free.
 	recordID, change := payload.RecordID, terminalRecord(payload)
+	owner := payload.Reservation
+	if terminal(payload.Status) && payload.trackedAccess() && owner == "register:"+session.ID {
+		change.MailboxID = payload.PoolID
+		change.ReleaseMailbox = payload.LoginApproved && payload.AccountID == 0 &&
+			payload.Status == "failed" && payload.ErrorCode == "account_not_found" &&
+			payload.Upstream.HTTPStatus() == 200
+		if payload.ReleaseBeforeSend && payload.Startup != nil && payload.Startup.SendingAt == 0 && payload.AccountID == 0 {
+			change.ReleaseMailbox = true
+		}
+	}
 	if err := s.sealSession(&session, payload); err != nil {
 		return err
 	}
@@ -107,6 +120,9 @@ func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSes
 			change.EncryptedUpstream = s.sealUpstream(payload.Upstream)
 		}
 		err = store.FinishWithRecord(ctx, session, recordID, change)
+		if change.MailboxID != 0 {
+			owner = "" // settled in the same transaction as the terminal state
+		}
 	} else {
 		err = s.sessions.Update(ctx, session)
 	}
@@ -117,6 +133,12 @@ func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSes
 		return ErrSessionStorage
 	}
 	payload.revision++
+	if session.Finished && owner != "" {
+		if change.ReleaseMailbox {
+			return s.settle(owner, emailpool.Available, 0, "")
+		}
+		return s.settle(owner, emailpool.Review, 0, cmp.Or(payload.ErrorCode, payload.RegistrationResult, payload.Status))
+	}
 	return nil
 }
 

@@ -64,6 +64,11 @@ type Config struct {
 }
 
 type StartInput struct {
+	AsyncStart      bool         `json:"asyncStart,omitempty"`
+	domainLogin     bool         // Only the single-address login endpoint sets this.
+	Email           string       `json:"email,omitempty"`
+	LoginAccountID  uint64       `json:"loginAccountId,omitempty"`
+	ReviewLogin     bool         `json:"reviewLogin,omitempty"`
 	AutoRebind      *RebindInput `json:"autoRebind,omitempty"`
 	EmailProvider   string       `json:"emailProvider"`
 	EmailPoolID     uint64       `json:"emailPoolId,omitempty"`
@@ -81,13 +86,16 @@ type StartInput struct {
 }
 
 type LoginInput struct {
-	SavedAccount  bool   `json:"savedAccount,omitempty"`
-	AccountID     uint64 `json:"accountId"`
-	EmailProvider string `json:"emailProvider"` // auto / manual / omnimail / icloud
-	Mailbox       string `json:"mailbox"`
-	Lang          string `json:"lang"`
-	Region        string `json:"region"`
-	EgressNodeID  uint64 `json:"egressNodeId"`
+	AsyncStart     bool   `json:"asyncStart,omitempty"`
+	Email          string `json:"email,omitempty"`
+	ProxyProfileID uint64 `json:"proxyProfileId,string,omitempty"`
+	SavedAccount   bool   `json:"savedAccount,omitempty"`
+	AccountID      uint64 `json:"accountId"`
+	EmailProvider  string `json:"emailProvider"` // auto / manual / omnimail / icloud
+	Mailbox        string `json:"mailbox"`
+	Lang           string `json:"lang"`
+	Region         string `json:"region"`
+	EgressNodeID   uint64 `json:"egressNodeId"`
 }
 
 type InviteOwnView struct {
@@ -151,6 +159,7 @@ type ResultView struct {
 }
 
 type SessionView struct {
+	Startup            *StartupTiming                 `json:"startup,omitempty"`
 	Upstream           *museregister.UpstreamResponse `json:"upstream,omitempty"`
 	ManualReason       string                         `json:"manualReason,omitempty"`
 	ManualFallback     bool                           `json:"manualFallback,omitempty"`
@@ -180,6 +189,9 @@ func snapshotCredential(c accountdomain.Credential) credentialSnapshot {
 }
 
 type sessionPayload struct {
+	ReleaseBeforeSend  bool                           `json:"releaseBeforeSend,omitempty"`
+	Startup            *StartupTiming                 `json:"startup,omitempty"`
+	LoginApproved      bool                           `json:"loginApproved,omitempty"`
 	failedPhases       []egress.ConnectionPhase       // copied into the terminal timeline before redaction
 	Upstream           *museregister.UpstreamResponse `json:"upstream,omitempty"`
 	ManualReason       string                         `json:"manualReason,omitempty"`
@@ -312,13 +324,18 @@ func (s *Service) cleanupSessionRuntime(sessionID string) {
 	s.mu.Lock()
 	delete(s.active, sessionID)
 	s.mu.Unlock()
-	s.stopPolling(sessionID)
+	s.stopPolling(sessionID, nil)
 }
 
 // A manual hand-off closes the inbox but keeps the session's capacity slot.
-func (s *Service) stopPolling(sessionID string) {
+func (s *Service) stopPolling(sessionID string, expected emailprovider.Provider) {
 	s.mu.Lock()
 	provider := s.providers[sessionID]
+	// A re-send may have paused polling and started a new login worker.
+	if expected != nil && provider != expected {
+		s.mu.Unlock()
+		return
+	}
 	delete(s.providers, sessionID)
 	cancel := s.cancels[sessionID]
 	delete(s.cancels, sessionID)
@@ -429,7 +446,7 @@ func (s *Service) registrationRoutes(ctx context.Context, id uint64, enabled boo
 func (s *Service) Options() map[string]any {
 	cfg, _ := s.snapshot()
 	return map[string]any{
-		"emailProviders":             []string{emailpool.KindGmail},
+		"emailProviders":             []string{emailpool.KindGmail, "manual"},
 		"defaultRebindEmailProvider": cfg.EmailProvider,
 		"defaultLang":                cfg.DefaultLang, "defaultRegion": cfg.DefaultRegion,
 		"inviteCodeCount":   len(cfg.InviteCodes),

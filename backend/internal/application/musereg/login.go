@@ -11,16 +11,18 @@ import (
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 	settingsdomain "github.com/chenyme/grok2api/backend/internal/domain/settings"
-	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
 	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
 	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
-// StartLogin starts an email-OTP login for an existing local Muse account.
+// StartLogin accepts either one domain address or an existing local account.
 // It never runs registration-completion, accept-tos or invite redemption.
 func (s *Service) StartLogin(ctx context.Context, adminID uint64, input LoginInput) (SessionView, error) {
 	if adminID == 0 {
 		return SessionView{}, ErrSessionForbidden
+	}
+	if input.Email != "" {
+		return s.startDomainLogin(ctx, adminID, input)
 	}
 	ctx, cancel := context.WithTimeout(ctx, registrationStartBudget)
 	defer cancel()
@@ -50,55 +52,42 @@ func (s *Service) StartLogin(ctx context.Context, adminID uint64, input LoginInp
 	if input.SavedAccount {
 		mode = "manual"
 	}
-	if mode == "" || mode == "auto" {
-		mode = "auto"
+	lang := strings.TrimSpace(input.Lang)
+	if lang == "" {
+		lang = cfg.DefaultLang
 	}
-	var emailProv emailprovider.Provider
-	providerName := "manual"
-	switch mode {
-	case "manual":
-		emailProv, err = emailprovider.New(s.providerConfig(cfg, "manual", ""))
-	case "auto", "omnimail", "icloud":
-		candidate := "omnimail"
-		if strings.HasSuffix(strings.ToLower(email), "@icloud.com") {
-			candidate = "icloud"
-		}
-		if mode == "omnimail" {
-			candidate = "omnimail"
-		} else if mode == "icloud" {
-			candidate = "icloud"
-		}
-		if strings.TrimSpace(cfg.OmniMailBaseURL) != "" && strings.TrimSpace(cfg.OmniMailEmail) != "" && cfg.OmniMailPassword != "" {
-			if prov, perr := emailprovider.New(s.providerConfig(cfg, candidate, "")); perr == nil {
-				if checker, ok := prov.(interface {
-					SupportsEmail(context.Context, string) (bool, error)
-				}); ok {
-					supported, checkErr := checker.SupportsEmail(ctx, email)
-					if checkErr == nil && supported {
-						emailProv = prov
-						providerName = prov.Name()
-					} else {
-						_ = prov.Close()
-					}
-				} else {
-					_ = prov.Close()
-				}
-			}
-		}
-		if emailProv == nil {
-			if mode == "omnimail" || mode == "icloud" {
-				return SessionView{}, InputError("该邮箱不在已配置的 OmniMail 自建邮箱域名内，无法自动收码")
-			}
-			// Auto mode: not a self-hosted mailbox -> require manual OTP input.
-			emailProv, err = emailprovider.New(s.providerConfig(cfg, "manual", ""))
-			providerName = "manual"
-		}
-	default:
-		return SessionView{}, InputError("不支持的登录验证码渠道")
+	region := strings.TrimSpace(input.Region)
+	if region == "" {
+		region = cfg.DefaultRegion
 	}
+	sessionID := uuid.NewString()
+	egressNodeID := input.EgressNodeID
+	if egressNodeID == 0 {
+		egressNodeID = credential.EgressNodeID
+	}
+	var reg *museregister.RegistrationState
+	if input.SavedAccount {
+		reg, err = registrar.NewSavedLoginState(credential, s.cipher, state["browser"], lang, region, egressNodeID, sessionID, state["frl_account_id"])
+		if err != nil {
+			return SessionView{}, InputError("读取已保存账号失败，请改用邮箱登录")
+		}
+	} else {
+		reg = registrar.NewLoginState(credential.ID, state["browser"], lang, region, egressNodeID, sessionID)
+	}
+	if input.AsyncStart {
+		if mode != "" && mode != "manual" && mode != "auto" && mode != "omnimail" && mode != "icloud" {
+			return SessionView{}, InputError("不支持的登录验证码渠道")
+		}
+		reg.Email, reg.Mailbox = email, strings.TrimSpace(input.Mailbox)
+		snapshot := snapshotCredential(credential)
+		payload := &sessionPayload{ExpectedCredential: &snapshot, Kind: "login", AccountID: input.AccountID, Reg: reg, Status: "starting", CreatedAt: s.now()}
+		return s.queueStartup(ctx, adminID, payload, startPlan{cfg: cfg, registrar: registrar, mode: mode, login: true, taskType: "login"})
+	}
+	emailProv, err := s.loginProvider(ctx, cfg, mode, email)
 	if err != nil {
 		return SessionView{}, err
 	}
+	providerName := emailProv.Name()
 	mailbox := strings.TrimSpace(input.Mailbox)
 	if mailbox == "" {
 		if providerName == "icloud" || strings.HasSuffix(strings.ToLower(email), "@icloud.com") && providerName != "manual" {
@@ -117,29 +106,6 @@ func (s *Service) StartLogin(ctx context.Context, adminID uint64, input LoginInp
 			_ = emailProv.Close()
 			return SessionView{}, err
 		}
-	}
-	lang := strings.TrimSpace(input.Lang)
-	if lang == "" {
-		lang = cfg.DefaultLang
-	}
-	region := strings.TrimSpace(input.Region)
-	if region == "" {
-		region = cfg.DefaultRegion
-	}
-	sessionID := uuid.NewString()
-	egressNodeID := input.EgressNodeID
-	if egressNodeID == 0 {
-		egressNodeID = credential.EgressNodeID
-	}
-	var reg *museregister.RegistrationState
-	if input.SavedAccount {
-		reg, err = registrar.NewSavedLoginState(credential, s.cipher, state["browser"], lang, region, egressNodeID, sessionID, state["frl_account_id"])
-		if err != nil {
-			_ = emailProv.Close()
-			return SessionView{}, InputError("读取已保存账号失败，请改用邮箱登录")
-		}
-	} else {
-		reg = registrar.NewLoginState(credential.ID, state["browser"], lang, region, egressNodeID, sessionID)
 	}
 	reg.Email = email
 	reg.Mailbox = mailbox
@@ -221,6 +187,10 @@ func (s *Service) confirmLogin(ctx context.Context, session accountdomain.AuthSe
 	loginResult, loginErr := registrar.ConfirmLogin(ctx, payload.Reg, code, discardProviderLog)
 	if loginErr != nil {
 		payload.failProvider(loginErr, "muse_login_failed")
+		if payload.LoginApproved && payload.ErrorCode == "muse_login_access_failed" &&
+			(payload.Reg.Outcome == accountdomain.MuseWaitlist || payload.Reg.Outcome == accountdomain.MuseCheckpoint) {
+			payload.Status = "done"
+		}
 		return s.finishSession(ctx, session, payload)
 	}
 	if !sameLoginIdentity(expected.UserID, state["frl_account_id"], loginResult) {
@@ -236,9 +206,12 @@ func (s *Service) confirmLogin(ctx context.Context, session accountdomain.AuthSe
 	if state == nil {
 		state = map[string]string{}
 	}
+	rememberLoginRoute(state, payload.Reg)
 	state["browser"] = loginResult.IdentityKey
 	state["bound_email"] = loginResult.Email
 	if loginResult.FrlAccessToken != "" {
+		// Never pair a fresh login with an older Meta session.
+		delete(state, "meta_cookies")
 		state["frl_access_token"] = loginResult.FrlAccessToken
 		if loginResult.FrlAccountID != "" {
 			state["frl_account_id"] = loginResult.FrlAccountID
@@ -247,10 +220,17 @@ func (s *Service) confirmLogin(ctx context.Context, session accountdomain.AuthSe
 	if metaJSON := loginResult.MetaCookiesJSON(); metaJSON != "" && metaJSON != "[]" {
 		state["meta_cookies"] = metaJSON
 	}
-	if err := s.accounts.UpdateLoggedInCredential(context.Background(), expected, string(encoded), string(encoded), loginResult.ExpiresAt, state); err != nil {
+	var review *accountdomain.MuseLoginReview
+	if payload.LoginApproved {
+		review = &accountdomain.MuseLoginReview{TaskID: payload.RecordID, AdminID: session.AdminID, VMID: loginResult.VMID}
+	}
+	if err := s.accounts.UpdateLoggedInCredential(ctx, expected, string(encoded), string(encoded), loginResult.ExpiresAt, state, review); err != nil {
 		payload.Status = "failed"
 		payload.ErrorCode = "account_save_failed"
 		return s.finishSession(ctx, session, payload)
+	}
+	if review != nil {
+		payload.Reservation, payload.RegistrationResult = "", "success"
 	}
 	vmid := strings.TrimSpace(loginResult.VMID)
 	if vmid == "" {

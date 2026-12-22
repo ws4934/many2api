@@ -158,6 +158,7 @@ func waitForProxyRotation(ctx context.Context) bool {
 // RegistrationState is the encrypted state persisted between registration API calls.
 type RegistrationState struct {
 	savedLogin   bool
+	homeReady    bool   // One-shot preflight; never persisted or reused after initialization.
 	SavedLoginID string `json:"savedLoginId,omitempty"`
 
 	Progress   func(string) `json:"-"`
@@ -624,6 +625,77 @@ func failedProxyDial(err error) bool {
 	return false
 }
 
+// PreflightHome uses the real, unauthenticated home GET, not a third-party
+// IP check. Its cookies and route belong to this one startup only.
+func (r *Registrar) PreflightHome(ctx context.Context, reg *RegistrationState, backups []TaskProxy, switched func(TaskProxy, TaskProxy, error)) error {
+	if reg.homeReady {
+		return nil
+	}
+	retried := false
+	for {
+		resp, body, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/", "html", nil, nil)
+		if err == nil {
+			if resp.StatusCode != http.StatusOK {
+				return startHTTPError(resp, body, "muse_home_failed")
+			}
+			break
+		}
+		if ctx.Err() != nil || reg.TaskProxy == nil || reg.TaskProxy.EncryptedProxyURL == "" {
+			return err
+		}
+		var failure *RegistrationError
+		var wire *ConnectionFailure
+		if !retried && (resp == nil || resp.StatusCode == http.StatusOK) &&
+			errors.As(err, &wire) && errors.As(err, &failure) && failure.Code == "muse_proxy_timeout" {
+			// A redirect, response headers or partial body binds the navigation
+			// to the original route. Never replay a redirect URL directly.
+			untouched := resp == nil && !wire.redirected && len(wire.Phases) > 0
+			for _, phase := range wire.Phases {
+				if phase.Stage == "headers" || phase.Stage == "body" {
+					untouched = false
+				}
+			}
+			if !untouched {
+				backups = nil
+			}
+			if !waitForProxyRotation(ctx) {
+				return ctx.Err()
+			}
+			retried = true
+			if untouched && !reg.savedLogin && reg.WaterfallID == "" && !reg.OTPSendAttempted && r.rotateSID(reg, "home_timeout") {
+				reg.step("home_sid_retry")
+			} else {
+				reg.step("home_retry")
+			}
+			continue
+		}
+		if resp != nil || len(backups) == 0 || !failedProxyDial(err) {
+			return err
+		}
+		next := backups[0]
+		backups = backups[1:]
+		if next.EncryptedProxyURL == "" {
+			return err
+		}
+		from, to := r.applyProxySwitch(reg, next)
+		if switched != nil {
+			switched(from, to, err)
+		}
+	}
+	reg.Cookies = seedRegistrationCookies(reg.Cookies)
+	reg.step("home")
+	reg.homeReady = true
+	return nil
+}
+
+func (r *Registrar) openHome(ctx context.Context, reg *RegistrationState, backups []TaskProxy, switched func(TaskProxy, TaskProxy, error)) error {
+	if err := r.PreflightHome(ctx, reg, backups, switched); err != nil {
+		return err
+	}
+	reg.homeReady = false
+	return ctx.Err()
+}
+
 // Start performs GET /, restart and send-otp. The email provider must have
 // resolved reg.Email/Mailbox before this call.
 func (r *Registrar) Start(ctx context.Context, reg *RegistrationState, email string, log func(string)) (*RegisterStartResult, error) {
@@ -633,34 +705,22 @@ func (r *Registrar) Start(ctx context.Context, reg *RegistrationState, email str
 // StartWithFallback can change the route only before the first response to the
 // initial page GET. No account state, POST or access decision is ever replayed.
 func (r *Registrar) StartWithFallback(ctx context.Context, reg *RegistrationState, email string, log func(string), backups []TaskProxy, switched func(TaskProxy, TaskProxy, error)) (*RegisterStartResult, error) {
+	count, err := r.PrepareRegistration(ctx, reg, email, log, backups, switched)
+	if err != nil {
+		return nil, err
+	}
+	return r.SendOTP(ctx, reg, count, log)
+}
+
+// PrepareRegistration opens the site and initializes auth, without sending a code.
+func (r *Registrar) PrepareRegistration(ctx context.Context, reg *RegistrationState, email string, log func(string), backups []TaskProxy, switched func(TaskProxy, TaskProxy, error)) (int, error) {
 	reg.Email = strings.TrimSpace(email)
 	if log == nil {
 		log = func(string) {}
 	}
-	for {
-		resp, body, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/", "html", nil, nil)
-		if err == nil {
-			if resp.StatusCode != http.StatusOK {
-				return nil, startHTTPError(resp, body, "muse_home_failed")
-			}
-			break
-		}
-		if resp != nil || ctx.Err() != nil || len(backups) == 0 || reg.TaskProxy == nil ||
-			reg.TaskProxy.EncryptedProxyURL == "" || !failedProxyDial(err) {
-			return nil, err
-		}
-		next := backups[0]
-		backups = backups[1:]
-		if next.EncryptedProxyURL == "" {
-			return nil, err
-		}
-		from, to := r.applyProxySwitch(reg, next)
-		if switched != nil {
-			switched(from, to, err)
-		}
+	if err := r.openHome(ctx, reg, backups, switched); err != nil {
+		return 0, err
 	}
-	reg.Cookies = seedRegistrationCookies(reg.Cookies)
-	reg.step("home")
 	log("open_home OK")
 
 	reg.WaterfallID = uuid.NewString()
@@ -668,15 +728,15 @@ func (r *Registrar) StartWithFallback(ctx context.Context, reg *RegistrationStat
 		"X-Hatch-Waterfall-Id": reg.WaterfallID,
 	})
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	if restartResp.StatusCode != http.StatusCreated {
-		return nil, startHTTPError(restartResp, restartBody, "muse_restart_failed")
+		return 0, startHTTPError(restartResp, restartBody, "muse_restart_failed")
 	}
 	restartData := r.jsonBody(restartBody)
 	reg.CSRFToken = strField(restartData, "csrf_token")
 	if !validResponse(restartData) || strings.TrimSpace(reg.CSRFToken) == "" {
-		return nil, regErr(http.StatusBadGateway, "muse_restart_invalid", "restart 未返回 csrf_token", false).withResponse(restartResp, restartBody)
+		return 0, regErr(http.StatusBadGateway, "muse_restart_invalid", "restart 未返回 csrf_token", false).withResponse(restartResp, restartBody)
 	}
 	savedCount := len(asList(restartData["saved_accounts"]))
 	reg.step("auth_ready")
@@ -688,6 +748,13 @@ func (r *Registrar) StartWithFallback(ctx context.Context, reg *RegistrationStat
 		r.caaRegistrationStart(ctx, reg, log)
 	}
 
+	return savedCount, nil
+}
+
+func (r *Registrar) SendOTP(ctx context.Context, reg *RegistrationState, savedCount int, log func(string)) (*RegisterStartResult, error) {
+	if log == nil {
+		log = func(string) {}
+	}
 	startResult, err := r.sendOTP(ctx, reg, log)
 	if err != nil {
 		return nil, err
@@ -781,7 +848,12 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 		return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "验证码确认响应无效", false).withResponse(resp, data)
 	}
 	session := asMap(confirmData["auth_meta_session"])
-	if len(session) > 0 || reg.HasMuseAccount || reg.Existing || reg.Flow == "login" {
+	if len(session) > 0 {
+		if err := reg.captureLogin(confirmData); err != nil {
+			return nil, err.withResponse(resp, data)
+		}
+	}
+	if reg.HasMuseAccount || reg.Existing || reg.Flow == "login" {
 		return nil, regErr(http.StatusConflict, "already_registered", "此邮箱已有账号，已停止注册", true).withResponse(resp, data)
 	}
 	if state := strField(confirmData, "registration_state"); state != "completion_required" {

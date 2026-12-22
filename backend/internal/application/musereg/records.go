@@ -14,6 +14,7 @@ import (
 )
 
 type recordStore interface {
+	ReconcileUnregisteredGmail(context.Context) error
 	RegistrationResults(context.Context, uint64, []string) (map[string]string, error)
 	FinishWithRecord(context.Context, account.AuthSession, string, account.MuseRecordUpdate) error
 	CreateRecords(context.Context, []account.MuseRegistrationRecord) error
@@ -30,6 +31,7 @@ type RecordView struct {
 	Email        string                         `json:"email"`
 	Target       string                         `json:"target,omitempty"`
 	Proxy        string                         `json:"proxy"`
+	LoginOnly    bool                           `json:"loginOnly,omitempty"`
 	Batch        bool                           `json:"batch"`
 	Status       string                         `json:"status"`
 	Result       string                         `json:"result,omitempty"`
@@ -180,7 +182,7 @@ func terminalRecord(p *sessionPayload) account.MuseRecordUpdate {
 	if p.RecordID == "" || !terminal(p.Status) {
 		return account.MuseRecordUpdate{}
 	}
-	change := account.MuseRecordUpdate{Finish: true}
+	change := account.MuseRecordUpdate{Finish: true, LoginOnly: p.LoginApproved}
 	if p.Status == "failed" {
 		change.Event.Phases = p.failedPhases
 	}
@@ -203,7 +205,7 @@ func terminalRecord(p *sessionPayload) account.MuseRecordUpdate {
 		}
 	case p.Status == "cancelled":
 		step, change.Result = "cancelled", "cancelled"
-	case p.Status != "done" || (p.AccountID == 0 && p.RegistrationResult != ""):
+	case p.Status != "done" || (p.RegistrationResult != "" && p.RegistrationResult != "success"):
 		change.Result, step = p.RegistrationResult, p.RegistrationResult
 		if p.Status == "done" && p.FollowUp != nil {
 			step = "rebind_skipped"
@@ -222,7 +224,7 @@ func (s *Service) recordView(row account.MuseRegistrationRecord) (RecordView, er
 	if err != nil {
 		return RecordView{}, err
 	}
-	v := RecordView{ID: row.ID, Email: email, Batch: row.Batch, Proxy: row.GroupName, Status: row.Status, Result: row.Result, AccountID: row.AccountID,
+	v := RecordView{ID: row.ID, Email: email, Batch: row.Batch, LoginOnly: row.LoginOnly, Proxy: row.GroupName, Status: row.Status, Result: row.Result, AccountID: row.AccountID,
 		CreatedAt: row.CreatedAt, FinishedAt: row.FinishedAt, LastStep: row.LastStep, ErrorMessage: failureMessage(row.ErrorCode, row.UpstreamStatus)}
 	if v.ErrorMessage != "" {
 		v.ErrorCode = row.ErrorCode

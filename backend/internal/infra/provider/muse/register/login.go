@@ -67,18 +67,22 @@ func savedLoginMatch(items []any, email, accountID string) string {
 // StartLogin opens the Muse auth flow and sends an OTP to an existing email.
 // It deliberately does not emit registration funnel telemetry.
 func (r *Registrar) StartLogin(ctx context.Context, reg *RegistrationState, email string, log func(string)) (*RegisterStartResult, error) {
+	count, err := r.PrepareLogin(ctx, reg, email, log)
+	if err != nil {
+		return nil, err
+	}
+	return r.SendOTP(ctx, reg, count, log)
+}
+
+// PrepareLogin never submits an OTP request or starts a registration.
+func (r *Registrar) PrepareLogin(ctx context.Context, reg *RegistrationState, email string, log func(string)) (int, error) {
 	reg.Email = strings.TrimSpace(email)
 	if log == nil {
 		log = func(string) {}
 	}
-	homeResp, homeBody, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/", "html", nil, nil)
-	if err != nil {
-		return nil, err
+	if err := r.openHome(ctx, reg, nil, nil); err != nil {
+		return 0, err
 	}
-	if homeResp.StatusCode != http.StatusOK {
-		return nil, regErr(homeResp.StatusCode, "muse_home_failed", fmt.Sprintf("muse.ai 首页返回 HTTP %d", homeResp.StatusCode), false).withResponse(homeResp, homeBody)
-	}
-	reg.Cookies = seedRegistrationCookies(reg.Cookies)
 	log("open_home OK")
 
 	reg.WaterfallID = uuid.NewString()
@@ -86,32 +90,28 @@ func (r *Registrar) StartLogin(ctx context.Context, reg *RegistrationState, emai
 		"X-Hatch-Waterfall-Id": reg.WaterfallID,
 	})
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	if restartResp.StatusCode != http.StatusCreated {
-		return nil, regErr(restartResp.StatusCode, "muse_restart_failed", "上游请求未成功", false).withResponse(restartResp, restartBody)
+		return 0, regErr(restartResp.StatusCode, "muse_restart_failed", "上游请求未成功", false).withResponse(restartResp, restartBody)
 	}
 	restartData := r.jsonBody(restartBody)
 	reg.CSRFToken = strField(restartData, "csrf_token")
 	if !validResponse(restartData) || strings.TrimSpace(reg.CSRFToken) == "" {
-		return nil, regErr(http.StatusBadGateway, "muse_restart_invalid", "restart 未返回 csrf_token", false).withResponse(restartResp, restartBody)
+		return 0, regErr(http.StatusBadGateway, "muse_restart_invalid", "restart 未返回 csrf_token", false).withResponse(restartResp, restartBody)
 	}
 	saved := asList(restartData["saved_accounts"])
 	if reg.savedLogin {
 		reg.SavedLoginID = savedLoginMatch(saved, reg.Email, reg.FrlAccountID)
 		if reg.SavedLoginID == "" {
-			return nil, regErr(http.StatusConflict, "saved_account_unavailable", "无法唯一匹配已保存账号，请改用邮箱登录", false).withResponse(restartResp, restartBody)
+			return 0, regErr(http.StatusConflict, "saved_account_unavailable", "无法唯一匹配已保存账号，请改用邮箱登录", false).withResponse(restartResp, restartBody)
 		}
 	}
+	reg.step("auth_ready")
 	savedCount := len(saved)
 	log(fmt.Sprintf("restart OK（saved_accounts=%d）", savedCount))
 
-	startResult, err := r.sendOTP(ctx, reg, log)
-	if err != nil {
-		return nil, err
-	}
-	startResult.SavedAccountsCount = savedCount
-	return startResult, nil
+	return savedCount, nil
 }
 
 // ConfirmLogin verifies the OTP for an existing account and refreshes its
@@ -141,20 +141,44 @@ func (r *Registrar) ConfirmLogin(ctx context.Context, reg *RegistrationState, co
 	if !validResponse(confirmData) {
 		return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "验证码确认响应无效", false).withResponse(resp, data)
 	}
-	session := asMap(confirmData["auth_meta_session"])
 	if confirmData["registration_state"] == "completion_required" && confirmData["auth_meta_session"] == nil {
+		// This classification can release a pool address. Do not infer it
+		// from an ambiguous or internally contradictory confirmation.
+		if (confirmData["has_muse_account"] != nil && confirmData["has_muse_account"] != false) ||
+			(confirmData["flow"] != nil && confirmData["flow"] != "register") {
+			return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "登录确认结果冲突", false).withResponse(resp, data)
+		}
 		return nil, regErr(http.StatusConflict, "muse_account_not_found", "该邮箱尚未注册 Muse 账号，请使用注册功能", true).withResponse(resp, data)
 	}
-	if !validResponse(session) || confirmData["registration_state"] == "completion_required" {
-		return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "登录确认结果无效", false).withResponse(resp, data)
-	}
-	reg.Existing = true
-	reg.FrlAccessToken = strings.TrimSpace(strField(session, "frl_access_token"))
-	reg.FrlAccountID = strField(session, "frl_account_id")
-	if reg.FrlAccessToken == "" {
-		return nil, regErr(http.StatusBadGateway, "muse_login_no_frl", "登录响应缺少 frl_access_token", false).withResponse(resp, data)
+	if err := reg.captureLogin(confirmData); err != nil {
+		return nil, err.withResponse(resp, data)
 	}
 	log(fmt.Sprintf("confirm-otp OK（登录已有账号 frl_account_id=%s）", reg.FrlAccountID))
+	return r.FinishLogin(ctx, reg, log)
+}
+
+// A registration may first learn that the address already exists at OTP
+// confirmation. Keep the verified session without bootstrapping it yet.
+func (reg *RegistrationState) captureLogin(confirmData map[string]any) *RegistrationError {
+	session := asMap(confirmData["auth_meta_session"])
+	if !validResponse(session) || confirmData["registration_state"] == "completion_required" {
+		return regErr(http.StatusBadGateway, "muse_confirm_unexpected", "登录确认结果无效", false)
+	}
+	token := strings.TrimSpace(strField(session, "frl_access_token"))
+	if token == "" {
+		return regErr(http.StatusBadGateway, "muse_login_no_frl", "登录响应缺少 frl_access_token", false)
+	}
+	reg.Existing = true
+	reg.FrlAccessToken = token
+	reg.FrlAccountID = strField(session, "frl_account_id")
+	return nil
+}
+
+// FinishLogin resumes a verified OTP without submitting it a second time.
+func (r *Registrar) FinishLogin(ctx context.Context, reg *RegistrationState, log func(string)) (*RegistrationResult, error) {
+	if !reg.Existing || reg.FrlAccessToken == "" {
+		return nil, regErr(http.StatusConflict, "muse_login_no_frl", "缺少已验证的登录会话", false)
+	}
 	if reg.SavedLoginID == "" {
 		if err := r.bootstrapSession(ctx, reg, log); err != nil {
 			return nil, err

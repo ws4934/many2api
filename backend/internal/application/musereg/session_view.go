@@ -119,7 +119,7 @@ var errorMessages = map[string]string{
 	"accountscenter_add_failed":       "未能添加新邮箱",
 	"accountscenter_verify_failed":    "新邮箱验证失败",
 	"accountscenter_delete_failed":    "未能移除原邮箱，请核对绑定状态",
-	"already_registered":              "邮箱已有 Muse 账号，已停止注册和自动换绑，请使用重新登录",
+	"already_registered":              "邮箱已有 Muse 账号，已停止注册。可在邮箱池中登录复查",
 	"followup_failed":                 "账号已保存，自动换绑未完成，请核对邮箱后单独换绑",
 	"interrupted":                     "操作被中断，结果尚未确认，请先核对账号和邮箱状态",
 	"pool_conflict":                   "邮箱占用已变化，请核对实际绑定状态",
@@ -183,7 +183,7 @@ func (p *sessionPayload) stripPrivateData() {
 	}
 
 	summary := sessionPayload{
-		revision: p.revision, Binding: p.Binding, RegistrationResult: p.RegistrationResult,
+		revision: p.revision, Binding: p.Binding, Startup: p.Startup, RegistrationResult: p.RegistrationResult,
 		Kind: p.Kind, Status: p.Status, AccountID: p.AccountID, EmailProvider: p.EmailProvider,
 		Reg:       &museregister.RegistrationState{Email: p.Reg.Email},
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, Events: p.Events, ErrorCode: p.ErrorCode, Upstream: p.Upstream,
@@ -205,7 +205,7 @@ func (p *sessionPayload) stripPrivateData() {
 
 func (p *sessionPayload) recordEvent() {
 	state := p.Status
-	if state == "done" && p.Kind == "register" && p.AccountID == 0 && p.RegistrationResult != "" {
+	if state == "done" && p.RegistrationResult != "" && p.RegistrationResult != "success" {
 		state = p.RegistrationResult
 	}
 	if state == "awaiting_otp" && p.ManualFallback {
@@ -230,7 +230,11 @@ func (p *sessionPayload) recordEvent() {
 func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) SessionView {
 	logs := make([]string, 0, len(p.Events))
 	for _, event := range p.Events {
-		if label := eventLabels[event.State]; label != "" {
+		state := event.State
+		if state == "failed" && p.ErrorCode == "account_not_found" {
+			state = "account_not_found"
+		}
+		if label := eventLabels[state]; label != "" {
 			if reason := manualReasons[event.Reason]; reason != "" {
 				label += "：" + reason
 			}
@@ -241,7 +245,13 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 	if p.Status == "done" {
 		next = p.NextSessionID
 	}
-	return SessionView{Upstream: p.Upstream, ManualReason: manualReasons[p.ManualReason], ManualFallback: p.ManualFallback && p.Status == "awaiting_otp", RegistrationResult: p.RegistrationResult, MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
+	var startup *StartupTiming
+	if p.Startup != nil {
+		timing := *p.Startup
+		timing.ObservedAt = s.now().UnixMilli()
+		startup = &timing
+	}
+	return SessionView{Startup: startup, Upstream: p.Upstream, ManualReason: manualReasons[p.ManualReason], ManualFallback: p.ManualFallback && p.Status == "awaiting_otp", RegistrationResult: p.RegistrationResult, MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
 		SessionID: session.ID, Kind: p.Kind, AccountID: p.AccountID, State: p.Status,
 		Email: p.Reg.Email, Mailbox: p.Reg.Mailbox, EmailProvider: p.EmailProvider,
 		ExpiresAt: session.ExpiresAt, Logs: logs, Result: p.Result,

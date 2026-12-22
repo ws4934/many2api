@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	accountapp "github.com/chenyme/grok2api/backend/internal/application/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
@@ -194,7 +195,7 @@ func TestUnhealthyHeadIsSkipped(t *testing.T) {
 	}
 }
 
-func TestExistingAccountStopsBeforeLoginOrAutomaticRebind(t *testing.T) {
+func TestExistingAccountRequiresExplicitLoginOrCancel(t *testing.T) {
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/":
@@ -216,12 +217,222 @@ func TestExistingAccountStopsBeforeLoginOrAutomaticRebind(t *testing.T) {
 	if _, err := s.ImportEmailPoolLines(ctx, gmailLines); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Start(ctx, 1, StartInput{AutoRebind: &RebindInput{EmailProvider: "manual", NewEmail: "new@example.org"}}); err == nil || err.Error() != errorMessages["already_registered"] {
-		t.Fatal(err)
+	v, err := s.Start(ctx, 1, StartInput{AutoRebind: &RebindInput{EmailProvider: "manual", NewEmail: "new@example.org"}})
+	if err != nil || v.State != "awaiting_login" {
+		t.Fatal(v, err)
+	}
+	if _, err := s.ContinueLogin(ctx, v.SessionID, 2); !errors.Is(err, ErrSessionForbidden) {
+		t.Fatal("another administrator could approve", err)
+	}
+	if _, err := s.SubmitOTP(ctx, v.SessionID, 1, "123456"); !errors.Is(err, ErrSessionDone) {
+		t.Fatal("OTP bypassed decision", err)
+	}
+	if _, err := s.ResendOTP(ctx, v.SessionID, 1); !errors.Is(err, ErrSessionDone) {
+		t.Fatal("resend bypassed decision", err)
+	}
+	if v, err = s.Cancel(ctx, v.SessionID, 1); err != nil || v.State != "cancelled" {
+		t.Fatal(v, err)
+	}
+	if _, err := s.ContinueLogin(ctx, v.SessionID, 1); !errors.Is(err, ErrSessionDone) {
+		t.Fatal("cancelled login restarted", err)
 	}
 	rows, err := s.ListEmailPool(ctx, "gmail")
 	if err != nil || rows[0].State != "review" {
 		t.Fatal("existing address must not re-enter pool")
+	}
+}
+
+func waitMuseState(t *testing.T, s *Service, id, state string) SessionView {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		v, err := s.Get(t.Context(), id, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.State == state {
+			return v
+		}
+		if terminal(v.State) {
+			t.Fatalf("wanted %s, got %+v", state, v)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for", state)
+	return SessionView{}
+}
+
+func TestSingleRegistrationExistingLogin(t *testing.T) {
+	for _, tc := range []struct {
+		name, destination, result string
+		late                      bool
+	}{
+		{"early", "main_app", "success", false},
+		{"late", "main_app", "success", true},
+		{"pending", "waitlist", "waitlist", false},
+		{"verification", "face_verification", "face", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			var sent, confirmed, bootstrapped atomic.Int32
+			s, changes := registrationFixtureWithOverride(t, tc.destination, func(w http.ResponseWriter, r *http.Request) bool {
+				switch r.URL.Path {
+				case "/api/auth/native/send-otp":
+					sent.Add(1)
+					if tc.late {
+						return false
+					}
+					io.WriteString(w, `{"flow":"login"}`)
+					return true
+				case "/api/auth/native/confirm-otp":
+					confirmed.Add(1)
+					w.Header().Add("Set-Cookie", "hatch_sess=session; Domain=.muse.ai; Path=/; HttpOnly; Secure")
+					io.WriteString(w, `{"auth_meta_session":{"frl_access_token":"token","frl_account_id":"id"}}`)
+					return true
+				case "/bootstrap":
+					bootstrapped.Add(1)
+				case "/", "/api/auth/native/restart", "/access", "/api/session":
+				default:
+					t.Error("unexpected side effect", r.URL.Path)
+				}
+				return false
+			})
+			v, err := s.Start(ctx, 1, StartInput{InviteCodes: []string{"not-used"}, AutoRebind: &RebindInput{EmailProvider: "manual", NewEmail: "new@example.org"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitMuseState(t, s, v.SessionID, "awaiting_login")
+			_, p, err := s.loadSession(ctx, v.SessionID, 1)
+			if err != nil || p.FollowUp != nil || len(p.InviteCodes) != 0 || bootstrapped.Load() != 0 || (!tc.late && confirmed.Load() != 0) {
+				t.Fatal("login or rebind before consent", err)
+			}
+			if _, err := s.ContinueLogin(ctx, v.SessionID, 1); err != nil {
+				t.Fatal(err)
+			}
+			v = waitMuseState(t, s, v.SessionID, "done")
+			if _, err := s.ContinueLogin(ctx, v.SessionID, 1); !errors.Is(err, ErrSessionDone) {
+				t.Fatal("repeated login", err)
+			}
+			if sent.Load() != 1 || confirmed.Load() != 1 || bootstrapped.Load() != 1 || changes.Load() != 0 || v.NextSessionID != "" || v.RegistrationResult != tc.result {
+				t.Fatal("wrong login result or replay", v, sent.Load(), confirmed.Load(), bootstrapped.Load())
+			}
+			report, err := s.RegistrationStats(ctx)
+			if err != nil || report.Totals.Total != 0 {
+				t.Fatal("login counted as registration", report.Totals, err)
+			}
+			record, err := s.Record(ctx, 1, v.SessionID)
+			if err != nil || !record.LoginOnly || record.Status != tc.result {
+				t.Fatal(record, err)
+			}
+			rows, err := s.ListEmailPool(ctx, "gmail")
+			if err != nil || len(rows) != 1 {
+				t.Fatal(err)
+			}
+			if tc.result == "success" {
+				if v.Result == nil || !v.Result.Existing || v.AccountID == 0 || rows[0].AccountID != v.AccountID || rows[0].State != "bound" {
+					t.Fatal("not saved", v)
+				}
+			} else if v.Result != nil || v.AccountID != 0 || rows[0].State != "review" {
+				t.Fatal("saved without access", v)
+			}
+		})
+	}
+}
+
+func TestWaitlistReviewAfterAccessGranted(t *testing.T) {
+	ctx := t.Context()
+	var granted atomic.Bool
+	s, changes := registrationFixtureWithOverride(t, "waitlist", func(w http.ResponseWriter, r *http.Request) bool {
+		if !granted.Load() {
+			return false
+		}
+		switch r.URL.Path {
+		case "/api/auth/native/send-otp":
+			io.WriteString(w, `{"flow":"login"}`)
+		case "/api/auth/native/confirm-otp":
+			w.Header().Add("Set-Cookie", "hatch_sess=active; Domain=.muse.ai; Path=/; HttpOnly; Secure")
+			io.WriteString(w, `{"auth_meta_session":{"frl_access_token":"token","frl_account_id":"id"}}`)
+		case "/access":
+			io.WriteString(w, `{"resolvedDestination":"main_app","status":{"hasHatchAccess":true}}`)
+		case "/", "/api/auth/native/restart", "/bootstrap", "/api/session":
+			return false
+		default:
+			t.Error("unexpected login request", r.URL.Path)
+		}
+		return true
+	})
+	first, _ := awaitRegistration(t, s, StartInput{})
+	rows, err := s.ListEmailPool(ctx, "gmail")
+	if err != nil || first.RegistrationResult != "waitlist" || len(rows) != 1 || rows[0].LastError != "waitlist" {
+		t.Fatal(first, err)
+	}
+	granted.Store(true)
+	mockGmail(t, 200, true)
+	review, record := awaitRegistration(t, s, StartInput{ReviewLogin: true, EmailPoolID: rows[0].ID})
+	if !record.LoginOnly || review.AccountID == 0 || review.Email != first.Email || changes.Load() != 0 {
+		t.Fatal("expected login without email change", review)
+	}
+	original, err := s.Record(ctx, 1, first.SessionID)
+	if err != nil || original.Result != "waitlist" || original.AccountID != 0 {
+		t.Fatal("overwrote original attempt", original, err)
+	}
+	stats, err := s.RegistrationStats(ctx)
+	if err != nil || stats.Totals.Total != 1 || stats.Totals.Waitlisted != 1 {
+		t.Fatal(stats.Totals, err)
+	}
+}
+
+func TestReviewLoginDoesNotReleaseOrRegister(t *testing.T) {
+	ctx := t.Context()
+	var login atomic.Bool
+	s, _ := registrationFixtureWithOverride(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+		switch r.URL.Path {
+		case "/api/auth/native/send-otp":
+			io.WriteString(w, `{"flow":"login"}`)
+			return true
+		case "/api/auth/native/confirm-otp":
+			if !login.Load() {
+				t.Error("batch attempted login")
+			}
+			w.Header().Add("Set-Cookie", "hatch_sess=session; Domain=.muse.ai; Path=/; HttpOnly; Secure")
+			io.WriteString(w, `{"auth_meta_session":{"frl_access_token":"token","frl_account_id":"id"}}`)
+			return true
+		case "/api/auth/native/register-completion":
+			t.Error("review created new account")
+		}
+		return false
+	})
+	rows, err := s.ListEmailPool(ctx, "gmail")
+	if err != nil || len(rows) != 1 {
+		t.Fatal(err)
+	}
+	input := StartInput{ReviewLogin: true, EmailPoolID: rows[0].ID}
+	if _, err := s.Start(ctx, 1, input); err == nil {
+		t.Fatal("claimed an available mailbox")
+	}
+	b, err := s.StartBatch(ctx, 1, BatchInput{UsePool: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = waitBatch(t, s, b.ID)
+	if b.Failed != 1 {
+		t.Fatal(b)
+	}
+	login.Store(true)
+	mockGmail(t, 401, false)
+	if _, err := s.Start(ctx, 1, input); err == nil {
+		t.Fatal("expected mailbox failure")
+	}
+	rows, err = s.ListEmailPool(ctx, "gmail")
+	if err != nil || rows[0].State != "review" {
+		t.Fatal("review address released", err)
+	}
+	mockGmail(t, 200, true)
+	v, record := awaitRegistration(t, s, input)
+	if v.AccountID == 0 || v.Result == nil || !v.Result.Existing || record.AccountID != v.AccountID {
+		t.Fatal(v, record)
+	}
+	if _, err := s.Start(ctx, 1, input); err == nil {
+		t.Fatal("claimed a bound mailbox")
 	}
 }
 
@@ -628,5 +839,108 @@ func TestOmniMailPreflightRollsBackOnlyItsReservation(t *testing.T) {
 	original, err := s.pool.GetPoolEntry(ctx, entry.ID)
 	if err != nil || original.AccountID != id || original.State(s.now()) != "bound" {
 		t.Fatal("original binding changed", err)
+	}
+}
+
+func TestBoundWaitlistReview(t *testing.T) {
+	ctx := t.Context()
+	var granted atomic.Bool
+	s, changes := registrationFixtureWithOverride(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+		switch r.URL.Path {
+		case "/api/auth/native/send-otp":
+			io.WriteString(w, `{"flow":"login"}`)
+		case "/api/auth/native/confirm-otp":
+			w.Header().Add("Set-Cookie", "hatch_sess=fresh; Domain=.muse.ai; Path=/; HttpOnly; Secure")
+			io.WriteString(w, `{"auth_meta_session":{"frl_access_token":"token","frl_account_id":"id"}}`)
+		case "/access":
+			if granted.Load() {
+				return false
+			}
+			io.WriteString(w, `{"resolvedDestination":"waitlist","status":{"hasHatchAccess":false}}`)
+		case "/", "/api/auth/native/restart", "/bootstrap", "/api/session":
+			return false
+		default:
+			t.Error("unexpected request", r.URL.Path)
+		}
+		return true
+	})
+	const owner = "register:prior"
+	entry, err := s.pool.ClaimRegistrationEmail(ctx, "gmail", 0, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.pool.ProtectReservation(ctx, owner, s.now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.accounts.CreateMuseRegistration(ctx, provider.CredentialSeed{
+		Provider: account.ProviderMuse, AuthType: account.AuthTypeOAuth, Email: entry.Email, Name: "fixture", AccessToken: "[]", RefreshToken: "[]",
+		State: map[string]string{"frl_account_id": "id", "bound_email": entry.Email},
+	}, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enabled := false
+	if _, err := s.accounts.BatchUpdate(ctx, account.ProviderMuse, []uint64{id}, accountapp.UpdateInput{Enabled: &enabled}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.openRecords(ctx, 1, reg.TaskProxy{}, []*batchItem{{SessionID: "prior", Email: entry.Email}}, false, s.now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	s.trace(1, "prior", "rebind_skipped", account.MuseRecordUpdate{Result: "waitlist", AccountID: id, Finish: true})
+	check := func(pending bool) {
+		t.Helper()
+		for _, filter := range []string{"", "bound", "waitlist", "reviewable", "available"} {
+			page, err := s.EmailPoolPage(ctx, "gmail", "", filter, entry.ID, 1, 20)
+			want := filter == "" || filter == "bound" || pending && filter != "available"
+			if err != nil || (page.Total == 1) != want || want && (len(page.Items) != 1 || page.Items[0].CanReview != pending || (page.Items[0].LastError == "waitlist") != pending || page.Items[0].State != "bound" || page.Items[0].AccountID != id) {
+				t.Fatal(filter, pending, page, err)
+			}
+		}
+		if err := s.ReleaseEmailPoolEntry(ctx, entry.ID); err == nil {
+			t.Fatal("released bound address")
+		}
+	}
+	check(true)
+	if _, err := s.ClearFinishedRecords(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	input := StartInput{ReviewLogin: true, EmailPoolID: entry.ID}
+	before, _, err := s.accounts.GetCredentialState(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mockGmail(t, 200, false)
+	v, err := s.Start(ctx, 1, input)
+	if err != nil || v.AccountID != id {
+		t.Fatal(v, err)
+	}
+	if _, err = s.Cancel(ctx, v.SessionID, 1); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	mockGmail(t, 200, true)
+	v, r := awaitRegistration(t, s, input)
+	if v.RegistrationResult != "waitlist" || v.AccountID != id || r.Result != "waitlist" || v.Result != nil {
+		t.Fatal(v, r)
+	}
+	check(true)
+	after, _, err := s.accounts.GetCredentialState(ctx, id)
+	if err != nil || snapshotCredential(before) != snapshotCredential(after) {
+		t.Fatal("pending credentials changed", err)
+	}
+	granted.Store(true)
+	mockGmail(t, 200, true)
+	v, r = awaitRegistration(t, s, input)
+	if v.RegistrationResult != "success" || v.AccountID != id || r.AccountID != id || v.Result == nil || v.Result.AccountCreated || !v.Result.Existing || changes.Load() != 0 {
+		t.Fatal(v, r)
+	}
+	check(false)
+	after, _, err = s.accounts.GetCredentialState(ctx, id)
+	if err != nil || after.UserID != "vm-test" || snapshotCredential(before) == snapshotCredential(after) || before.Enabled != after.Enabled {
+		t.Fatal("account not refreshed in place", err)
+	}
+	if _, err = s.Start(ctx, 1, input); err == nil {
+		t.Fatal("accepted a normal bound account")
 	}
 }

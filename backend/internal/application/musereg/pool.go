@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,8 @@ var repositoryErrNotFound = repository.ErrNotFound
 const poolCredentialPrefix = emailpool.CredentialPrefix
 
 type PoolEntryView struct {
+	CanLogin       bool       `json:"canLogin,omitempty"`
+	CanReview      bool       `json:"canReview,omitempty"`
 	ID             uint64     `json:"id"`
 	Kind           string     `json:"kind"`
 	Provider       string     `json:"provider"`
@@ -106,13 +109,29 @@ func poolViews(rows []repository.EmailPoolSummary) []PoolEntryView {
 	for _, row := range rows {
 		item := poolEntryView(row.Entry)
 		item.HasCredential = row.HasCredential
+		pendingBound := item.State == emailpool.Bound && row.Health == emailpool.Bound &&
+			slices.Contains([]string{"waitlist", "age", "face", "checkpoint"}, row.LastError)
+		item.CanReview = row.Kind == emailpool.KindGmail && (row.HasCredential || row.Provider == "manual") && !row.Disabled && row.ReservedUntil == nil &&
+			(pendingBound || item.State == emailpool.Review && row.Health == emailpool.Review)
+		item.CanLogin = item.CanReview || (row.PrimaryBinding && item.State == emailpool.Bound && row.Health == emailpool.Bound &&
+			!row.Disabled && row.ReservedUntil == nil && (row.HasCredential || row.Provider == "manual"))
+		if row.Kind == emailpool.KindDomain {
+			item.CanLogin = !row.Disabled && row.ReservedUntil == nil &&
+				((item.State == emailpool.Review && row.Health == emailpool.Review) ||
+					(row.PrimaryBinding && item.State == emailpool.Bound && row.Health == emailpool.Bound))
+		}
 		items = append(items, item)
 	}
 	return items
 }
 
-func (s *Service) EmailPoolPage(ctx context.Context, kind, search string, page, size int) (PoolPage[PoolEntryView], error) {
-	rows, total, err := s.poolRows(ctx, repository.EmailPoolQuery{Kind: strings.TrimSpace(kind), Search: strings.TrimSpace(search)}, page, size)
+func (s *Service) EmailPoolPage(ctx context.Context, kind, search, filter string, id uint64, page, size int) (PoolPage[PoolEntryView], error) {
+	switch filter {
+	case "", "available", "domain-login", "login", "reviewable", "waitlist", "verification", "review", "bound", "reserved", "unavailable":
+	default:
+		return PoolPage[PoolEntryView]{}, InputError("无效的邮箱状态")
+	}
+	rows, total, err := s.poolRows(ctx, repository.EmailPoolQuery{Kind: strings.TrimSpace(kind), Search: strings.TrimSpace(search), Filter: filter, ID: id}, page, size)
 	return PoolPage[PoolEntryView]{Items: poolViews(rows), Total: total, Page: page, PageSize: size}, err
 }
 
