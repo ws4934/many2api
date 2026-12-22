@@ -49,6 +49,7 @@ var schemaModels = []any{
 	&runtimeSettingsModel{},
 	&emailPoolEntryModel{},
 	&museTaskModel{},
+	&museStartModel{},
 	&museRegistrationSampleModel{},
 	&museRegistrationArchiveModel{},
 	&museRegistrationRecordModel{},

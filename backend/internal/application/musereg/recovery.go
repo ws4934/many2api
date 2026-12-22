@@ -281,7 +281,10 @@ func (s *Service) continueRebind(id string, adminID uint64) {
 	}
 	p.FollowUp.recordID = id
 	p.FollowUp.registrationAffinity = p.Reg.EgressAffinity
-	_, err = s.startRebind(ctx, adminID, *p.FollowUp, p.NextSessionID, p.Reg.TaskProxy)
+	intent := startIntent{kind: "followup", id: p.NextSessionID, accountID: p.AccountID, params: p.FollowUp}
+	_, err = s.startSingle(ctx, adminID, intent, func(childID string) (SessionView, error) {
+		return s.startRebind(ctx, adminID, *p.FollowUp, childID, p.Reg.TaskProxy)
+	})
 	if err != nil {
 		p.failProvider(err, "followup_failed")
 	} else {

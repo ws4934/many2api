@@ -146,6 +146,9 @@ func (r *MuseTaskStore) Delete(ctx context.Context, id string) error {
 // compare-and-swap still precedes every non-repeatable external operation.
 func (r *MuseTaskStore) Due(ctx context.Context, now time.Time, running []string) ([]account.AuthSession, error) {
 	db := r.db.db.WithContext(ctx)
+	if err := db.Where("expires_at<=? AND NOT EXISTS (SELECT 1 FROM muse_tasks t WHERE t.id=muse_task_starts.task_id AND t.finished=false)", now).Delete(&museStartModel{}).Error; err != nil {
+		return nil, err
+	}
 	if err := db.Where("finished=true AND expires_at<=? AND (summary_until IS NULL OR summary_until<=?)", now, now).Delete(&museTaskModel{}).Error; err != nil {
 		return nil, err
 	}

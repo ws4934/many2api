@@ -1,8 +1,9 @@
+import { beginStart } from "./start-request";
 import { useQuery } from "@tanstack/react-query";
 
 import { isConnectionPhases, type ConnectionPhase } from "@/shared/api/connection";
 import { ApiError, apiRequest } from "@/shared/api/client";
-import { createPaginatedDecoder, createObjectDecoder, createValidatedDecoder, hasShape, isArrayOf, isBoolean, isNumber, isOneOf, isOptional, isString } from "@/shared/api/decoder";
+import { type ApiDecoder, createPaginatedDecoder, createObjectDecoder, createValidatedDecoder, hasShape, isArrayOf, isBoolean, isNumber, isOneOf, isOptional, isString } from "@/shared/api/decoder";
 
 export type RebindProvider = "manual" | "omnimail" | "icloud";
 
@@ -328,8 +329,25 @@ export function completeGmailOAuth(callbackUrl: string): Promise<MuseEmailPoolEn
   return apiRequest("/api/admin/v1/muse/email-pool/oauth/gmail/complete", { method: "POST", retryAuth: false, body: { callbackUrl } }, decodeGmailOAuthEntry);
 }
 
+async function startTask<T>(scope: string, path: string, body: object, decode: ApiDecoder<T>) {
+  const request = beginStart(scope);
+  try {
+    const result = await apiRequest(path, {
+      method: "POST", retryAuth: false, body, headers: { "Idempotency-Key": request.key },
+    }, decode);
+    request.finish();
+    return result;
+  } catch (error) {
+    // Keep the token on lost, malformed, or still-pending responses.
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.code !== "museStartPending") {
+      request.finish();
+    }
+    throw error;
+  }
+}
+
 export function startMuseBatch(input: MuseBatchInput): Promise<MuseBatchDTO> {
-  return apiRequest("/api/admin/v1/muse/batches", { method: "POST", retryAuth: false, body: input }, decodeBatch);
+  return startTask("batch", "/api/admin/v1/muse/batches", input, decodeBatch);
 }
 
 export function getMuseBatch(batchId: string, signal?: AbortSignal): Promise<MuseBatchDTO> {
@@ -361,11 +379,11 @@ export function useOmniMailDomains(enabled: boolean) {
 }
 
 export function startMuseRegistration(input: MuseRegistrationStartInput): Promise<MuseRegistrationSessionDTO> {
-  return apiRequest("/api/admin/v1/muse/registrations", { method: "POST", retryAuth: false, body: { ...input, asyncStart: true } }, decodeSession);
+  return startTask("register", "/api/admin/v1/muse/registrations", { ...input, asyncStart: true }, decodeSession);
 }
 
 export function startMuseRebind(input: MuseRebindInput): Promise<MuseRegistrationSessionDTO> {
-  return apiRequest("/api/admin/v1/muse/registrations/rebind", { method: "POST", retryAuth: false, body: { ...input, asyncStart: true } }, decodeSession);
+  return startTask("rebind:" + input.accountId, "/api/admin/v1/muse/registrations/rebind", { ...input, asyncStart: true }, decodeSession);
 }
 
 export type MuseBinding = {
@@ -398,7 +416,7 @@ const decodeInviteRedeemView = createObjectDecoder<MuseInviteRedeemViewDTO>("mus
 });
 
 export function startMuseLogin(input: MuseLoginInput): Promise<MuseRegistrationSessionDTO> {
-  return apiRequest("/api/admin/v1/muse/logins", { method: "POST", retryAuth: false, body: { ...input, asyncStart: true } }, decodeSession);
+  return startTask("accountId" in input ? "account:" + input.accountId : "login", "/api/admin/v1/muse/logins", { ...input, asyncStart: true }, decodeSession);
 }
 
 export function getMuseLogin(sessionId: string, signal?: AbortSignal): Promise<MuseRegistrationSessionDTO> {

@@ -6,22 +6,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 	settingsdomain "github.com/chenyme/grok2api/backend/internal/domain/settings"
 	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
 )
 
-// StartLogin accepts either one domain address or an existing local account.
-// It never runs registration-completion, accept-tos or invite redemption.
-func (s *Service) StartLogin(ctx context.Context, adminID uint64, input LoginInput) (SessionView, error) {
-	if adminID == 0 {
-		return SessionView{}, ErrSessionForbidden
-	}
-	if input.Email != "" {
-		return s.startDomainLogin(ctx, adminID, input)
-	}
+// Account reauthentication never calls registration-only operations.
+func (s *Service) startAccountLogin(ctx context.Context, adminID uint64, input LoginInput, sessionID string) (SessionView, error) {
 	ctx, cancel := context.WithTimeout(ctx, registrationStartBudget)
 	defer cancel()
 	cfg, registrar := s.snapshot()
@@ -58,7 +49,7 @@ func (s *Service) StartLogin(ctx context.Context, adminID uint64, input LoginInp
 	if region == "" {
 		region = cfg.DefaultRegion
 	}
-	sessionID := uuid.NewString()
+
 	egressNodeID := input.EgressNodeID
 	if egressNodeID == 0 {
 		egressNodeID = credential.EgressNodeID

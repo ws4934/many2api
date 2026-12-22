@@ -39,12 +39,6 @@ func (s *Service) OmniMailDomains(ctx context.Context) (OmniMailDomainOptions, e
 	return OmniMailDomainOptions{Domains: domains, DefaultDomain: strings.ToLower(strings.TrimSpace(cfg.OmniMailDomain))}, nil
 }
 
-// StartRebind creates a rebind session for an existing Muse account: it adds
-// the new email via Accounts Center and waits for the OTP.
-func (s *Service) StartRebind(ctx context.Context, adminID uint64, input RebindInput) (SessionView, error) {
-	return s.startRebind(ctx, adminID, input, uuid.NewString(), nil)
-}
-
 func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindInput, sessionID string, taskProxy *museregister.TaskProxy) (SessionView, error) {
 	if adminID == 0 {
 		return SessionView{}, ErrSessionForbidden

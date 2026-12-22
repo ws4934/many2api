@@ -372,3 +372,18 @@ func TestSelectMetaAccountRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestStartEndpointsValidateRequestKeyBeforeDispatch(t *testing.T) {
+	router := gin.New()
+	router.Use(func(c *gin.Context) { c.Set(middleware.AdminKey, admin.Admin{ID: 1}) })
+	NewHandler(museregapp.NewService(nil, nil, nil, nil, nil, nil, museregapp.Config{})).Register(router.Group(""))
+	for _, path := range []string{"registrations", "registrations/rebind", "logins", "batches"} {
+		req := httptest.NewRequest(http.MethodPost, "/muse/"+path, strings.NewReader(`{"asyncStart":true}`))
+		req.Header.Set("Idempotency-Key", "invalid key")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "请求标识") {
+			t.Fatal(path, rec.Code, rec.Body.String())
+		}
+	}
+}

@@ -64,6 +64,8 @@ type Config struct {
 }
 
 type StartInput struct {
+	RequestID       string `json:"-"`
+	taskID          string
 	AsyncStart      bool         `json:"asyncStart,omitempty"`
 	domainLogin     bool         // Only the single-address login endpoint sets this.
 	Email           string       `json:"email,omitempty"`
@@ -86,6 +88,7 @@ type StartInput struct {
 }
 
 type LoginInput struct {
+	RequestID      string `json:"-"`
 	AsyncStart     bool   `json:"asyncStart,omitempty"`
 	Email          string `json:"email,omitempty"`
 	ProxyProfileID uint64 `json:"proxyProfileId,string,omitempty"`
@@ -122,9 +125,10 @@ type InviteRedeemView struct {
 }
 
 type RebindInput struct {
-	AsyncStart           bool  `json:"asyncStart,omitempty"`
-	DeleteOld            *bool `json:"deleteOld,omitempty"`
-	LegacyDeleteOld      *bool `json:"delete_old,omitempty"`
+	RequestID            string `json:"-"`
+	AsyncStart           bool   `json:"asyncStart,omitempty"`
+	DeleteOld            *bool  `json:"deleteOld,omitempty"`
+	LegacyDeleteOld      *bool  `json:"delete_old,omitempty"`
 	recordID             string
 	registrationAffinity string
 	AccountID            uint64 `json:"accountId"`

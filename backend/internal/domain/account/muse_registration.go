@@ -161,3 +161,10 @@ type MuseBindingCommit struct {
 	EncryptedState, EncryptedPrimary, EncryptedRefresh string
 	ExpiresAt                                          time.Time
 }
+
+// MuseStartClaim deduplicates a request separately from its active resource.
+type MuseStartClaim struct {
+	AdminID                    uint64
+	TaskID, Key, Scope, Intent string
+	Now, HoldUntil             time.Time
+}

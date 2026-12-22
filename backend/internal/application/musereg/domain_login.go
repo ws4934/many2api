@@ -26,7 +26,7 @@ func (s *Service) startDomainLogin(ctx context.Context, adminID uint64, in Login
 	if mode != "auto" && mode != "manual" && mode != "omnimail" {
 		return SessionView{}, InputError("不支持的登录验证码渠道")
 	}
-	return s.Start(ctx, adminID, StartInput{domainLogin: true, AsyncStart: in.AsyncStart, ReviewLogin: true, Email: email, EmailProvider: mode, ProxyProfileID: in.ProxyProfileID})
+	return s.Start(ctx, adminID, StartInput{domainLogin: true, RequestID: in.RequestID, AsyncStart: in.AsyncStart, ReviewLogin: true, Email: email, EmailProvider: mode, ProxyProfileID: in.ProxyProfileID})
 }
 
 func (s *Service) loginProvider(ctx context.Context, cfg Config, mode, email string) (emailprovider.Provider, error) {

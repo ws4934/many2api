@@ -30,6 +30,7 @@ func batchLimit(cfg Config) int {
 }
 
 type BatchInput struct {
+	RequestID       string   `json:"-"`
 	Lines           []string `json:"lines"`
 	Emails          []string `json:"emails"`
 	EmailsText      string   `json:"emailsText"`
@@ -154,7 +155,7 @@ func parseBatchLine(line string) (mailInput, error) {
 	return mailInput{Email: email, Provider: emailpool.KindGmail, Credential: strings.Join(credParts, "----")}, nil
 }
 
-func (s *Service) StartBatch(ctx context.Context, adminID uint64, input BatchInput) (BatchView, error) {
+func (s *Service) startBatch(ctx context.Context, adminID uint64, input BatchInput, batchID string) (BatchView, error) {
 	if adminID == 0 {
 		return BatchView{}, ErrSessionForbidden
 	}
@@ -169,7 +170,7 @@ func (s *Service) StartBatch(ctx context.Context, adminID uint64, input BatchInp
 	}
 
 	limit := batchLimit(cfg)
-	batchID := uuid.NewString()
+
 	items := make([]*batchItem, 0)
 	if input.UsePool {
 		if s.pool == nil {

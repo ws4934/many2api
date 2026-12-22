@@ -86,6 +86,10 @@ func (h *Handler) writeSession(c *gin.Context, status int, view museregapp.Sessi
 	switch {
 	case errors.As(err, &startErr):
 		response.ErrorWithDetails(c, http.StatusBadGateway, "museRegistrationStartFailed", startErr.Error(), startErr.Details())
+	case errors.Is(err, museregapp.ErrStartPending):
+		response.Error(c, http.StatusConflict, "museStartPending", err.Error())
+	case errors.Is(err, museregapp.ErrStartConflict):
+		response.Error(c, http.StatusConflict, "museStartConflict", err.Error())
 	case errors.Is(err, museregapp.ErrTaskProxy):
 		response.Error(c, http.StatusBadGateway, "museProxyFailed", museregapp.ErrTaskProxy.Message)
 	case errors.Is(err, museregapp.ErrNewSessionStorage):
@@ -129,6 +133,7 @@ func (h *Handler) start(c *gin.Context, adminID uint64) {
 		response.Error(c, http.StatusBadRequest, "invalidRequest", "请求参数无效")
 		return
 	}
+	input.RequestID = c.GetHeader("Idempotency-Key")
 	view, err := h.service.Start(c.Request.Context(), adminID, input)
 	h.writeSession(c, http.StatusCreated, view, err)
 }
@@ -139,6 +144,7 @@ func (h *Handler) startRebind(c *gin.Context, adminID uint64) {
 		response.Error(c, http.StatusBadRequest, "invalidRequest", "请求参数无效")
 		return
 	}
+	input.RequestID = c.GetHeader("Idempotency-Key")
 	view, err := h.service.StartRebind(c.Request.Context(), adminID, input)
 	h.writeSession(c, http.StatusCreated, view, err)
 }
@@ -149,6 +155,7 @@ func (h *Handler) startLogin(c *gin.Context, adminID uint64) {
 		response.Error(c, http.StatusBadRequest, "invalidRequest", "请求参数无效")
 		return
 	}
+	input.RequestID = c.GetHeader("Idempotency-Key")
 	view, err := h.service.StartLogin(c.Request.Context(), adminID, input)
 	h.writeSession(c, http.StatusCreated, view, err)
 }
@@ -245,6 +252,7 @@ func (h *Handler) startBatch(c *gin.Context, adminID uint64) {
 		response.Error(c, http.StatusBadRequest, "invalidRequest", "请求参数无效")
 		return
 	}
+	input.RequestID = c.GetHeader("Idempotency-Key")
 	view, err := h.service.StartBatch(c.Request.Context(), adminID, input)
 	if err != nil {
 		h.writeSession(c, http.StatusOK, museregapp.SessionView{}, err)

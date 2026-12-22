@@ -18,8 +18,8 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
-// Start creates a registration session, resolves the email address and sends the OTP.
-func (s *Service) Start(ctx context.Context, adminID uint64, input StartInput) (SessionView, error) {
+// startSingleRegistration creates a registration session, resolves the email address and sends the OTP.
+func (s *Service) startSingleRegistration(ctx context.Context, adminID uint64, input StartInput) (SessionView, error) {
 	if adminID == 0 {
 		return SessionView{}, ErrSessionForbidden
 	}
@@ -85,7 +85,10 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 	}
 	taskType := ""
 	if sessionID == "" {
-		sessionID = uuid.NewString()
+		sessionID = input.taskID
+		if sessionID == "" {
+			sessionID = uuid.NewString()
+		}
 		taskType = "register"
 	}
 	usedFor := "register:" + sessionID
