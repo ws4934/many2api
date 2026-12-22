@@ -2,8 +2,10 @@ package register
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -84,6 +86,54 @@ func TestNativeVerificationEvidence(t *testing.T) {
 		got.RecoverVerification("muse_confirm_challenge")
 		if got.Verification != u.Verification {
 			t.Error("lost legacy evidence")
+		}
+	}
+}
+
+func TestWebCheckpointNeedsTypedDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{"problem", 403, `{"type":"checkpointRequired","status":403}`, true},
+		{"no status field", 403, `{"type":"checkpointRequired"}`, true},
+		{"wrapped", 200, `{"type":"checkpointRequired","status":403}`, true},
+		{"no decision", 200, `{"type":"checkpointRequired"}`, false},
+		{"URL only", 403, `{"checkpoint_url":"https://auth.meta.com/checkpoints/123/"}`, false},
+		{"message only", 403, `{"title":"Checkpoint required","type":"denied"}`, false},
+		{"different failure", 403, `{"type":"checkpointRequired","status":500}`, false},
+		{"server failed", 503, `{"type":"checkpointRequired","status":403}`, false},
+		{"throttled", 429, `{"type":"checkpointRequired","status":403}`, false},
+		{"unrelated", 403, `{"payload":{"type":"checkpointRequired","status":403}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			receipt := upstreamResponse(tc.status, []byte(tc.body))
+			receipt.RecoverVerification("muse_accept_tos_failed")
+			if webCheckpoint(tc.status, []byte(tc.body)) != tc.want || (receipt.Verification.Kind == "web") != tc.want {
+				t.Fatal("incorrect classification")
+			}
+		})
+	}
+}
+
+func TestInviteStopsAtWebCheckpoint(t *testing.T) {
+	for _, afterRedeem := range []bool{false, true} {
+		var calls atomic.Int32
+		r := pageTestRegistrar(t, func(w http.ResponseWriter, req *http.Request) {
+			n := calls.Add(1)
+			if afterRedeem && n == 1 {
+				io.WriteString(w, `{"success":true}`)
+				return
+			}
+			w.WriteHeader(403)
+			io.WriteString(w, `{"type":"checkpointRequired","status":403}`)
+		})
+		reg := r.NewRegistration("fixture", "", "", "", TaskProxy{})
+		_, err := r.RedeemInvites(t.Context(), reg, []string{"first", "second"}, nil)
+		if !verificationStop(err) || (!afterRedeem && calls.Load() != 1) || (afterRedeem && calls.Load() != 2) {
+			t.Fatal("continued past checkpoint", calls.Load(), err)
 		}
 	}
 }

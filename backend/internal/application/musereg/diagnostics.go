@@ -159,6 +159,10 @@ const interruptedDispatch = "muse_dispatch_interrupted"
 // Older sessions may have stopped on a valid dispatch or account-selection
 // receipt. Explain the original outcome without replaying or reopening it.
 func receiptCode(code string, reply *museregister.UpstreamResponse) string {
+	if code == "muse_accept_tos_failed" && reply != nil && reply.Source == "POST /api/hatch/accept-tos" &&
+		reply.Verification.Kind == "web" {
+		return "muse_confirm_challenge"
+	}
 	if code == "muse_send_otp_failed" && reply.ConfirmsOTPDispatch() {
 		return interruptedDispatch
 	}

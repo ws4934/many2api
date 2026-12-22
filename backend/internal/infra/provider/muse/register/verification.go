@@ -1,7 +1,10 @@
 package register
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"regexp"
 	"strings"
 )
@@ -78,6 +81,27 @@ func verificationCode(field, value string) Verification {
 		v.Kind = "unknown"
 	}
 	return v
+}
+
+// A Meta problem response can arrive after login, including on a terms
+// submission. Only the typed decision identifies a web checkpoint; a 403,
+// a link, or a message mentioning a checkpoint alone does not.
+func webCheckpoint(status int, body []byte) bool {
+	if status != http.StatusForbidden && (status < 200 || status >= 300 || !bytes.Contains(body, []byte(`"checkpointRequired"`))) {
+		return false
+	}
+	var problem struct {
+		Type   string `json:"type"`
+		Status int    `json:"status"`
+	}
+	return json.Unmarshal(unframeJSON(body), &problem) == nil && problem.Type == "checkpointRequired" &&
+		(problem.Status == http.StatusForbidden || (status == http.StatusForbidden && problem.Status == 0))
+}
+
+// Even a normally optional request must stop the flow on a challenge.
+func verificationStop(err error) bool {
+	var problem *RegistrationError
+	return errors.As(err, &problem) && problem.Code == "muse_confirm_challenge"
 }
 
 // Native challenge responses can predate the diagnostic metadata. Decode

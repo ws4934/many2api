@@ -356,10 +356,12 @@ type InviteRedeemResult struct {
 // RedeemInvites tries invite codes in order and scratches the account's own
 // invite code after a successful redemption.
 func (r *Registrar) RedeemInvites(ctx context.Context, reg *RegistrationState, codes []string, log func(string)) (*InviteRedeemResult, error) {
-	ok, used, reason, tried := r.redeemMany(ctx, reg, codes, log)
-	out := &InviteRedeemResult{Tried: tried, InviteCode: used, Reason: reason}
-	if ok {
-		out.OwnInvite = r.scratchInvite(ctx, reg, log)
+	out, err := r.redeemMany(ctx, reg, codes, log)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	if out.InviteCode != "" {
+		out.OwnInvite, err = r.scratchInvite(ctx, reg)
+	}
+	return out, err
 }

@@ -272,6 +272,9 @@ func (s *Service) recordView(row account.MuseRegistrationRecord) (RecordView, er
 		}
 		if code := receiptCode(v.ErrorCode, v.Upstream); code != v.ErrorCode {
 			v.ErrorCode, v.ErrorMessage = code, failureMessage(code, row.UpstreamStatus)
+			if code == "muse_confirm_challenge" && v.Status == "failed" && v.Result == "failed" {
+				v.Status, v.Result, v.LastStep = "checkpoint", "checkpoint", "checkpoint"
+			}
 		}
 	}
 	// The list does not load the receipt, so it cannot determine delivery.
@@ -287,8 +290,13 @@ func (s *Service) recordView(row account.MuseRegistrationRecord) (RecordView, er
 		}
 		for i := range v.Timeline {
 			event := &v.Timeline[i]
-			if i == len(v.Timeline)-1 && v.ErrorCode == "muse_account_selection_required" && event.Step == "failed" {
-				event.Step, v.LastStep = "account_selection_required", "account_selection_required"
+			if i == len(v.Timeline)-1 && event.Step == "failed" {
+				switch {
+				case v.ErrorCode == "muse_account_selection_required":
+					event.Step, v.LastStep = "account_selection_required", "account_selection_required"
+				case v.Status == "checkpoint" && v.VerificationKind == "web":
+					event.Step = "checkpoint"
+				}
 			}
 			switch event.Step {
 			case "proxy_rotated", "proxy_unavailable":

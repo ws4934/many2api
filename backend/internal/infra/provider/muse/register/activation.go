@@ -203,6 +203,9 @@ func (r *Registrar) accessAfterTerms(ctx context.Context, reg *RegistrationState
 func (r *Registrar) initializeWorkspace(ctx context.Context, reg *RegistrationState, log func(string)) error {
 	reg.step("workspace_initializing")
 	if _, _, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/hatch/stateful-sharing", "json", nil, nil); err != nil {
+		if verificationStop(err) {
+			return err
+		}
 		log("stateful-sharing 未确认")
 	}
 	if err := r.wakeAndReadSession(ctx, reg, log); err != nil {

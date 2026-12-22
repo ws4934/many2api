@@ -170,9 +170,9 @@ func responseReceipt(resp *http.Response, body []byte) *UpstreamResponse {
 	if req := resp.Request; req != nil && req.URL != nil {
 		switch req.URL.Path {
 		case "/api/auth/native/restart", "/api/auth/native/send-otp", "/api/auth/native/saved-account-otp", "/api/auth/native/confirm-otp",
-			"/api/auth/native/select-account", "/api/auth/native/register-completion", "/access", "/access/disclosure", "/access/terms",
+			"/api/auth/native/select-account", "/api/auth/native/register-completion", "/api/auth/save-account", "/access", "/access/disclosure", "/access/terms",
 			"/access/verification", "/access/waitlist", "/access/connections-agreement", "/api/hatch/accept-tos",
-			"/api/session", "/api/hatch/vm/wake", "/api/hatch/token", "/api/hatch/invite":
+			"/api/session", "/api/hatch/stateful-sharing", "/api/hatch/vm/wake", "/api/hatch/token", "/api/hatch/invite", "/api/hatch/invite-code/redeem":
 			u.Source = req.Method + " " + req.URL.Path
 		}
 	}
@@ -200,7 +200,12 @@ func accessReceipt(resp *http.Response, body []byte, raw string) *UpstreamRespon
 
 // Older saved native challenges may still have a body without a subtype.
 func (u *UpstreamResponse) RecoverVerification(code string) {
-	if u != nil && u.Verification.Kind == "" && code == "muse_confirm_challenge" && u.Format == "json" {
+	if u == nil || u.Format != "json" || u.Verification.Kind != "" {
+		return
+	}
+	if webCheckpoint(u.Status, []byte(u.Body)) {
+		u.Verification = Verification{Kind: "web", Field: "type", Value: "checkpointRequired"}
+	} else if code == "muse_confirm_challenge" {
 		u.Verification = nativeVerification(u.Body)
 	}
 }

@@ -612,6 +612,12 @@ func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, targ
 	if readErr != nil {
 		return response, nil, failure(readErr)
 	}
+	// The same Meta security decision can interrupt any business step.
+	// Stop before endpoint-specific HTTP handling can turn it into a
+	// transport, OTP, disclosure or workspace error.
+	if !telemetry && webCheckpoint(response.StatusCode, data) {
+		return response, nil, regErr(http.StatusConflict, "muse_confirm_challenge", "需要在 Meta 网页完成安全验证", false).withResponse(response, data)
+	}
 	if page && r.cfg.FalcoEnabled {
 		if user := parseFalcoUser(string(data)); user != nil {
 			reg.FalcoUser = user
@@ -926,6 +932,9 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	}
 	// save-account is best effort before /access.
 	if _, _, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/auth/save-account", "json", nil, nil); err != nil {
+		if verificationStop(err) {
+			return nil, err
+		}
 		log("save-account 失败: " + err.Error())
 	}
 	// The first snapshot is a precondition, not the registration result.
@@ -1019,11 +1028,14 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	log("invite OK")
 	var attempts []InviteAttempt
 	if len(inviteCodes) > 0 {
-		ok, usedCode, reason, tried := r.redeemMany(ctx, reg, inviteCodes, log)
-		attempts = tried
-		if ok {
+		redemption, err := r.redeemMany(ctx, reg, inviteCodes, log)
+		if err != nil {
+			return nil, err
+		}
+		attempts = redemption.Tried
+		if redemption.InviteCode != "" {
 			reg.step("invite_applied")
-			reg.InviteCode = usedCode
+			reg.InviteCode = redemption.InviteCode
 			// A redemption response is not proof of current product access.
 			if err := r.checkRegistrationAccess(ctx, reg, true); err != nil {
 				if err := r.retryAccessWithSID(ctx, reg, true, err, "geo_blocked"); err != nil {
@@ -1047,7 +1059,10 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 			if reg.Outcome != accountdomain.MuseProduct {
 				return registrationSummary(reg), nil
 			}
-			scratch := r.scratchInvite(ctx, reg, log)
+			scratch, err := r.scratchInvite(ctx, reg)
+			if err != nil {
+				return nil, err
+			}
 			if code := strField(scratch, "code"); code != "" {
 				reg.OwnInviteCode = code
 				reg.OwnInviteMaxUses = intField(scratch, "max_uses")
@@ -1055,7 +1070,7 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 				reg.OwnInviteRemaining = max(reg.OwnInviteMaxUses-reg.OwnInviteUseCount, 0)
 			}
 		} else {
-			log(fmt.Sprintf("邀请码均不可用（最后原因: %s）", reason))
+			log(fmt.Sprintf("邀请码均不可用（最后原因: %s）", redemption.Reason))
 		}
 	}
 	result := registrationSummary(reg)
@@ -1159,7 +1174,7 @@ func (r *Registrar) acceptTOS(ctx context.Context, reg *RegistrationState, log f
 	return nil
 }
 
-func (r *Registrar) redeemMany(ctx context.Context, reg *RegistrationState, codes []string, log func(string)) (bool, string, string, []InviteAttempt) {
+func (r *Registrar) redeemMany(ctx context.Context, reg *RegistrationState, codes []string, log func(string)) (*InviteRedeemResult, error) {
 	if log == nil {
 		log = func(string) {}
 	}
@@ -1173,6 +1188,9 @@ func (r *Registrar) redeemMany(ctx context.Context, reg *RegistrationState, code
 		body, _ := json.Marshal(map[string]any{"code": code, "supportsRedemptionStatus": true})
 		resp, data, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/hatch/invite-code/redeem", "json", body, nil)
 		if err != nil {
+			if verificationStop(err) {
+				return nil, err
+			}
 			tried = append(tried, InviteAttempt{Code: code, Reason: "error:" + err.Error()})
 			lastReason = "error"
 			continue
@@ -1185,7 +1203,7 @@ func (r *Registrar) redeemMany(ctx context.Context, reg *RegistrationState, code
 			}
 			tried = append(tried, InviteAttempt{Code: code, OK: true, Reason: reason})
 			log(fmt.Sprintf("redeem %s OK reason=%s", code, reason))
-			return true, code, reason, tried
+			return &InviteRedeemResult{Tried: tried, InviteCode: code, Reason: reason}, nil
 		}
 		reason := strField(payload, "reason")
 		if reason == "" {
@@ -1201,25 +1219,28 @@ func (r *Registrar) redeemMany(ctx context.Context, reg *RegistrationState, code
 		lastReason = reason
 		log(fmt.Sprintf("redeem %s 失败 reason=%s", code, reason))
 		if reason == "already_redeemed" {
-			return false, "", reason, tried
+			return &InviteRedeemResult{Tried: tried, Reason: reason}, nil
 		}
 		if reason == "used_up" || reason == "invalid" {
 			continue
 		}
 	}
-	return false, "", lastReason, tried
+	return &InviteRedeemResult{Tried: tried, Reason: lastReason}, nil
 }
 
-func (r *Registrar) scratchInvite(ctx context.Context, reg *RegistrationState, log func(string)) map[string]any {
+func (r *Registrar) scratchInvite(ctx context.Context, reg *RegistrationState) (map[string]any, error) {
 	resp, data, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/hatch/invite", "json", nil, nil)
+	if verificationStop(err) {
+		return nil, err
+	}
 	if err != nil || resp.StatusCode != http.StatusOK {
-		return nil
+		return nil, nil
 	}
 	info := r.jsonBody(data)
 	if !validResponse(info) {
-		return nil
+		return nil, nil
 	}
-	return info
+	return info, nil
 }
 
 func asMap(v any) map[string]any {

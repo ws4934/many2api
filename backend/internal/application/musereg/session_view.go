@@ -314,8 +314,13 @@ func (p *sessionPayload) bindingReview() bool {
 
 func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) SessionView {
 	bindingReview := p.bindingReview()
-	code := receiptCode(p.ErrorCode, p.Upstream)
-	status := p.Status
+	reply := p.Upstream.Safe()
+	reply.RecoverVerification(p.ErrorCode)
+	code := receiptCode(p.ErrorCode, reply)
+	status, result := p.Status, p.RegistrationResult
+	if code == "muse_confirm_challenge" && p.ErrorCode != code && p.Status == "failed" {
+		status, result = failureDecision(code)
+	}
 	if status == "reconciling" {
 		code = ""
 	}
@@ -335,7 +340,9 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 			state = "account_not_found"
 		}
 		if label := eventLabels[state]; label != "" {
-			if state == "checkpoint" && p.Upstream != nil && p.Upstream.Verification.Kind == "ccv" {
+			if (state == "checkpoint" || state == "failed" || state == "blocked") && code == "muse_confirm_challenge" && reply != nil && reply.Verification.Kind == "web" {
+				label = "需要在 Meta 完成网页安全验证"
+			} else if state == "checkpoint" && reply != nil && reply.Verification.Kind == "ccv" {
 				label = "需要 CCV 验证，未更新登录凭据"
 			}
 			if state == "proxy_unavailable" {
@@ -370,7 +377,7 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 	if n := len(p.Events); n >= 2 && maskedSetupReceipt(code, p.Upstream, p.Events[n-2].State, p.Events[n-1].State) {
 		message = missingSetupReceipt
 	}
-	return SessionView{Actions: p.actions(), MetaAccounts: choices, BindingReview: bindingReview, Startup: startup, Upstream: p.Upstream, ManualReason: manualReasons[p.ManualReason], ManualFallback: p.ManualFallback && p.Status == "awaiting_otp", RegistrationResult: p.RegistrationResult, MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
+	return SessionView{Actions: p.actions(), MetaAccounts: choices, BindingReview: bindingReview, Startup: startup, Upstream: reply, ManualReason: manualReasons[p.ManualReason], ManualFallback: p.ManualFallback && p.Status == "awaiting_otp", RegistrationResult: result, MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
 		SessionID: session.ID, Kind: p.Kind, AccountID: p.AccountID, State: status,
 		Email: p.Reg.Email, Mailbox: p.Reg.Mailbox, EmailProvider: p.EmailProvider,
 		ExpiresAt: session.ExpiresAt, Logs: logs, Result: p.Result,
