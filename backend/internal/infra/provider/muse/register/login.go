@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 
@@ -248,10 +247,7 @@ func (r *Registrar) loginAccessPage(ctx context.Context, reg *RegistrationState,
 		if err != nil {
 			return accessDocument{}, err
 		}
-		site, err := url.Parse(r.siteURL)
-		final := resp.Request.URL
-		if err == nil && resp.Request.Method == http.MethodGet && samePageOrigin(site, final) &&
-			(final.Path == "/" || final.Path == "/access") {
+		if r.isAccessPage(resp.Request) {
 			page := decodeAccessDocument(resp, body)
 			if !page.missing {
 				return page, nil
@@ -268,18 +264,29 @@ func (r *Registrar) FinishLogin(ctx context.Context, reg *RegistrationState, log
 	}
 	reg.resetAccess()
 	page, err := r.loginAccessPage(ctx, reg, log)
-	if err == nil {
+	// An empty page isn't a refusal. Only the normal workspace check can
+	// confirm access in that case. Never reinterpret an explicit decision.
+	useWorkspace := err == nil && page.missing && (page.receipt.Format == "html" || page.receipt.Format == "empty")
+	if useWorkspace {
+		reg.step("access_unavailable")
+	} else if err == nil {
 		err = page.apply(reg, true)
 	}
-	if err != nil || reg.Outcome != accountdomain.MuseProduct {
+	if err != nil || (!useWorkspace && reg.Outcome != accountdomain.MuseProduct) {
 		var cause *RegistrationError
 		if err != nil && (!errors.As(err, &cause) || cause.Code != "muse_access_failed") {
 			return nil, err
 		}
 		return nil, regErr(http.StatusBadGateway, "muse_login_access_failed", "无法确认账号访问权限，保留原凭据", false).withCause(err)
 	}
-	if err := r.verifiedWorkspace(ctx, reg, ""); err != nil {
+	reply, err := r.verifiedWorkspace(ctx, reg, "")
+	if err != nil {
+		reg.Outcome = accountdomain.MuseFail
 		return nil, regErr(http.StatusBadGateway, "muse_login_session_failed", "无法验证登录会话，保留原凭据", false).withCause(err)
+	}
+	if useWorkspace {
+		reg.Outcome, reg.AccessResponse = accountdomain.MuseProduct, reply
+		reg.step("session_ready")
 	}
 	finalCookies := museCookies(reg.Cookies)
 	result := &RegistrationResult{

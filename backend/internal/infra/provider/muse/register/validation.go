@@ -31,12 +31,21 @@ func decodeAccessDocument(resp *http.Response, body []byte) accessDocument {
 	return accessDocument{destination: dest, status: status, receipt: reply, missing: missing}
 }
 
+func (r *Registrar) isAccessPage(req *http.Request) bool {
+	site, err := url.Parse(r.siteURL)
+	if err != nil || req.Method != http.MethodGet || !samePageOrigin(site, req.URL) {
+		return false
+	}
+	path := strings.TrimSuffix(req.URL.Path, "/")
+	return path == site.Path || path == site.Path+"/access"
+}
+
 func (r *Registrar) fetchAccess(ctx context.Context, reg *RegistrationState) (accessDocument, error) {
 	resp, body, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/access", "html_same", nil, nil)
 	if err != nil {
 		return accessDocument{}, err
 	}
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK || !r.isAccessPage(resp.Request) {
 		return accessDocument{}, regErr(http.StatusBadGateway, "muse_access_failed", "无法读取产品访问状态", false).withResponse(resp, body)
 	}
 	return decodeAccessDocument(resp, body), nil
@@ -129,34 +138,43 @@ func validAccessSnapshot(dest string, status map[string]any) bool {
 	}
 }
 
-func (r *Registrar) readWorkspace(ctx context.Context, reg *RegistrationState) (map[string]any, error) {
-	invalid := regErr(http.StatusBadGateway, "muse_session_failed", "未能确认工作区会话", false)
+type workspaceSnapshot struct {
+	id, name, endpoint string
+	receipt            *UpstreamResponse
+}
 
+func (r *Registrar) readWorkspace(ctx context.Context, reg *RegistrationState) (workspaceSnapshot, error) {
 	resp, data, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/api/session?vm_state=live", "get_json", nil, nil)
+	if err != nil {
+		return workspaceSnapshot{}, err
+	}
+	info := r.jsonBody(data)
+	id := strField(info, "vm_id")
+	if resp.StatusCode != http.StatusOK || !validResponse(info) || strField(info, "status") != "assigned" ||
+		strings.TrimSpace(id) == "" || strings.EqualFold(strings.TrimSpace(strField(info, "vm_state")), "disabled") ||
+		info["hasHatchAccess"] == false || nativeDecision(info) != nil {
+		return workspaceSnapshot{}, regErr(http.StatusBadGateway, "muse_session_failed", "未能确认工作区会话", false).withResponse(resp, data)
+	}
+	return workspaceSnapshot{
+		id:       id,
+		name:     strings.TrimSpace(strField(info, "vm_name")),
+		endpoint: strings.TrimSpace(strField(info, "endpoint_url")),
+		receipt:  responseReceipt(resp, data),
+	}, nil
+}
+
+func (r *Registrar) verifiedWorkspace(ctx context.Context, reg *RegistrationState, expectedID string) (*UpstreamResponse, error) {
+	w, err := r.readWorkspace(ctx, reg)
 	if err != nil {
 		return nil, err
 	}
-	info := r.jsonBody(data)
-	if resp.StatusCode != http.StatusOK || !validResponse(info) || strField(info, "status") != "assigned" || strings.TrimSpace(strField(info, "vm_id")) == "" || strings.EqualFold(strField(info, "vm_state"), "disabled") {
-		return nil, invalid.withResponse(resp, data)
+	address, err := url.Parse(w.endpoint)
+	if err != nil || address.Scheme != "wss" || address.Hostname() == "" || address.User != nil || w.name == "" ||
+		(expectedID != "" && expectedID != w.id) || strings.TrimSpace(cookieValue(museCookies(reg.Cookies), cookieSession)) == "" {
+		return nil, regErr(http.StatusBadGateway, "muse_session_failed", "工作区会话不完整或不一致", false).withReceipt(w.receipt)
 	}
-	return info, nil
-}
-
-func (r *Registrar) verifiedWorkspace(ctx context.Context, reg *RegistrationState, expectedID string) error {
-	info, err := r.readWorkspace(ctx, reg)
-	if err != nil {
-		return err
-	}
-	id := strField(info, "vm_id")
-	name := strings.TrimSpace(strField(info, "vm_name"))
-	endpoint := strings.TrimSpace(strField(info, "endpoint_url"))
-	address, err := url.Parse(endpoint)
-	if err != nil || address.Scheme != "wss" || address.Hostname() == "" || address.User != nil || name == "" || (expectedID != "" && expectedID != id) || strings.TrimSpace(cookieValue(museCookies(reg.Cookies), cookieSession)) == "" {
-		return regErr(http.StatusBadGateway, "muse_session_failed", "工作区会话不完整或不一致", false).withJSON(info)
-	}
-	reg.VMID, reg.VMName, reg.VMEndpoint = id, name, endpoint
-	return nil
+	reg.VMID, reg.VMName, reg.VMEndpoint = w.id, w.name, w.endpoint
+	return w.receipt, nil
 }
 
 func (r *Registrar) wakeAndReadSession(ctx context.Context, reg *RegistrationState, log func(string)) error {
@@ -165,7 +183,7 @@ func (r *Registrar) wakeAndReadSession(ctx context.Context, reg *RegistrationSta
 	if err != nil {
 		return err
 	}
-	id := strField(initial, "vm_id")
+	id := initial.id
 	wakeBody, _ := json.Marshal(map[string]any{
 		"vm_id": id, "retry_count": 0, "connect_attempt_id": uuid.NewString(),
 		"wake_trigger": "mount", "open_id": uuid.NewString(), "away_ms": 0,
@@ -179,7 +197,7 @@ func (r *Registrar) wakeAndReadSession(ctx context.Context, reg *RegistrationSta
 	}
 	// Take all fields from one fresh response. Never fill a missing field
 	// from a stale snapshot, or accept an identity change during confirmation.
-	if err := r.verifiedWorkspace(ctx, reg, id); err != nil {
+	if _, err := r.verifiedWorkspace(ctx, reg, id); err != nil {
 		return err
 	}
 	tokenBody, _ := json.Marshal(map[string]any{"vmAddress": reg.VMEndpoint, "vmName": reg.VMName, "force_refresh": true})

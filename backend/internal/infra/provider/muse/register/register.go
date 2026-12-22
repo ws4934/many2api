@@ -178,7 +178,7 @@ type RegistrationState struct {
 	ProxyCheck    func(ProxyCheckEvent) error `json:"-"`
 	RetryProxySID bool                        `json:"-"` // Probe only; never used to switch a site request.
 	Checkpoint    string                      `json:"-"`
-	// Only the final /access decision may be attached to a completed task.
+	// Keep the receipt that established the final access decision.
 	AccessResponse *UpstreamResponse `json:"-"`
 	// Captured during confirmation, never inferred from a later login or rebind.
 	Outcome            accountdomain.MuseOutcome `json:"-"`

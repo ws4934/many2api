@@ -3,6 +3,7 @@ package musereg
 import (
 	"io"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -22,6 +23,7 @@ func TestLoginLandingAccess(t *testing.T) {
 		{"home decision", "/", active, shell, "success", "", "GET /", 0, 1},
 		{"standalone JSON alongside RSC", "/access", shell + phone, active, "checkpoint", "phone", "GET /access", 1, 0},
 		{"initial shell", "/access", shell, waiting, "waitlist", "ccv", "GET /access", 2, 0},
+		{"no page decision", "/access", shell, shell, "success", "", "GET /api/session", 2, 1},
 		{"unrelated callback", "/other", active, waiting, "waitlist", "ccv", "GET /access", 1, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -100,8 +102,20 @@ func TestLoginLandingAccess(t *testing.T) {
 				t.Fatal("incorrect request count or account change", picks.Load(), boot.Load(), access.Load(), work.Load(), changes.Load())
 			}
 			again, err := s.Get(ctx, v.SessionID, 1)
-			if err != nil || row.Upstream == nil || row.Upstream.Source != tc.source || !row.Upstream.Extracted || v.Upstream == nil || again.Upstream == nil || *v.Upstream != *row.Upstream || *again.Upstream != *row.Upstream {
+			if err != nil || row.Upstream == nil || row.Upstream.Source != tc.source || row.Upstream.Extracted != (tc.source != "GET /api/session") || v.Upstream == nil || again.Upstream == nil || *v.Upstream != *row.Upstream || *again.Upstream != *row.Upstream {
 				t.Fatal("incorrect decision receipt", err)
+			}
+			if tc.source == "GET /api/session" {
+				if !strings.Contains(row.Upstream.Body, "assigned") || !strings.Contains(strings.Join(again.Logs, " "), "已验证工作区会话") {
+					t.Fatal("missing workspace evidence")
+				}
+				var steps []string
+				for _, e := range row.Timeline {
+					steps = append(steps, e.Step)
+				}
+				if !strings.Contains(strings.Join(steps, " "), "access_unavailable session_ready") {
+					t.Fatal("missing fallback in history", steps)
+				}
 			}
 		})
 	}

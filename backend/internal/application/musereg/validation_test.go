@@ -330,6 +330,14 @@ func TestLoginRejectsUnconfirmedCredentialReplacement(t *testing.T) {
 		{"invalid response", "/api/auth/native/confirm-otp", 200, `{"success":false,"auth_meta_session":{"frl_access_token":"fixture"}}`, "muse_confirm_unexpected"},
 		{"unknown account", "/api/auth/native/confirm-otp", 200, `{"registration_state":"completion_required"}`, "account_not_found"},
 		{"unknown access", "/access", 503, "", "muse_login_access_failed"},
+		{"no page decision", "/access", 200, "<html>loading</html>", ""},
+		{"empty access page", "/access", 200, "", ""},
+		{"workspace mismatch", "/api/session", 200, `{"status":"assigned","vm_id":"other","vm_name":"other","endpoint_url":"wss://other.example"}`, "identity_mismatch"},
+		{"workspace disabled", "/api/session", 200, `{"status":"assigned","vm_id":"vm-test","vm_name":"vm-test","endpoint_url":"wss://vm-test.example","vm_state":"disabled"}`, "muse_login_session_failed"},
+		{"no page or workspace", "/api/session", 403, `{"reason":"activation"}`, "muse_login_session_failed"},
+		{"access denied", "/access", 403, "<html>denied</html>", "muse_login_access_failed"},
+		{"partial decision", "/access", 200, `<html>{"status":{"hasHatchAccess":false}}</html>`, "muse_login_access_failed"},
+		{"conflicting decision", "/access", 200, `<html>{"resolvedDestination":"main_app","status":{"hasHatchAccess":true}} {"resolvedDestination":"waitlist","status":{"hasHatchAccess":false}}</html>`, "muse_login_access_failed"},
 		{"waiting", "/access", 200, `{"resolvedDestination":"waitlist","status":{"hasHatchAccess":false}}`, ""},
 		{"empty workspace", "/api/session", 200, "{}", "muse_login_session_failed"},
 		{"rejected workspace", "/api/session", 401, "", "muse_login_session_failed"},
@@ -356,6 +364,10 @@ func TestLoginRejectsUnconfirmedCredentialReplacement(t *testing.T) {
 					case "/api/auth/native/send-otp", "/bootstrap":
 						t.Error("unexpected login route")
 					}
+				}
+				if (tc.name == "no page or workspace" || tc.name == "workspace mismatch" || tc.name == "workspace disabled") && r.URL.Path == "/access" {
+					io.WriteString(w, "<html>loading</html>")
+					return true
 				}
 				if r.URL.Path == tc.path {
 					w.WriteHeader(tc.status)
@@ -393,6 +405,9 @@ func TestLoginRejectsUnconfirmedCredentialReplacement(t *testing.T) {
 			after, _, err := s.accounts.GetCredentialState(ctx, row.AccountID)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.name == "no page or workspace" && (v.Upstream == nil || v.Upstream.Status != 403 || v.Upstream.Source != "GET /api/session") {
+				t.Fatal("lost workspace rejection")
 			}
 			if tc.name == "waiting" && (v.RegistrationResult != "waitlist" || v.Result != nil) {
 				t.Fatal(v)

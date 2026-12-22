@@ -27,6 +27,8 @@ var eventLabels = map[string]string{
 	"home_eof_sid_retry":         "Muse 首页连接提前关闭（EOF），已更换 SID",
 	"home_sid_retry":             "Muse 首页超时，已更换 SID",
 	"home_retry":                 "Muse 首页超时，使用原代理重试",
+	"access_unavailable":         "权限页未返回状态，正在核对工作区会话",
+	"session_ready":              "已验证工作区会话",
 	"waitlist_verification":      "Muse 仍要求额外验证（CCV），未放行",
 	"starting":                   "正在准备登录会话和邮箱",
 	"sending_otp":                "正在发送验证码",
@@ -191,8 +193,15 @@ func (p *sessionPayload) stripPrivateData() {
 		p.ManualReason = ""
 	}
 	known := knownFailure(p.ErrorCode)
-	accessReceipt := p.Status == "done" && (p.Kind == "login" || p.Kind == "register") && p.Upstream != nil &&
-		p.Upstream.Status == 200 && (p.Upstream.Source == "GET /access" || p.Upstream.Source == "GET /")
+	accessReceipt := false
+	if p.Status == "done" && (p.Kind == "login" || p.Kind == "register") && p.Upstream.HTTPStatus() == 200 {
+		switch p.Upstream.Source {
+		case "GET /access", "GET /":
+			accessReceipt = true
+		case "GET /api/session":
+			accessReceipt = p.Result != nil && p.Result.Existing && p.AccountID != 0
+		}
+	}
 	if p.Status == "cancelled" || (!accessReceipt && (p.Status == "done" || (!known && p.Status != "awaiting_account_selection"))) {
 		p.Upstream = nil
 	} else {

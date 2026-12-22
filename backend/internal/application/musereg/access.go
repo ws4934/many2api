@@ -105,6 +105,12 @@ func (s *Service) checkAccess(ctx context.Context, session account.AuthSession, 
 		})
 	}
 	if login {
+		p.Reg.Progress = func(step string) {
+			if step == "access_unavailable" || step == "session_ready" {
+				p.Events = append(p.Events, sessionEvent{State: step, At: s.now()})
+			}
+			progress.step(step)
+		}
 		return cmd.finish(ctx, r, p.Reg)
 	}
 	return r.ConfirmAndComplete(ctx, p.Reg, cmd.value, p.Profile, p.InviteCodes, discardProviderLog)
