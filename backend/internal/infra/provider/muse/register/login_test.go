@@ -186,7 +186,7 @@ func TestAccountInviteAndRedeem(t *testing.T) {
 
 func TestInviteStatusRejectsNonResponses(t *testing.T) {
 	r := new(Registrar)
-	for _, body := range []string{"", "<html>unavailable</html>", "null", "{}", "[]", `{"invite_state":" "}`, `{"invite_state":42}`, `{"success":false,"invite_state":"ELIGIBLE"}`, `{"error":"rejected","invite_state":"ELIGIBLE"}`} {
+	for _, body := range []string{"", "<html>unavailable</html>", "null", "{}", "[]", `{"success":false,"invite_state":"ELIGIBLE"}`, `{"error":"rejected","invite_state":"ELIGIBLE"}`} {
 		if validInviteStatus(r.jsonBody([]byte(body))) {
 			t.Errorf("accepted %s", body)
 		}

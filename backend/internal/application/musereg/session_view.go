@@ -380,7 +380,7 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 	} else if reply != nil {
 		verificationKind = reply.Verification.Kind
 	}
-	message := failureMessage(code, p.Upstream.HTTPStatus())
+	message := failureMessageWithUpstream(code, p.Upstream.HTTPStatus(), reply)
 	if n := len(p.Events); n >= 2 && maskedSetupReceipt(code, p.Upstream, p.Events[n-2].State, p.Events[n-1].State) {
 		message = missingSetupReceipt
 	}

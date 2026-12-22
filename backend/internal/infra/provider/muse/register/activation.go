@@ -176,10 +176,12 @@ func (r *Registrar) resolveLogin(ctx context.Context, reg *RegistrationState, pa
 
 	readTerms := page.needsTerms() && !reg.hasDisclosure()
 	if readTerms {
-		var err error
-		page, err = r.setupPage(ctx, reg)
-		if err != nil {
+		setup, err := r.setupPage(ctx, reg)
+		if err != nil && !disclosureUnavailable(err) {
 			return err
+		}
+		if err == nil {
+			page = setup
 		}
 	}
 	if page.needsTerms() || page.pendingWorkspace() {

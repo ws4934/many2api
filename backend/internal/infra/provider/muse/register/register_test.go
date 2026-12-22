@@ -258,6 +258,8 @@ func TestAccessOutcome(t *testing.T) {
 		{"waitlist_joined", nil, "WAITLIST"},
 		{"waitlist", map[string]any{"hasHatchAccess": true}, "WAITLIST"},
 		{"activation", map[string]any{"waitlistStatus": "waitlisted", "hasHatchAccess": true}, "WAITLIST"},
+		{"activation", map[string]any{"waitlistStatus": "waitlisted", "waitlistAvailable": false, "hasHatchAccess": true}, "FAIL"},
+		{"main_app", map[string]any{"waitlistStatus": "waitlisted", "waitlistAvailable": false, "hasHatchAccess": true}, "PRODUCT"},
 		{"checkpoint", nil, "AGE_CHECKPOINT"},
 		{"activation", map[string]any{"ccvStatus": "ccv_required", "hasHatchAccess": true}, "AGE_CHECKPOINT"},
 		{"main_app", map[string]any{"isGeoGated": true}, "FAIL"},
@@ -313,5 +315,25 @@ func TestOTPDispatchSeparatesReceiptFromRouting(t *testing.T) {
 		if got := validOTPDispatch(out); got != tc.sent {
 			t.Errorf("validOTPDispatch(%s) = %v, want %v", tc.body, got, tc.sent)
 		}
+	}
+}
+
+func TestActivationWithStaleWaitlistNeedsTerms(t *testing.T) {
+	status := map[string]any{
+		"ccvStatus": "not_required", "hasClearedAcquisition": true,
+		"hasCompletedActivation": false, "hasHatchAccess": true,
+		"hasProvisionedVm": false, "hasRedeemedInviteCode": false,
+		"inviteCodeEntryAvailable": false, "isGeoGated": false,
+		"isNdaRequired": false, "isTosAccepted": false,
+		"isVmTypeSelectionRequired": false, "requiresName": false,
+		"waitlistAvailable": false, "waitlistStatus": "waitlisted",
+	}
+	page := accessDocument{destination: "activation", status: status, missing: false}
+	if !page.needsTerms() {
+		t.Fatal("activation with stale waitlistStatus was not treated as terms")
+	}
+	status["isTosAccepted"] = true
+	if !page.pendingWorkspace() {
+		t.Fatal("accepted activation with stale waitlistStatus was not pending workspace")
 	}
 }

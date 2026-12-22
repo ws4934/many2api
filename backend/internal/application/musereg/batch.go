@@ -555,7 +555,7 @@ func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomai
 			case ctx.Err() != nil:
 				current.State, current.ErrorCode, current.ErrorMessage = "cancelled", "", ""
 			case errors.As(err, &startErr):
-				current.ErrorCode, current.ErrorMessage, current.Upstream = startErr.code, startErr.Error(), startErr.upstream
+				current.ErrorCode, current.ErrorMessage, current.Upstream = startErr.code, startErr.DisplayMessage(), startErr.upstream
 			case errors.As(err, &inputErr):
 				current.ErrorMessage = inputErr.Error()
 			case errors.Is(err, ErrTaskProxy):
@@ -665,6 +665,9 @@ func (s *Service) batchView(task *batchTask) BatchView {
 		}
 		if code := receiptCode(iv.ErrorCode, iv.Upstream); code != iv.ErrorCode {
 			iv.ErrorCode, iv.ErrorMessage = code, failureMessage(code, iv.Upstream.HTTPStatus())
+		}
+		if iv.Upstream != nil {
+			iv.ErrorMessage = withUpstreamMessage(iv.ErrorMessage, iv.Upstream.Message)
 		}
 		if terminal(item.State) {
 			view.Completed++

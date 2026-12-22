@@ -312,6 +312,9 @@ func (s *Service) recordView(row account.MuseRegistrationRecord) (RecordView, er
 			}
 		}
 	}
+	if v.Upstream != nil {
+		v.ErrorMessage = withUpstreamMessage(v.ErrorMessage, v.Upstream.Message)
+	}
 	return v, nil
 }
 

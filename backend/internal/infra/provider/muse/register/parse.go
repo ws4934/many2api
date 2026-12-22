@@ -293,6 +293,13 @@ func accessOutcome(destination string, status map[string]any) account.MuseOutcom
 	dest := strings.ToLower(strings.TrimSpace(destination))
 
 	waitlist := strings.ToLower(strings.TrimSpace(strField(status, "waitlistStatus")))
+	if dest == "activation" || productDestination(dest) {
+		if available, present := status["waitlistAvailable"]; present && available == false && status["hasHatchAccess"] == true {
+			// Activation/product responses can carry a stale waitlisted enum
+			// while the actual destination is the terms/workspace flow.
+			waitlist = ""
+		}
+	}
 	switch {
 	case checkpointType(dest, status) != "":
 		return account.MuseCheckpoint

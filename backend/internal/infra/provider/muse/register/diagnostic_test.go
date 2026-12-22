@@ -70,6 +70,7 @@ func TestRequestFailuresDoNotChangeProxySession(t *testing.T) {
 func TestUpstreamProjection(t *testing.T) {
 	for _, tc := range []struct{ body, format, code, message string }{
 		{`{"type":"invalid_request","message":"Invalid input","token":"private-marker"}`, "json", "invalid_request", "Invalid input"},
+		{`{"detail":"Something went wrong. Please try again later.","display_detail":"Something went wrong. Please try again later.","status":403,"title":"Registration Blocked","type":"registrationBlocked"}`, "json", "registrationBlocked", "Registration Blocked: Something went wrong. Please try again later."},
 		{`{"error":{"code":"accessDenied","message":"Access denied."},"data":{"account":"private-marker"}}`, "json", "accessDenied", "Access denied."},
 		{`for (;;);{"errors":[{"extensions":{"code":"NOT_ALLOWED"},"message":"Not allowed","path":["private-marker"]}]}`, "json", "NOT_ALLOWED", "Not allowed"},
 		{`{"error":"invalidRequest","auth_meta_session":{"frl_access_token":"private-marker"}}`, "json", "invalidRequest", ""},

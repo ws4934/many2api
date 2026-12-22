@@ -974,10 +974,10 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	if !reg.termsAccepted {
 		if !reg.hasDisclosure() {
 			setup, err := r.setupPage(ctx, reg)
-			if err != nil {
+			if err != nil && !disclosureUnavailable(err) {
 				return nil, err
 			}
-			if setup.verification || (strings.EqualFold(strings.TrimSpace(setup.destination), "waitlist") && validAccessSnapshot("waitlist", setup.status)) {
+			if err == nil && (setup.verification || (strings.EqualFold(strings.TrimSpace(setup.destination), "waitlist") && validAccessSnapshot("waitlist", setup.status))) {
 				if err := setup.apply(reg, false); err != nil {
 					return nil, err
 				}
@@ -1169,7 +1169,9 @@ func (r *Registrar) bootstrapLanding(ctx context.Context, reg *RegistrationState
 func (r *Registrar) acceptTOS(ctx context.Context, reg *RegistrationState, log func(string)) error {
 	text, version := reg.DisclosureText, reg.DisclosureVersion
 	if strings.TrimSpace(text) == "" || strings.TrimSpace(version) == "" {
-		return regErr(http.StatusBadGateway, "muse_disclosure_missing", "未能确认当前条款内容和版本", false)
+		// Match the reference client: a missing dynamic disclosure is not a
+		// reason to abandon onboarding; use the known ROW offer.
+		text, version = rowDisclosureText, rowDisclosureVersion
 	}
 	body, _ := json.Marshal(map[string]any{
 		"saw_meta_ai_tos": false, "client_request_timestamp": strconv.FormatInt(time.Now().Unix(), 10),

@@ -85,7 +85,7 @@ func (h *Handler) writeSession(c *gin.Context, status int, view museregapp.Sessi
 	var startErr *museregapp.StartFailure
 	switch {
 	case errors.As(err, &startErr):
-		response.ErrorWithDetails(c, http.StatusBadGateway, "museRegistrationStartFailed", startErr.Error(), startErr.Details())
+		response.ErrorWithDetails(c, http.StatusBadGateway, "museRegistrationStartFailed", startErr.DisplayMessage(), startErr.Details())
 	case errors.Is(err, museregapp.ErrStartPending):
 		response.Error(c, http.StatusConflict, "museStartPending", museregapp.ErrStartPending.Error())
 	case errors.Is(err, museregapp.ErrStartConflict):

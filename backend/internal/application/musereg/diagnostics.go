@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/egress"
 	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
@@ -28,6 +29,12 @@ func (e *StartFailure) Error() string {
 	return failureMessage(e.code, e.upstream.HTTPStatus())
 }
 
+// DisplayMessage includes a sanitized upstream reason for the administrator
+// response while Error stays safe for logs.
+func (e *StartFailure) DisplayMessage() string {
+	return failureMessageWithUpstream(e.code, e.upstream.HTTPStatus(), e.upstream)
+}
+
 type FailureDetails struct {
 	Phases    []egress.ConnectionPhase       `json:"phases,omitempty"`
 	ErrorCode string                         `json:"errorCode"`
@@ -40,6 +47,22 @@ func (e *StartFailure) Details() FailureDetails {
 
 func knownFailure(code string) bool {
 	return errorMessages[code] != "" || museregister.ProxyConnectStatus(code) != 0
+}
+
+func withUpstreamMessage(base, upstream string) string {
+	upstream = strings.TrimSpace(upstream)
+	if base == "" || upstream == "" || strings.Contains(base, upstream) {
+		return base
+	}
+	return base + "：" + upstream
+}
+
+func failureMessageWithUpstream(code string, status int, upstream *museregister.UpstreamResponse) string {
+	message := failureMessage(code, status)
+	if upstream != nil {
+		message = withUpstreamMessage(message, upstream.Message)
+	}
+	return message
 }
 
 func failureMessage(code string, status int) string {

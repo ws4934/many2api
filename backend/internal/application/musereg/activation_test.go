@@ -42,10 +42,10 @@ func TestLoginInitialization(t *testing.T) {
 		{"setup after terms", "success", "", 1, 1},
 		{"gated", "waitlist", "", 0, 0},
 		{"verification", "checkpoint", "", 0, 0},
-		{"incomplete disclosure", "failed", "muse_disclosure_missing", 0, 0},
-		{"terms query HTTP error", "failed", "muse_disclosure_http", 0, 0},
-		{"terms query unexpected redirect", "failed", "muse_disclosure_redirect", 0, 0},
-		{"terms query incomplete", "failed", "muse_disclosure_missing", 0, 0},
+		{"incomplete disclosure", "success", "", 1, 1},
+		{"terms query HTTP error", "success", "", 1, 1},
+		{"terms query unexpected redirect", "success", "", 1, 1},
+		{"terms query incomplete", "success", "", 1, 1},
 		{"rejected terms", "failed", "muse_accept_tos_failed", 1, 0},
 		{"unchanged terms", "failed", "muse_accept_tos_failed", 1, 0},
 		{"waitlisted after terms", "waitlist", "", 1, 0},
@@ -170,6 +170,10 @@ func TestLoginInitialization(t *testing.T) {
 						if submitted["disclosure_version"] != "HATCH_ROW_v0" || submitted["nux_type"] != "ROW" || submitted["entry_point"] != "web_onboarding_flow" || submitted["saw_meta_ai_tos"] != false || submitted["disclosure_text"] != "继续即表示你同意 Muse 条款和 Meta 的 AI 条款，其中包含与你的权利和责任相关的重要信息。请阅读 Muse 隐私政策，详细了解 Muse 如何保护用户隐私。" {
 							t.Error("not the captured ROW offer")
 						}
+					} else if tc.name == "incomplete disclosure" || tc.name == "terms query incomplete" || tc.name == "terms query HTTP error" || tc.name == "terms query unexpected redirect" {
+						if submitted["disclosure_version"] != "HATCH_ROW_v0" || submitted["disclosure_text"] == "" {
+							t.Error("did not use static ROW fallback")
+						}
 					} else if submitted["disclosure_version"] != "current_v2" || submitted["disclosure_text"] != "fixture terms" {
 						t.Error("did not use current terms")
 					}
@@ -252,7 +256,7 @@ func TestLoginInitialization(t *testing.T) {
 			if tc.name == "empty after terms" && (row.Upstream == nil || row.Upstream.Source != "GET /api/session") {
 				t.Error("missing final session receipt")
 			}
-			if strings.HasPrefix(tc.name, "terms query ") {
+			if strings.HasPrefix(tc.name, "terms query ") && tc.result == "failed" {
 				if row.Upstream == nil || v.Upstream == nil || *row.Upstream != *v.Upstream {
 					t.Fatal("missing setup response in task or history")
 				}
@@ -264,10 +268,6 @@ func TestLoginInitialization(t *testing.T) {
 				case "terms query unexpected redirect":
 					if row.Upstream.Source != "GET /access/connections-agreement" || row.Upstream.Format != "html" || row.Upstream.Body != "" {
 						t.Error("expected the final document route without the HTML body")
-					}
-				case "terms query incomplete":
-					if row.Upstream.Source != "GET /access/disclosure" || !strings.Contains(row.Upstream.Body, "different_version") {
-						t.Error("discarded the incomplete disclosure")
 					}
 				}
 			}
@@ -289,7 +289,7 @@ func TestFreshRegistrationInitialization(t *testing.T) {
 		{"empty both", "shell", "shell", "", 1, 1},
 		{"disclosure redirect", "disclosure", "granted", "", 1, 1},
 		{"terms already accepted", "granted", "granted", "", 0, 1},
-		{"no disclosure", "shell", "granted", "muse_disclosure_missing", 0, 0},
+		{"no disclosure", "shell", "granted", "", 1, 1},
 		{"unconfirmed after terms", "activation", "shell", "muse_workspace_unavailable", 1, 0},
 		{"missing after wake", "activation", "shell", "muse_session_failed", 1, 1},
 	} {
@@ -398,6 +398,11 @@ func TestGmailReviewResumesInterruptedSetup(t *testing.T) {
 			return true
 		case "/api/hatch/accept-tos":
 			terms.Add(1)
+			if !review.Load() {
+				w.WriteHeader(http.StatusForbidden)
+				io.WriteString(w, `{"error":"blocked"}`)
+				return true
+			}
 		case "/api/hatch/vm/wake":
 			wakes.Add(1)
 		}
@@ -405,10 +410,11 @@ func TestGmailReviewResumesInterruptedSetup(t *testing.T) {
 	})
 	first, _ := awaitRegistration(t, s, StartInput{})
 	pool, err := s.ListEmailPool(ctx, "gmail")
-	if err != nil || len(pool) != 1 || first.ErrorCode != "muse_disclosure_missing" || creates.Load() != 1 || terms.Load() != 0 {
+	if err != nil || len(pool) != 1 || first.ErrorCode != "muse_accept_tos_failed" || creates.Load() != 1 || terms.Load() != 1 {
 		t.Fatal("lost setup precondition", first.ErrorCode, err)
 	}
 	review.Store(true)
+	terms.Store(0)
 	mockGmail(t, 200, true)
 	done, record := awaitRegistration(t, s, StartInput{ReviewLogin: true, EmailPoolID: pool[0].ID})
 	if done.AccountID == 0 || record.Status != "success" || !record.LoginOnly || done.NextSessionID != "" || changes.Load() != 0 || terms.Load() != 1 || wakes.Load() != 1 || creates.Load() != 1 || picks.Load() != 1 || confirms.Load() != 2 {

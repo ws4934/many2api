@@ -223,3 +223,20 @@ func TestManualLoginResponseViewer(t *testing.T) {
 		}
 	}
 }
+
+func TestRegistrationBlockedDisplaysUpstreamReason(t *testing.T) {
+	s, _ := registrationFixtureWithOverride(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/api/auth/native/register-completion" {
+			return false
+		}
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"detail":"Something went wrong. Please try again later.","display_detail":"Something went wrong. Please try again later.","status":403,"title":"Registration Blocked","type":"registrationBlocked"}`)
+		return true
+	})
+	view, row := awaitRegistration(t, s, StartInput{})
+	if view.ErrorCode != "registration_blocked" || row.ErrorCode != "registration_blocked" ||
+		!strings.Contains(view.ErrorMessage, "Registration Blocked") || !strings.Contains(view.ErrorMessage, "Something went wrong") ||
+		!strings.Contains(row.ErrorMessage, "Registration Blocked") || !strings.Contains(row.ErrorMessage, "Something went wrong") {
+		t.Fatalf("blocked reason missing: view=%q record=%q", view.ErrorMessage, row.ErrorMessage)
+	}
+}

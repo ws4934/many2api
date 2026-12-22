@@ -345,7 +345,9 @@ func (r *Registrar) InviteInfo(ctx context.Context, reg *RegistrationState, _ fu
 }
 
 func validInviteStatus(info map[string]any) bool {
-	return validResponse(info) && strings.TrimSpace(strField(info, "invite_state")) != ""
+	// The reference client treats an HTTP 200 invite response as live; the
+	// invite_state field is informational and may be absent on some builds.
+	return validResponse(info)
 }
 
 type InviteRedeemResult struct {

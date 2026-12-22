@@ -101,10 +101,10 @@ func (r *Registrar) checkRegistrationAccess(ctx context.Context, reg *Registrati
 		// current first-party disclosure authorizes the terms step.
 		if !page.disclosure || !reg.hasDisclosure() {
 			setup, err := r.setupPage(ctx, reg)
-			if err != nil {
+			if err != nil && !disclosureUnavailable(err) {
 				return err
 			}
-			if setup.verification || (strings.EqualFold(strings.TrimSpace(setup.destination), "waitlist") && validAccessSnapshot("waitlist", setup.status)) {
+			if err == nil && (setup.verification || (strings.EqualFold(strings.TrimSpace(setup.destination), "waitlist") && validAccessSnapshot("waitlist", setup.status))) {
 				return setup.apply(reg, afterTerms)
 			}
 		}
@@ -185,6 +185,19 @@ func (page accessDocument) apply(reg *RegistrationState, afterTerms bool) error 
 	return nil
 }
 
+func disclosureUnavailable(err error) bool {
+	var problem *RegistrationError
+	if !errors.As(err, &problem) {
+		return false
+	}
+	switch problem.Code {
+	case "muse_disclosure_missing", "muse_disclosure_http", "muse_disclosure_redirect":
+		return true
+	default:
+		return false
+	}
+}
+
 func validAccessSnapshot(dest string, status map[string]any) bool {
 	if !validResponse(status) || dest == "" {
 		return false
@@ -233,11 +246,16 @@ func (r *Registrar) verifiedWorkspace(ctx context.Context, reg *RegistrationStat
 		return nil, err
 	}
 	address, err := url.Parse(w.endpoint)
-	if err != nil || address.Scheme != "wss" || address.Hostname() == "" || address.User != nil || w.name == "" ||
+	if err != nil || address.Scheme != "wss" || address.Hostname() == "" || address.User != nil ||
 		(expectedID != "" && expectedID != w.id) || strings.TrimSpace(cookieValue(museCookies(reg.Cookies), cookieSession)) == "" {
 		return nil, regErr(http.StatusBadGateway, "muse_session_failed", "工作区会话不完整或不一致", false).withReceipt(w.receipt)
 	}
-	reg.VMID, reg.VMName, reg.VMEndpoint = w.id, w.name, w.endpoint
+	// The reference client falls back to vm_id when the session omits vm_name.
+	name := strings.TrimSpace(w.name)
+	if name == "" {
+		name = w.id
+	}
+	reg.VMID, reg.VMName, reg.VMEndpoint = w.id, name, w.endpoint
 	return w.receipt, nil
 }
 
@@ -273,7 +291,7 @@ func (r *Registrar) wakeAndReadSession(ctx context.Context, reg *RegistrationSta
 		id = initial.id
 	} else {
 		var problem *RegistrationError
-		if errors.As(err, &problem) && problem.Code == "muse_workspace_missing" {
+		if errors.As(err, &problem) && (problem.Code == "muse_workspace_missing" || problem.Code == "muse_session_failed") {
 			if fallback, fallbackErr := r.readHomeVMID(ctx, reg); fallbackErr == nil && fallback != "" {
 				id = fallback
 			} else if verificationStop(fallbackErr) {

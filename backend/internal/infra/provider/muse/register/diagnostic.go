@@ -102,10 +102,17 @@ func responseFields(status int, data map[string]any) *UpstreamResponse {
 		if value := strField(fields, "error"); u.Code == "" && diagnosticCode.MatchString(value) {
 			u.Code = value
 		}
-		for _, key := range []string{"error_message", "error_text", "error_description", "message", "error_user_msg", "error"} {
+		for _, key := range []string{"error_message", "error_text", "error_description", "message", "error_user_msg", "error", "display_detail", "detail"} {
 			if u.Message == "" {
 				u.Message = strField(fields, key)
 			}
+		}
+	}
+	if title := strField(data, "title"); title != "" {
+		if u.Message == "" {
+			u.Message = title
+		} else if !strings.Contains(strings.ToLower(u.Message), strings.ToLower(title)) {
+			u.Message = title + ": " + u.Message
 		}
 	}
 	return u.Safe()
