@@ -23,7 +23,10 @@ func TestLoginInitialization(t *testing.T) {
 		{"pending", "success", "", 1, 1},
 		{"pre-activation waitlist", "success", "", 1, 1},
 		{"onboarding redirect", "success", "", 1, 1},
+		{"initial disclosure waitlisted", "waitlist", "", 0, 0},
+		{"initial disclosure verification", "checkpoint", "", 0, 0},
 		{"empty access then retryable", "success", "", 1, 1},
+		{"retryable then ROW disclosure", "success", "", 1, 1},
 		{"empty before and after", "success", "", 1, 1},
 		{"retry recovered", "success", "", 0, 0},
 		{"disclosure shows waitlist", "waitlist", "", 0, 0},
@@ -64,7 +67,7 @@ func TestLoginInitialization(t *testing.T) {
 					w.Header().Set("Set-Cookie", "hatch_sess=fixture; Domain=.muse.ai; Path=/; HttpOnly; Secure")
 					io.WriteString(w, `{"auth_meta_session":{"frl_access_token":"fixture","frl_account_id":"id"}}`)
 				case "/bootstrap":
-					if tc.name == "onboarding redirect" {
+					if tc.name == "onboarding redirect" || strings.HasPrefix(tc.name, "initial disclosure ") {
 						http.Redirect(w, r, "/access/disclosure", 302)
 					} else {
 						io.WriteString(w, "<html>login</html>")
@@ -72,6 +75,15 @@ func TestLoginInitialization(t *testing.T) {
 				case "/access/disclosure":
 					disclosures.Add(1)
 					switch tc.name {
+					case "initial disclosure waitlisted":
+						io.WriteString(w, `{"resolvedDestination":"waitlist","status":{"hasHatchAccess":false,"isTosAccepted":false}}`)
+						return true
+					case "initial disclosure verification":
+						io.WriteString(w, `{"resolvedDestination":"checkpoint","status":{"checkpointType":"phone_verification"}}`)
+						return true
+					case "retryable then ROW disclosure":
+						io.WriteString(w, `<html><script>self.__next_f.push([1,"0:{\"pageCategory\":\"onboarding\",\"pagePath\":\"/access/disclosure\"}"])</script></html>`)
+						return true
 					case "terms query HTTP error":
 						w.WriteHeader(503)
 						io.WriteString(w, `{"error":{"code":"TEMPORARY","message":"Unavailable"}}`)
@@ -132,7 +144,7 @@ func TestLoginInitialization(t *testing.T) {
 						return true
 					}
 					switch tc.name {
-					case "empty access then retryable", "retry recovered", "empty before and after", "explicit unavailable":
+					case "empty access then retryable", "retryable then ROW disclosure", "retry recovered", "empty before and after", "explicit unavailable":
 						io.WriteString(w, "<html>loading</html>")
 					case "pre-activation waitlist":
 						io.WriteString(w, `{"resolvedDestination":"waitlist","status":{"waitlistStatus":"waitlisted","hasHatchAccess":true,"isTosAccepted":false,"ccvStatus":"not_required"}}`)
@@ -149,9 +161,15 @@ func TestLoginInitialization(t *testing.T) {
 					}
 				case "/api/hatch/accept-tos":
 					var submitted map[string]any
-					if terms.Add(1) != 1 || r.Method != "POST" || json.NewDecoder(r.Body).Decode(&submitted) != nil ||
-						submitted["disclosure_version"] != "current_v2" || submitted["disclosure_text"] != "fixture terms" {
-						t.Error("missing current terms or repeated acceptance")
+					if terms.Add(1) != 1 || r.Method != "POST" || json.NewDecoder(r.Body).Decode(&submitted) != nil {
+						t.Error("invalid or repeated confirmation")
+					}
+					if tc.name == "retryable then ROW disclosure" {
+						if submitted["disclosure_version"] != "HATCH_ROW_v0" || submitted["nux_type"] != "ROW" || submitted["entry_point"] != "web_onboarding_flow" || submitted["saw_meta_ai_tos"] != false || submitted["disclosure_text"] != "继续即表示你同意 Muse 条款和 Meta 的 AI 条款，其中包含与你的权利和责任相关的重要信息。请阅读 Muse 隐私政策，详细了解 Muse 如何保护用户隐私。" {
+							t.Error("not the captured ROW offer")
+						}
+					} else if submitted["disclosure_version"] != "current_v2" || submitted["disclosure_text"] != "fixture terms" {
+						t.Error("did not use current terms")
 					}
 					if tc.name == "rejected terms" {
 						io.WriteString(w, `{"success":false}`)
@@ -178,7 +196,7 @@ func TestLoginInitialization(t *testing.T) {
 						io.WriteString(w, `{"status":"unavailable","vm_resolution_issue":{"kind":"explicit_unavailable"}}`)
 						return true
 					}
-					if (tc.name == "empty access then retryable" && terms.Load() == 0) || (tc.name == "retry recovered" && read == 1) || tc.name == "still unavailable" {
+					if ((tc.name == "empty access then retryable" || tc.name == "retryable then ROW disclosure") && terms.Load() == 0) || (tc.name == "retry recovered" && read == 1) || tc.name == "still unavailable" {
 						io.WriteString(w, unavailable)
 						return true
 					}
@@ -223,8 +241,14 @@ func TestLoginInitialization(t *testing.T) {
 			if tc.result == "success" && (shares.Load() != tc.wakes || tokens.Load() != tc.wakes) {
 				t.Fatal("incomplete initialization")
 			}
+			if tc.name == "retryable then ROW disclosure" && (lookups.Load() != 4 || !strings.Contains(strings.Join(v.Logs, " "), "HATCH_ROW_v0")) {
+				t.Error("missing recovery or version event")
+			}
 			if tc.terms == 1 && tc.result == "success" && !strings.Contains(strings.Join(v.Logs, " "), "已确认服务条款") {
 				t.Error("missing terms receipt in session progress")
+			}
+			if strings.HasPrefix(tc.name, "initial disclosure ") && (v.Upstream == nil || row.Upstream == nil || v.Upstream.Source != "GET /access/disclosure" || *row.Upstream != *v.Upstream) {
+				t.Fatal("lost onboarding access decision")
 			}
 			if tc.name == "empty before and after" && (row.Upstream == nil || row.Upstream.Source != "GET /api/session") {
 				t.Error("missing final session receipt")

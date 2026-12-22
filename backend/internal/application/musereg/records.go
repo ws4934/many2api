@@ -282,6 +282,9 @@ func (s *Service) recordView(row account.MuseRegistrationRecord) (RecordView, er
 		if err = json.Unmarshal([]byte(row.Timeline), &v.Timeline); err != nil {
 			return RecordView{}, err
 		}
+		if n := len(v.Timeline); n >= 2 && maskedSetupReceipt(v.ErrorCode, v.Upstream, v.Timeline[n-2].Step, v.Timeline[n-1].Step) {
+			v.ErrorMessage = missingSetupReceipt
+		}
 		for i := range v.Timeline {
 			event := &v.Timeline[i]
 			if i == len(v.Timeline)-1 && v.ErrorCode == "muse_account_selection_required" && event.Step == "failed" {

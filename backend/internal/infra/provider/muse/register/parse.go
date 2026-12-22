@@ -45,14 +45,14 @@ func pagePayload(html string) string {
 
 // Include self-contained JSON alongside Next frames. Each decision still
 // has to be a complete object, and conflicting decisions invalidate the page.
-func accessPayload(page string) string {
+func documentPayload(page string, key, signal *regexp.Regexp) string {
 	stream := page
 	if strings.Contains(page, "self.__next_f.push(") {
 		stream = pagePayload(page)
-	} else if !resolvedDestRe.MatchString(page) {
+	} else if !key.MatchString(page) {
 		return rscText(page)
 	}
-	if !strings.Contains(page, "application/json") || !accessSignal.MatchString(page) {
+	if !strings.Contains(page, "application/json") || !signal.MatchString(page) {
 		return stream
 	}
 	tokens := html.NewTokenizer(strings.NewReader(page))
@@ -69,7 +69,7 @@ func accessPayload(page string) string {
 			continue
 		}
 		text := tokens.Text()
-		if !accessSignal.Match(text) {
+		if !signal.Match(text) {
 			continue
 		}
 		var envelope map[string]any
@@ -140,7 +140,7 @@ func accessText(page string) string {
 		}
 		return text
 	}
-	return accessPayload(text)
+	return documentPayload(text, resolvedDestRe, accessSignal)
 }
 
 func parseAccessSnapshot(page string) (string, map[string]any, string) {
@@ -213,53 +213,6 @@ func enclosingObjectStart(text string, end int) int {
 		}
 	}
 	return -1
-}
-
-// A disclosure is one versioned offer, not two independent page fields.
-// Decode Next fragments before matching, and reject conflicting versions.
-func parseDisclosure(page string) (string, string) {
-	text := string(unframeJSON([]byte(page)))
-	if strings.Contains(text, "self.__next_f.push(") {
-		text = pagePayload(text)
-	} else if strings.HasPrefix(text, "{") && !strings.HasPrefix(text, `{\"`) {
-		var envelope map[string]any
-		if json.Unmarshal([]byte(text), &envelope) != nil || !validResponse(envelope) {
-			return "", ""
-		}
-	} else if !disclosureTextRe.MatchString(text) {
-		text = rscText(text)
-	}
-	bodies, versions := disclosureTextRe.FindAllStringIndex(text, -1), disclosureVerRe.FindAllStringIndex(text, -1)
-	if len(bodies) == 0 || len(bodies) != len(versions) {
-		return "", ""
-	}
-	var body, version string
-	for i, field := range bodies {
-		start := enclosingObjectStart(text, field[0])
-		if start != enclosingObjectStart(text, versions[i][0]) {
-			return "", ""
-		}
-		var raw string
-		if start >= 0 {
-			raw = extractJSONObject(text, start)
-		} else {
-			// Legacy unwrapped fragments must contain two adjacent fields.
-			if len(bodies) != 1 {
-				return "", ""
-			}
-			raw = "{" + text[min(field[0], versions[i][0]):max(field[1], versions[i][1])] + "}"
-		}
-		var offer map[string]any
-		if json.Unmarshal([]byte(raw), &offer) != nil || !validResponse(offer) || nativeDecision(offer) != nil {
-			return "", ""
-		}
-		b, v := strField(offer, "disclosureText"), strField(offer, "disclosureVersion")
-		if strings.TrimSpace(b) == "" || strings.TrimSpace(v) == "" || (i > 0 && (body != b || version != v)) {
-			return "", ""
-		}
-		body, version = b, v
-	}
-	return body, version
 }
 
 func productDestination(dest string) bool {

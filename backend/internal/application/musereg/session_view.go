@@ -29,6 +29,7 @@ var eventLabels = map[string]string{
 	"home_retry":                 "Muse 首页超时，使用原代理重试",
 	"access_unavailable":         "权限页未返回状态，正在核对工作区会话",
 	"loading_terms":              "读取当前服务条款",
+	"terms_row_v0":               "使用已核对的中文版条款文案（HATCH_ROW_v0）",
 	"accepting_terms":            "正在接受服务条款",
 	"terms":                      "已确认服务条款",
 	"access_rechecked":           "已复核产品访问状态",
@@ -365,10 +366,14 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 	if status == "awaiting_account_selection" {
 		choices = p.Reg.MetaAccounts
 	}
+	message := failureMessage(code, p.Upstream.HTTPStatus())
+	if n := len(p.Events); n >= 2 && maskedSetupReceipt(code, p.Upstream, p.Events[n-2].State, p.Events[n-1].State) {
+		message = missingSetupReceipt
+	}
 	return SessionView{Actions: p.actions(), MetaAccounts: choices, BindingReview: bindingReview, Startup: startup, Upstream: p.Upstream, ManualReason: manualReasons[p.ManualReason], ManualFallback: p.ManualFallback && p.Status == "awaiting_otp", RegistrationResult: p.RegistrationResult, MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
 		SessionID: session.ID, Kind: p.Kind, AccountID: p.AccountID, State: status,
 		Email: p.Reg.Email, Mailbox: p.Reg.Mailbox, EmailProvider: p.EmailProvider,
 		ExpiresAt: session.ExpiresAt, Logs: logs, Result: p.Result,
-		ErrorCode: code, ErrorMessage: failureMessage(code, p.Upstream.HTTPStatus()),
+		ErrorCode: code, ErrorMessage: message,
 	}
 }

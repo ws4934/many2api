@@ -12,8 +12,11 @@ import (
 
 func (r *Registrar) isDisclosurePage(req *http.Request) bool {
 	site, err := url.Parse(r.siteURL)
-	return err == nil && req.Method == http.MethodGet && samePageOrigin(site, req.URL) &&
-		strings.TrimSuffix(req.URL.Path, "/") == site.Path+"/access/disclosure"
+	if err != nil || req.Method != http.MethodGet || !samePageOrigin(site, req.URL) {
+		return false
+	}
+	path := strings.TrimSuffix(req.URL.Path, "/")
+	return path == site.Path+"/access/disclosure" || path == site.Path+"/access/terms"
 }
 
 func (reg *RegistrationState) hasDisclosure() bool {
@@ -24,10 +27,19 @@ func (r *Registrar) accessDocument(reg *RegistrationState, resp *http.Response, 
 	page := decodeAccessDocument(resp, body)
 	if r.isDisclosurePage(resp.Request) {
 		page.disclosure = true
-		page.receipt.Source = "GET /access/disclosure"
+		page.receipt.Source = "GET " + strings.TrimSuffix(resp.Request.URL.Path, "/")
 	}
 	if text, version := parseDisclosure(string(body)); text != "" && version != "" {
 		reg.DisclosureText, reg.DisclosureVersion = text, version
+	} else if page.permitsROW(body, reg.DisclosureVersion) {
+		// Prefer a complete offer from this sign-in over the ROW copy.
+		if !reg.hasDisclosure() {
+			reg.DisclosureText, reg.DisclosureVersion = rowDisclosureText, rowDisclosureVersion
+			reg.step("terms_row_v0")
+		}
+	} else if page.disclosure || disclosureField.Match(body) {
+		// Do not carry an earlier offer past a different or incomplete one.
+		reg.DisclosureText, reg.DisclosureVersion = "", ""
 	}
 	return page
 }
@@ -45,7 +57,8 @@ func (page accessDocument) needsTerms() bool {
 	dest := strings.ToLower(strings.TrimSpace(page.destination))
 	status := page.status
 	if !validAccessSnapshot(dest, status) || status["isTosAccepted"] != false ||
-		status["hasHatchAccess"] == false || isGeoBlocked(dest, status) || checkpointType(dest, status) != "" {
+		status["hasHatchAccess"] == false || boolField(status, "isNdaRequired") || boolField(status, "requiresName") ||
+		isGeoBlocked(dest, status) || checkpointType(dest, status) != "" {
 		return false
 	}
 	return dest == "activation" || productDestination(dest) || (dest == "waitlist" && status["hasHatchAccess"] == true)
@@ -66,7 +79,6 @@ func (page accessDocument) pendingWorkspace() bool {
 // The disclosure endpoint can redirect an authenticated user to an
 // access decision instead of presenting a form. Keep that exact document.
 func (r *Registrar) setupPage(ctx context.Context, reg *RegistrationState) (accessDocument, error) {
-	reg.DisclosureText, reg.DisclosureVersion = "", ""
 	reg.step("loading_terms")
 	resp, body, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/access/disclosure", "html_same", nil, nil)
 	if err != nil {
@@ -77,6 +89,10 @@ func (r *Registrar) setupPage(ctx context.Context, reg *RegistrationState) (acce
 	}
 	if !r.isDisclosurePage(resp.Request) && !r.isAccessPage(resp.Request) {
 		return accessDocument{}, regErr(http.StatusBadGateway, "muse_disclosure_redirect", "未到达服务条款页", false).withResponse(resp, body)
+	}
+	if !r.isDisclosurePage(resp.Request) {
+		// A redirect to the home/access page must carry its own decision.
+		reg.DisclosureText, reg.DisclosureVersion = "", ""
 	}
 	page := r.accessDocument(reg, resp, body)
 	if page.needsTerms() && reg.hasDisclosure() {
@@ -121,6 +137,9 @@ func (r *Registrar) resolveLogin(ctx context.Context, reg *RegistrationState, pa
 	}
 	if err := page.apply(reg, true); err != nil || reg.Outcome != account.MuseProduct {
 		return err
+	}
+	if readTerms {
+		reg.step("access_rechecked")
 	}
 	_, err := r.verifiedWorkspace(ctx, reg, "")
 	return err

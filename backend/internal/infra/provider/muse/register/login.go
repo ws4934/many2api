@@ -246,12 +246,9 @@ func (r *Registrar) loginAccessPage(ctx context.Context, reg *RegistrationState,
 		if err != nil {
 			return accessDocument{}, err
 		}
-		if r.isDisclosurePage(resp.Request) && reg.hasDisclosure() {
-			return r.accessDocument(reg, resp, body), nil
-		}
-		if r.isAccessPage(resp.Request) {
+		if r.isAccessPage(resp.Request) || r.isDisclosurePage(resp.Request) {
 			page := r.accessDocument(reg, resp, body)
-			if !page.missing {
+			if !page.missing || (page.disclosure && reg.hasDisclosure()) {
 				return page, nil
 			}
 		} else {

@@ -546,3 +546,25 @@ func TestOldDispatchReceiptIsExplainedWithoutReopening(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacySetupFailureIdentifiesStoredStep(t *testing.T) {
+	s := registrationTestService(t, "")
+	reply := &register.UpstreamResponse{Status: 200, Format: "json", Source: "GET /api/session", Body: `{"status":"unavailable","vm_resolution_issue":{"kind":"retryable"}}`}
+	p := &sessionPayload{Kind: "register", Status: "failed", Reg: &register.RegistrationState{}, ErrorCode: "muse_workspace_retryable", Upstream: reply,
+		Events: []sessionEvent{{State: "workspace_rechecking"}, {State: "loading_terms"}, {State: "failed"}}}
+	v := s.view(account.AuthSession{}, p)
+	email, err := s.cipher.Encrypt("fixture@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := account.MuseRegistrationRecord{Status: "failed", Result: "failed", EncryptedEmail: email, UpstreamStatus: 200, ErrorCode: p.ErrorCode, EncryptedUpstream: s.sealUpstream(reply), Timeline: `[{"step":"workspace_rechecking"},{"step":"loading_terms"},{"step":"failed"}]`}
+	detail, err := s.recordView(row)
+	if err != nil || detail.ErrorMessage != v.ErrorMessage || !strings.Contains(v.ErrorMessage, "未保存条款页回执") ||
+		detail.Status != "failed" || detail.Upstream == nil || *detail.Upstream != *reply || len(v.Actions) != 0 || v.ErrorCode != p.ErrorCode {
+		t.Fatal("incorrect historical attribution", err, detail.ErrorMessage, v.ErrorMessage)
+	}
+	p.Events[1].State = "workspace_initializing"
+	if v = s.view(account.AuthSession{}, p); v.ErrorMessage != failureMessage(p.ErrorCode, 200) {
+		t.Error("rewrote a real workspace failure")
+	}
+}

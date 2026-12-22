@@ -144,6 +144,16 @@ func (s *Service) openUpstream(sealed string) *museregister.UpstreamResponse {
 	return safe.Safe()
 }
 
+// Older tasks could replace a failed disclosure lookup with the previous
+// workspace receipt. Explain its provenance without changing saved evidence.
+const missingSetupReceipt = "任务停在读取服务条款。旧版本未保存条款页回执，原始响应来自前一步工作区查询。"
+
+func maskedSetupReceipt(code string, reply *museregister.UpstreamResponse, previous, final string) bool {
+	return (code == "muse_workspace_retryable" || code == "muse_workspace_missing") &&
+		previous == "loading_terms" && final == "failed" &&
+		reply.HTTPStatus() == http.StatusOK && reply.Source == "GET /api/session"
+}
+
 const interruptedDispatch = "muse_dispatch_interrupted"
 
 // Older sessions may have stopped on a valid dispatch or account-selection
