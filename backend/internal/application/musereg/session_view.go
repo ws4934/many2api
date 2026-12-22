@@ -374,11 +374,17 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 	if status == "awaiting_account_selection" {
 		choices = p.Reg.MetaAccounts
 	}
+	verificationKind := ""
+	if result == "age" || result == "face" {
+		verificationKind = result
+	} else if reply != nil {
+		verificationKind = reply.Verification.Kind
+	}
 	message := failureMessage(code, p.Upstream.HTTPStatus())
 	if n := len(p.Events); n >= 2 && maskedSetupReceipt(code, p.Upstream, p.Events[n-2].State, p.Events[n-1].State) {
 		message = missingSetupReceipt
 	}
-	return SessionView{Actions: p.actions(), MetaAccounts: choices, BindingReview: bindingReview, Startup: startup, Upstream: reply, ManualReason: manualReasons[p.ManualReason], ManualFallback: p.ManualFallback && p.Status == "awaiting_otp", RegistrationResult: result, MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
+	return SessionView{Actions: p.actions(), MetaAccounts: choices, BindingReview: bindingReview, Startup: startup, Upstream: reply, ManualReason: manualReasons[p.ManualReason], ManualFallback: p.ManualFallback && p.Status == "awaiting_otp", RegistrationResult: result, VerificationKind: verificationKind, MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
 		SessionID: session.ID, Kind: p.Kind, AccountID: p.AccountID, State: status, EgressNodeID: p.Reg.EgressNodeID,
 		Email: p.Reg.Email, Mailbox: p.Reg.Mailbox, EmailProvider: p.EmailProvider,
 		ExpiresAt: session.ExpiresAt, Logs: logs, Result: p.Result,

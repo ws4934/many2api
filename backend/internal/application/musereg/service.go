@@ -175,6 +175,7 @@ type SessionView struct {
 	ManualReason       string                         `json:"manualReason,omitempty"`
 	ManualFallback     bool                           `json:"manualFallback,omitempty"`
 	RegistrationResult string                         `json:"registrationResult,omitempty"`
+	VerificationKind   string                         `json:"verificationKind,omitempty"`
 	MailRoute          emailprovider.Route            `json:"mailRoute"`
 	NextSessionID      string                         `json:"nextSessionId,omitempty"`
 	SessionID          string                         `json:"sessionId"`

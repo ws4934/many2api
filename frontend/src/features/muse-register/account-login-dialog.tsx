@@ -20,12 +20,13 @@ import { UpstreamButton, VerificationNotice } from "./upstream-response";
 import { privateMutation, resultLabelKey, stateLabel } from "./queries";
 import { museFailure, startMuseLogin } from "./muse-register-api";
 
-export function MuseLoginDialog({ accountId, label, onClose, onCheck, nodeId }: {
+export function MuseLoginDialog({ accountId, label, onClose, onCheck, onRebind, nodeId }: {
   nodeId?: string;
   accountId: string;
   label: string;
   onClose: () => void;
   onCheck?: () => void;
+  onRebind?: () => void;
 }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -36,6 +37,24 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck, nodeId }: 
   const command = useTaskCommand(session, { source: "dialog", accountId });
   const done = session?.state === "done";
   const pendingAccess = (done || session?.registrationResult === "checkpoint") && session.registrationResult && session.registrationResult !== "success";
+  const pendingKind = session?.verificationKind || session?.upstream?.verification?.kind ||
+    (session?.registrationResult === "age" || session?.registrationResult === "face" ? session.registrationResult : undefined);
+  const pendingType = pendingKind
+    ? t("museRegister.verification." + pendingKind, { defaultValue: t("museRegister.verification.other") })
+    : session?.registrationResult === "waitlist"
+      ? t("museRegister.records.status.waitlist")
+      : t("museRegister.verification.other");
+  const pendingTitle = done && session?.accountId && session.registrationResult !== "waitlist"
+    ? t("museRegister.existingCheckpoint", { type: pendingType }) : undefined;
+  const pendingHelp = done
+    ? session?.accountId
+      ? session.registrationResult === "waitlist"
+        ? t("museRegister.boundPending")
+        : t("museRegister.existingCheckpointHelp", { type: pendingType })
+      : t("museRegister.boundPending")
+    : undefined;
+  const canRebindPending = !!session?.accountId && done && pendingAccess &&
+    !["blocked", "failed", "cancelled"].includes(session.registrationResult || "");
   const startMutation = useMutation({
     ...privateMutation,
     onMutate: () => setSessionId(null),
@@ -95,13 +114,17 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck, nodeId }: 
             <div className="space-y-3 rounded-lg border border-border/70 bg-secondary/20 p-3">
               <div className="flex items-center gap-2 text-xs">
                 <Badge variant={pendingAccess ? "outline" : session.state === "done" ? "default" : session.state === "failed" || session.state === "blocked" ? "destructive" : "secondary"}>
-                  {pendingAccess && session.registrationResult ? t(resultLabelKey(session.registrationResult, undefined, session.upstream?.verification?.kind)) : stateLabel(session.state, t)}
+                  {pendingAccess && session.registrationResult ? t(resultLabelKey(session.registrationResult, undefined, session.verificationKind || session.upstream?.verification?.kind)) : stateLabel(session.state, t)}
                 </Badge>
                 <span className="text-muted-foreground">{session.email || label}</span>
                 {sessionQuery.isFetching && <Spinner className="ml-auto" />}
               </div>
               {session.startup && <StartupProgress timing={session.startup} />}
-              {pendingAccess && <VerificationNotice diagnostic={session} result={session.registrationResult} note={done ? t("museRegister.boundPending") : undefined} />}
+              {pendingAccess && <VerificationNotice diagnostic={session} result={session.registrationResult}
+                title={pendingTitle} note={pendingHelp} />}
+              {canRebindPending && onRebind ? (
+                <Button variant="outline" size="sm" onClick={onRebind}>{t("museRegister.modeRebind")}</Button>
+              ) : null}
               <TaskPrompt key={session.sessionId} session={session} command={command} />
               {!pendingAccess && session.errorMessage && <p className="text-xs text-destructive">{session.errorMessage}</p>}
               {!pendingAccess && (done || session.errorMessage) && <UpstreamButton diagnostic={session} />}

@@ -594,7 +594,7 @@ export function MuseRegisterPage() {
                 <Badge variant="outline" className="text-amber-700 dark:text-amber-400">{t("museRegister.poolFilters.review")}</Badge>
               ) : unregistered ? <Badge variant="secondary">{t("museRegister.unregistered")}</Badge> : completedResult && completedResult !== "success" ? (
                 <Badge variant="outline" className="gap-1 text-amber-700 dark:text-amber-400">
-                  <AlertCircle className="size-3" />{t(resultLabelKey(completedResult, undefined, session?.upstream?.verification?.kind))}
+                  <AlertCircle className="size-3" />{t(resultLabelKey(completedResult, undefined, session?.verificationKind || session?.upstream?.verification?.kind))}
                 </Badge>
               ) : session ? <Badge variant={stateBadgeVariant[session.state] ?? "secondary"}>{stateLabel(session.state, t)}</Badge> : null}
               {sessionQuery.isFetching ? <Spinner className="ml-auto" /> : null}

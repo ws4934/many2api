@@ -53,7 +53,7 @@ export function BatchPanel({ batch, error, fetching, cancelling, onCancel, onRef
             <span className="min-w-0 flex-1 truncate font-mono">{item.email}</span>
             <Badge variant="outline">{t(`museRegister.providers.${item.provider}`)}</Badge>
             <Badge variant={item.registrationResult === "success" ? "default" : item.registrationResult === "failed" || item.registrationResult === "blocked" || item.state === "failed" ? "destructive" : "secondary"}>
-              {item.registrationResult ? t(resultLabelKey(item.registrationResult, item.result?.existing, item.upstream?.verification?.kind)) : stateLabel(item.state, t)}
+              {item.registrationResult ? t(resultLabelKey(item.registrationResult, item.result?.existing, item.verificationKind || item.upstream?.verification?.kind)) : stateLabel(item.state, t)}
             </Badge>
             {item.result?.accountId ? <span className="text-muted-foreground">#{item.result.accountId}</span> : null}
             {item.manualReason && !canAct(item, "submit_otp") && <span className="text-xs text-muted-foreground">{item.manualReason}</span>}
@@ -151,6 +151,23 @@ export function SessionDetails({ onOpenChild, bindingBusy, session, command, onR
   const result = session.result;
   const accessSession = session.kind === "register" || session.kind === "login";
   const notActivated = accessSession && session.registrationResult && session.registrationResult !== "success";
+  const pendingAccountId = accessSession && session.state === "done" && session.accountId && notActivated ? session.accountId : undefined;
+  const pendingKind = session.verificationKind || session.upstream?.verification?.kind ||
+    (session.registrationResult === "age" || session.registrationResult === "face" ? session.registrationResult : undefined);
+  const pendingType = pendingKind
+    ? t("museRegister.verification." + pendingKind, { defaultValue: t("museRegister.verification.other") })
+    : session.registrationResult === "waitlist"
+      ? t("museRegister.records.status.waitlist")
+      : t("museRegister.verification.other");
+  const pendingTitle = pendingAccountId && session.registrationResult !== "waitlist"
+    ? t("museRegister.existingCheckpoint", { type: pendingType }) : undefined;
+  const pendingHelp = pendingAccountId
+    ? session.registrationResult === "waitlist"
+      ? t("museRegister.boundPending")
+      : t("museRegister.existingCheckpointHelp", { type: pendingType })
+    : t("museRegister.notSaved");
+  const canRebindPending = !!pendingAccountId && session.registrationResult !== "blocked" &&
+    session.registrationResult !== "failed" && session.registrationResult !== "cancelled";
   const rebindProbe = session.kind === "rebind" && session.startup?.proxyChecks?.at(-1);
   const rebindId = accessSession && !notActivated && !session.nextSessionId ? result?.accountId : undefined;
   const route = session.mailRoute;
@@ -198,8 +215,17 @@ export function SessionDetails({ onOpenChild, bindingBusy, session, command, onR
           <UpstreamButton diagnostic={session} />
         </div>
       ) : session.registrationResult === "checkpoint" || (session.state === "done" && notActivated && !result?.accountId) ? (
-        <VerificationNotice diagnostic={session} result={session.registrationResult}
-          note={session.state === "done" ? t(session.accountId ? "museRegister.boundPending" : "museRegister.notSaved") : undefined} />
+        <div className="space-y-2">
+          <VerificationNotice diagnostic={session} result={session.registrationResult}
+            title={pendingTitle}
+            note={session.state === "done" ? pendingHelp : undefined} />
+          {canRebindPending && pendingAccountId && Number.isSafeInteger(pendingAccountId) ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" disabled={bindingBusy} onClick={() => onRebind(pendingAccountId)}>{t("museRegister.modeRebind")}</Button>
+              <CheckBindingButton accountId={String(pendingAccountId)} nodeId={session.egressNodeId?.toString()} />
+            </div>
+          ) : null}
+        </div>
       ) : session.errorMessage ? (
         <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />

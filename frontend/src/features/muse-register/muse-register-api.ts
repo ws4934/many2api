@@ -22,6 +22,7 @@ const responseFormats = ["json", "html", "text", "empty", "large", "other"] as c
 export type MuseDiagnostic = {
   phases?: ConnectionPhase[];
   errorCode?: string;
+  verificationKind?: string;
   upstream?: {
     status: number; format: typeof responseFormats[number]; source?: string; extracted?: boolean;
     body?: string; headers?: string; code?: string; message?: string; location?: string;
@@ -31,6 +32,7 @@ export type MuseDiagnostic = {
 const diagnosticFields = {
   phases: isOptional(isConnectionPhases),
   errorCode: isOptional(isString),
+  verificationKind: isOptional(isString),
   upstream: isOptional(hasShape({
     status: (v) => typeof v === "number" && Number.isInteger(v) && v >= 100 && v < 600,
     source: isOptional(isString), extracted: isOptional(isBoolean),
@@ -570,7 +572,6 @@ export type RegistrationRecord = MuseDiagnostic & {
 };
 
 const validRecord = hasShape({
-  verificationKind: isOptional(isString),
   id: isString, email: isString, proxy: isString, batch: isBoolean, loginOnly: isOptional(isBoolean), target: isOptional(isString), accountId: isOptional(isString),
   status: isOneOf(...recordStates), result: registrationResult, lastStep: isString, ...diagnosticFields, errorMessage: isOptional(isString),
   createdAt: isString, finishedAt: isOptional(isString), timeline: isOptional(isArrayOf(hasShape({ step: isString, at: isString, reason: isOptional(isString), fromProxy: isOptional(isString), toProxy: isOptional(isString), exitIp: isOptional(isString), country: isOptional(isString), phases: isOptional(isConnectionPhases) }))),

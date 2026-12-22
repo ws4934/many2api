@@ -57,6 +57,7 @@ export function MuseRowMenuItems({ account }: { account: AccountDTO; ctx: Accoun
 }
 
 export function MuseDialogs({ ctx }: { ctx: AccountUIContext }) {
+  const navigate = useNavigate();
   const [active, setActive] = useState<MuseActionDetail | null>(null);
   useEffect(() => {
     const handler = (event: Event) => {
@@ -71,7 +72,10 @@ export function MuseDialogs({ ctx }: { ctx: AccountUIContext }) {
     return <BindingDialog key={active.account.id} accountId={active.account.id} onClose={() => setActive(null)} />;
   }
   if (active.action === "login") {
-    return <MuseLoginDialog key={`login-${active.account.id}`} accountId={active.account.id} label={active.account.email || active.account.name} onClose={() => setActive(null)} />;
+    const accountId = active.account.id;
+    return <MuseLoginDialog key={`login-${accountId}`} accountId={accountId} label={active.account.email || active.account.name}
+      onClose={() => setActive(null)}
+      onRebind={() => { setActive(null); navigate(`/muse-register?mode=rebind&accountId=${encodeURIComponent(accountId)}`); }} />;
   }
   return <MuseInviteDialog key={`invite-${active.account.id}`} account={active.account} ctx={ctx} onClose={() => setActive(null)} />;
 }

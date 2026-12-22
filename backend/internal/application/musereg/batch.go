@@ -48,6 +48,7 @@ type BatchItemView struct {
 	Upstream           *museregister.UpstreamResponse `json:"upstream,omitempty"`
 	ManualReason       string                         `json:"manualReason,omitempty"`
 	RegistrationResult string                         `json:"registrationResult,omitempty"`
+	VerificationKind   string                         `json:"verificationKind,omitempty"`
 	Index              int                            `json:"index"`
 	Email              string                         `json:"email"`
 	Provider           string                         `json:"provider"`
@@ -85,6 +86,7 @@ type batchItem struct {
 	Upstream           *museregister.UpstreamResponse
 	ManualReason       string
 	RegistrationResult string
+	VerificationKind   string
 	Email              string
 	Provider           string
 	PoolID             uint64
@@ -360,7 +362,7 @@ func (t *batchTask) currentIndex() int {
 func (item *batchItem) capture(child SessionView) {
 	item.State, item.Result, item.RegistrationResult = child.State, child.Result, child.RegistrationResult
 	item.ErrorCode, item.ErrorMessage = child.ErrorCode, child.ErrorMessage
-	item.Upstream, item.ManualReason = child.Upstream, child.ManualReason
+	item.Upstream, item.ManualReason, item.VerificationKind = child.Upstream, child.ManualReason, child.VerificationKind
 }
 
 func (s *Service) batchChild(ctx context.Context, task *batchTask, item *batchItem, cancel bool) (SessionView, error) {
@@ -645,7 +647,14 @@ func (s *Service) batchView(task *batchTask) BatchView {
 	for index, item := range task.Items {
 		iv := BatchItemView{
 			Actions: []string{}, Index: index + 1, Email: item.Email, Provider: item.Provider, State: item.State, RegistrationResult: item.RegistrationResult,
-			SessionID: item.SessionID, Result: item.Result, ErrorCode: item.ErrorCode, ErrorMessage: item.ErrorMessage, Upstream: item.Upstream.Safe(), ManualReason: item.ManualReason,
+			VerificationKind: item.VerificationKind,
+			SessionID:        item.SessionID, Result: item.Result, ErrorCode: item.ErrorCode, ErrorMessage: item.ErrorMessage, Upstream: item.Upstream.Safe(), ManualReason: item.ManualReason,
+		}
+		if iv.VerificationKind == "" && iv.Upstream != nil {
+			iv.VerificationKind = iv.Upstream.Verification.Kind
+		}
+		if iv.VerificationKind == "" && (iv.RegistrationResult == "age" || iv.RegistrationResult == "face") {
+			iv.VerificationKind = iv.RegistrationResult
 		}
 		if code := receiptCode(iv.ErrorCode, iv.Upstream); code != iv.ErrorCode {
 			iv.ErrorCode, iv.ErrorMessage = code, failureMessage(code, iv.Upstream.HTTPStatus())

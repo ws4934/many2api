@@ -91,10 +91,11 @@ export function UpstreamButton({ diagnostic }: { diagnostic?: MuseDiagnostic }) 
 
 // Verification can be a normal HTTP 200 access decision or a native
 // challenge. A historical checkpoint alone is not proof of any subtype.
-export function VerificationNotice({ diagnostic, result, note }: {
+export function VerificationNotice({ diagnostic, result, note, title }: {
   diagnostic: MuseDiagnostic & { verificationKind?: string };
   result?: string;
   note?: string;
+  title?: string;
 }) {
   const { t } = useTranslation();
   const reply = diagnostic.upstream;
@@ -114,7 +115,7 @@ export function VerificationNotice({ diagnostic, result, note }: {
     <div role="status" className="min-w-0 space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 text-sm">
       <div className="flex flex-wrap items-center gap-2">
         <LockKeyhole className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
-        <span className="font-medium">{t(key + label, { defaultValue: t(key + "other") })}</span>
+        <span className="font-medium">{title || t(key + label, { defaultValue: t(key + "other") })}</span>
         {reply?.source && <code dir="ltr" className="min-w-0 break-all text-xs text-muted-foreground">{reply.source}</code>}
       </div>
       {web && (
