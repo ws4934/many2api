@@ -163,8 +163,8 @@ func (s *Service) finishInterrupted(ctx context.Context, session account.AuthSes
 		}
 		if row.AccountID != 0 && row.Result == "success" {
 			p.AccountID, p.RegistrationResult, p.Reservation = row.AccountID, row.Result, ""
-			result := &ResultView{Existing: p.LoginApproved, AccountID: row.AccountID, AccountCreated: p.ExpectedCredential == nil, Email: p.Reg.Email}
-			if p.FollowUp != nil {
+			result := &ResultView{Existing: row.LoginOnly || p.LoginApproved, AccountID: row.AccountID, AccountCreated: p.ExpectedCredential == nil, Email: p.Reg.Email}
+			if p.FollowUp != nil && !result.Existing {
 				p.Registered, p.ErrorCode = result, "followup_failed"
 			} else {
 				p.Result, p.Status, p.ErrorCode = result, "done", ""

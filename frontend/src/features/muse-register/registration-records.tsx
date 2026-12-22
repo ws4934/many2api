@@ -17,7 +17,7 @@ import { cn } from "@/shared/lib/cn";
 import { clearRegistrationRecords, getRegistrationRecord, listRegistrationRecords, recordStates, type RegistrationRecord, type RecordStatus } from "./muse-register-api";
 import { UpstreamButton } from "./upstream-response";
 import { CheckBindingButton } from "./binding-dialog";
-import { privateMutation } from "./queries";
+import { privateMutation, resultLabelKey } from "./queries";
 
 const ns = "museRegister.records";
 const pageSizes = [10, 20, 50, 100];
@@ -44,14 +44,14 @@ function downloadRecords(rows: RegistrationRecord[]) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-function StateBadge({ state }: { state: RecordStatus }) {
+function StateBadge({ state, loginOnly = false }: { state: RecordStatus; loginOnly?: boolean }) {
   const { t } = useTranslation();
   const Icon = state === "success" ? Check : state === "failed" || state === "blocked" ? X : state === "age" || state === "face" || state === "checkpoint" ? LockKeyhole : Clock3;
   return (
     <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border bg-background px-1.5 py-0.5 text-xs font-medium">
       {state !== "cancelled" && <Icon className={cn("size-3.5", state === "success" ? "text-green-600" : state === "failed" ? "text-red-500" :
         state === "running" || state === "queued" ? "text-muted-foreground" : "text-amber-500")} strokeWidth={2.5} />}
-      {state === "success" ? "PRODUCT" : t(`${ns}.status.${state}`)}
+      {t(resultLabelKey(state, loginOnly))}
     </span>
   );
 }
@@ -78,7 +78,7 @@ function RecordDetails({ id }: { id: string }) {
       {record && (
         <>
           <div className="mt-4 flex flex-wrap items-center gap-2 text-xs">
-            <StateBadge state={record.status} />
+            <StateBadge state={record.status} loginOnly={record.loginOnly} />
             <span>{t(ns + (record.loginOnly ? ".login" : record.batch ? ".batch" : ".single"))}</span>
             <span className="ml-auto tabular-nums">{t(ns + ".duration")} {duration(record.createdAt, record.finishedAt)}</span>
           </div>
@@ -220,8 +220,8 @@ export function RegistrationRecords() {
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="break-all font-mono text-sm">{row.email}</span>
-                <StateBadge state={row.status} />
-                {row.loginOnly && <span className="text-xs text-muted-foreground">{t(ns + ".login")}</span>}
+                <StateBadge state={row.status} loginOnly={row.loginOnly} />
+                {row.loginOnly && row.status !== "success" && <span className="text-xs text-muted-foreground">{t(ns + ".login")}</span>}
               </div>
               <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                 <span className="break-all rounded bg-muted px-1.5 py-0.5">{row.proxy || t("museRegister.stats.direct")}</span>

@@ -124,3 +124,44 @@ func TestBatchCancelWaitsForCommittedCommand(t *testing.T) {
 		t.Fatal("runner did not wait for effect", wait, err)
 	}
 }
+
+func TestBatchSummariesUseUpstreamIdentity(t *testing.T) {
+	s := &Service{}
+	batch := s.batchView(&batchTask{Items: []*batchItem{
+		{State: "done", RegistrationResult: "success", Result: &ResultView{AccountCreated: true}},
+		{State: "done", RegistrationResult: "success", Result: &ResultView{AccountCreated: true, Existing: true}},
+		{State: "done", RegistrationResult: "success", Result: &ResultView{Existing: true}},
+		{State: "done", RegistrationResult: "success"}, // no evidence in a legacy checkpoint
+		{State: "done", RegistrationResult: "waitlist"},
+		{State: "blocked", RegistrationResult: "checkpoint"},
+		{State: "done", RegistrationResult: "face"},
+		{State: "done", RegistrationResult: "age"},
+		{State: "blocked", RegistrationResult: "blocked"},
+		{State: "failed", RegistrationResult: "failed"},
+		{State: "cancelled", RegistrationResult: "cancelled"},
+		{State: "pending"},
+	}})
+	if batch.Total != 12 || batch.Completed != 11 || batch.Registered != 1 || batch.LoggedIn != 2 || batch.Unclassified != 1 || batch.Succeeded != 4 ||
+		batch.Waitlisted != 1 || batch.VerificationRequired != 3 || batch.WaitingAccess != 4 ||
+		batch.Blocked != 1 || batch.Failed != 1 || batch.Cancelled != 1 {
+		t.Fatal("mixed outcomes", batch)
+	}
+}
+
+func TestBatchLegacyReceiptDistinguishesLogin(t *testing.T) {
+	ctx := t.Context()
+	s, id := pausedBatch(t, nil)
+	s.trace(1, "child", "saved", account.MuseRecordUpdate{Result: "success", LoginOnly: true, AccountID: 42, Attempted: true, Finish: true})
+	session, task, err := s.loadBatch(ctx, 1, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.Items[0].State, task.State = "done", "done"
+	if err := s.storeBatch(ctx, session, task, false); err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.GetBatch(ctx, 1, id)
+	if err != nil || v.LoggedIn != 1 || v.Registered != 0 || v.Unclassified != 0 || v.Items[0].Result == nil || !v.Items[0].Result.Existing || v.Items[0].Result.AccountID != 42 {
+		t.Fatal("lost login receipt", v, err)
+	}
+}

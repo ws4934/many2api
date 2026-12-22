@@ -92,17 +92,19 @@ func TestExpiredWorkIsSettledOnceWithoutReplay(t *testing.T) {
 }
 
 func TestExpiredBatchPreservesCommittedChild(t *testing.T) {
-	ctx := t.Context()
-	s, id := pausedBatch(t, &sessionPayload{Status: "confirming", CreatedAt: time.Now()})
-	s.trace(1, "child", "saved", account.MuseRecordUpdate{Result: "success", AccountID: 72, Attempted: true})
-	now := s.now().Add(3 * time.Hour)
-	s.now = func() time.Time { return now }
-	if err := s.recoverTasks(ctx); err != nil {
-		t.Fatal(err)
-	}
-	b, err := s.GetBatch(ctx, 1, id)
-	if err != nil || b.State != "done" || b.Succeeded != 1 || b.Items[0].Result == nil || b.Items[0].Result.AccountID != 72 || len(b.Items[0].Actions) > 0 {
-		t.Fatal(b, err)
+	for _, login := range []bool{false, true} {
+		ctx := t.Context()
+		s, id := pausedBatch(t, &sessionPayload{Status: "confirming", CreatedAt: time.Now()})
+		s.trace(1, "child", "saved", account.MuseRecordUpdate{Result: "success", LoginOnly: login, AccountID: 72, Attempted: true})
+		now := s.now().Add(3 * time.Hour)
+		s.now = func() time.Time { return now }
+		if err := s.recoverTasks(ctx); err != nil {
+			t.Fatal(err)
+		}
+		b, err := s.GetBatch(ctx, 1, id)
+		if err != nil || b.State != "done" || b.Succeeded != 1 || b.Items[0].Result == nil || b.Items[0].Result.AccountID != 72 || b.Items[0].Result.Existing != login || (b.LoggedIn == 1) != login || (b.Registered == 1) == login || len(b.Items[0].Actions) > 0 {
+			t.Fatal(b, err)
+		}
 	}
 }
 

@@ -59,18 +59,23 @@ type BatchItemView struct {
 }
 
 type BatchView struct {
-	Blocked       int             `json:"blocked"`
-	WaitingAccess int             `json:"waitingAccess"`
-	Cancelled     int             `json:"cancelled"`
-	ID            string          `json:"id"`
-	State         string          `json:"state"`
-	Total         int             `json:"total"`
-	Completed     int             `json:"completed"`
-	Succeeded     int             `json:"succeeded"`
-	Failed        int             `json:"failed"`
-	CreatedAt     time.Time       `json:"createdAt"`
-	UpdatedAt     time.Time       `json:"updatedAt"`
-	Items         []BatchItemView `json:"items"`
+	Registered           int             `json:"registered"`
+	LoggedIn             int             `json:"loggedIn"`
+	Unclassified         int             `json:"unclassified"`
+	Waitlisted           int             `json:"waitlisted"`
+	VerificationRequired int             `json:"verificationRequired"`
+	Blocked              int             `json:"blocked"`
+	WaitingAccess        int             `json:"waitingAccess"`
+	Cancelled            int             `json:"cancelled"`
+	ID                   string          `json:"id"`
+	State                string          `json:"state"`
+	Total                int             `json:"total"`
+	Completed            int             `json:"completed"`
+	Succeeded            int             `json:"succeeded"`
+	Failed               int             `json:"failed"`
+	CreatedAt            time.Time       `json:"createdAt"`
+	UpdatedAt            time.Time       `json:"updatedAt"`
+	Items                []BatchItemView `json:"items"`
 }
 
 type mailInput struct {
@@ -310,7 +315,8 @@ func (s *Service) decodeBatch(ctx context.Context, session accountdomain.AuthSes
 	// Reconcile only those items using this authenticated batch's own IDs.
 	var missing []string
 	for _, item := range task.Items {
-		if item.RegistrationResult == "" && (item.State == "done" || item.State == "blocked") && item.SessionID != "" {
+		missingReceipt := item.RegistrationResult == "" || (item.RegistrationResult == "success" && item.Result == nil)
+		if missingReceipt && (item.State == "done" || item.State == "blocked") && item.SessionID != "" {
 			missing = append(missing, item.SessionID)
 		}
 	}
@@ -320,15 +326,20 @@ func (s *Service) decodeBatch(ctx context.Context, session accountdomain.AuthSes
 			return session, nil, err
 		}
 		for _, item := range task.Items {
-			if item.RegistrationResult == "" {
-				item.RegistrationResult = results[item.SessionID]
+			if receipt, ok := results[item.SessionID]; ok {
+				if item.RegistrationResult == "" {
+					item.RegistrationResult = receipt.Result
+				}
+				if item.RegistrationResult == "success" && receipt.Result == "success" && item.Result == nil {
+					item.Result = &ResultView{Existing: receipt.LoginOnly, Email: item.Email, AccountID: receipt.AccountID}
+				}
 			}
 		}
 	}
 	return session, &task, nil
 }
 
-func (s *Service) batchResults(ctx context.Context, adminID uint64, ids []string) (map[string]string, error) {
+func (s *Service) batchResults(ctx context.Context, adminID uint64, ids []string) (map[string]accountdomain.MuseRegistrationReceipt, error) {
 	store, ok := s.sessions.(recordStore)
 	if !ok {
 		return nil, nil
@@ -591,7 +602,8 @@ func (s *Service) recoverBatchChild(ctx context.Context, admin uint64, item *bat
 		if err != nil {
 			return SessionView{}, err
 		}
-		row.Result = results[item.SessionID]
+		receipt := results[item.SessionID]
+		row.Result, row.LoginOnly, row.AccountID = receipt.Result, receipt.LoginOnly, receipt.AccountID
 	} else if err != nil {
 		return SessionView{}, ErrSessionStorage
 	}
@@ -602,7 +614,7 @@ func (s *Service) recoverBatchChild(ctx context.Context, admin uint64, item *bat
 	switch row.Result {
 	case "success", "waitlist", "age", "face", "checkpoint":
 		child.State = "done"
-		if row.Result == "success" && row.AccountID != 0 {
+		if row.Result == "success" {
 			child.Result = &ResultView{AccountID: row.AccountID, Email: item.Email, Existing: row.LoginOnly}
 		}
 	case "cancelled":
@@ -639,11 +651,21 @@ func (s *Service) batchView(task *batchTask) BatchView {
 			view.Completed++
 			switch item.RegistrationResult {
 			case "success":
-				view.Succeeded++
+				// A first local save is not necessarily a new upstream account.
+				switch {
+				case item.Result == nil:
+					view.Unclassified++
+				case item.Result.Existing:
+					view.LoggedIn++
+				default:
+					view.Registered++
+				}
 			case "blocked":
 				view.Blocked++
-			case "waitlist", "age", "face", "checkpoint":
-				view.WaitingAccess++
+			case "waitlist":
+				view.Waitlisted++
+			case "age", "face", "checkpoint":
+				view.VerificationRequired++
 			default:
 				if item.State == "cancelled" {
 					view.Cancelled++
@@ -654,5 +676,8 @@ func (s *Service) batchView(task *batchTask) BatchView {
 		}
 		view.Items = append(view.Items, iv)
 	}
+	// Preserve the aggregate fields for older clients.
+	view.Succeeded = view.Registered + view.LoggedIn + view.Unclassified
+	view.WaitingAccess = view.Waitlisted + view.VerificationRequired
 	return view
 }

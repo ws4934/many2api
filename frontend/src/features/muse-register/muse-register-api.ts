@@ -64,6 +64,11 @@ export type MuseBatchDTO = {
   completed: number;
   blocked?: number;
   waitingAccess?: number;
+  registered?: number;
+  loggedIn?: number;
+  unclassified?: number;
+  waitlisted?: number;
+  verificationRequired?: number;
   cancelled?: number;
   succeeded: number;
   failed: number;
@@ -263,6 +268,8 @@ const batchItemValidator = hasShape({
   ...diagnosticFields, manualReason: isOptional(isString), errorMessage: isOptional(isString),
 });
 const decodeBatch = createObjectDecoder<MuseBatchDTO>("muse batch", {
+  registered: isOptional(isNumber), loggedIn: isOptional(isNumber), unclassified: isOptional(isNumber),
+  waitlisted: isOptional(isNumber), verificationRequired: isOptional(isNumber),
   blocked: isOptional(isNumber), waitingAccess: isOptional(isNumber), cancelled: isOptional(isNumber),
   id: isString, state: isString, total: isNumber, completed: isNumber, succeeded: isNumber, failed: isNumber,
   createdAt: isString, updatedAt: isString, items: isArrayOf(batchItemValidator),

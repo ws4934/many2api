@@ -102,6 +102,14 @@ type MuseRegistrationRecord struct {
 	Timeline          string
 }
 
+// MuseRegistrationReceipt is the minimal per-task evidence needed to
+// rebuild a batch. Public registration samples never include a local account ID.
+type MuseRegistrationReceipt struct {
+	Result    string
+	LoginOnly bool
+	AccountID uint64
+}
+
 type MuseRecordEvent struct {
 	FromProxy string                   `json:"fromProxy,omitempty"`
 	ToProxy   string                   `json:"toProxy,omitempty"`

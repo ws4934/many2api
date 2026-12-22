@@ -606,7 +606,7 @@ func TestBatchReportsRegistrationResultInsteadOfSessionCompletion(t *testing.T) 
 			}
 			batch = waitBatch(t, s, batch.ID)
 			item := batch.Items[0]
-			if batch.State != "done" || item.State != "done" || item.RegistrationResult != tc.result || batch.Succeeded != tc.successes || batch.Failed != 0 || batch.WaitingAccess != 1-tc.successes || batch.Completed != 1 {
+			if batch.State != "done" || item.State != "done" || item.RegistrationResult != tc.result || batch.Succeeded != tc.successes || batch.Registered != tc.successes || batch.LoggedIn != 0 || batch.Failed != 0 || batch.WaitingAccess != 1-tc.successes || batch.Completed != 1 {
 				t.Fatalf("state=%s result=%s succeeded=%d failed=%d", item.State, item.RegistrationResult, batch.Succeeded, batch.Failed)
 			}
 			record, err := s.Record(ctx, 1, item.SessionID)
@@ -760,7 +760,7 @@ func TestBatchRecoversResultsAfterChildExpiryAndHistoryClear(t *testing.T) {
 	}
 	s.runBatch(task.ID, 1)
 	batch := waitBatch(t, s, task.ID)
-	if batch.Succeeded != 1 || batch.Failed != 0 || batch.WaitingAccess != 1 || batch.Items[0].RegistrationResult != "waitlist" || batch.Items[1].RegistrationResult != "success" {
+	if batch.Succeeded != 1 || batch.Registered != 1 || batch.Waitlisted != 1 || batch.Failed != 0 || batch.WaitingAccess != 1 || batch.Items[0].RegistrationResult != "waitlist" || batch.Items[1].RegistrationResult != "success" {
 		t.Fatal("lost results", batch)
 	}
 	report, err := s.RegistrationStats(ctx)
@@ -925,7 +925,7 @@ func TestBoundWaitlistReview(t *testing.T) {
 	check(true)
 	mockGmail(t, 200, true)
 	v, r := awaitRegistration(t, s, input)
-	if v.RegistrationResult != "waitlist" || v.AccountID != id || r.Result != "waitlist" || v.Result != nil {
+	if v.RegistrationResult != "waitlist" || v.AccountID != id || r.AccountID != id || r.Result != "waitlist" || v.Result != nil {
 		t.Fatal(v, r)
 	}
 	check(true)

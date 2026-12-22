@@ -23,3 +23,10 @@ export function stateLabel(state: string, t: (key: string) => string): string {
   const label = t(key);
   return label === key ? state : label;
 }
+
+// A new local row can also come from an existing upstream login.
+export function resultLabelKey(result: string, existing?: boolean): string {
+  if (result !== "success") return "museRegister.records.status." + result;
+  if (existing === undefined) return "museRegister.outcomes.unclassified";
+  return existing ? "museRegister.outcomes.loggedIn" : "museRegister.outcomes.registered";
+}

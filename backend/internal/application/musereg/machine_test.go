@@ -319,3 +319,49 @@ func TestInterruptedStandaloneLogin(t *testing.T) {
 		}
 	}
 }
+
+func TestBatchLoginIsNotRegistration(t *testing.T) {
+	ctx := t.Context()
+	s, changes := registrationFixtureWithOverride(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+		switch r.URL.Path {
+		case "/api/auth/native/send-otp":
+			io.WriteString(w, `{"flow":"login"}`)
+		case "/api/auth/native/confirm-otp":
+			w.Header().Add("Set-Cookie", "hatch_sess=fixture; Domain=.muse.ai; Path=/; HttpOnly; Secure")
+			io.WriteString(w, `{"auth_meta_session":{"frl_access_token":"fixture","frl_account_id":"id"}}`)
+		case "/api/auth/native/register-completion":
+			t.Error("unexpected registration")
+		default:
+			return false
+		}
+		return true
+	})
+	b, err := s.StartBatch(ctx, 1, BatchInput{UsePool: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := waitBatchChoice(t, s, b.ID, "approve_login")
+	if _, err := s.ContinueLogin(ctx, item.SessionID, 1); err != nil {
+		t.Fatal(err)
+	}
+	b = waitBatch(t, s, b.ID)
+	result := b.Items[0].Result
+	if b.Succeeded != 1 || b.LoggedIn != 1 || b.Registered != 0 || result == nil || !result.Existing || !result.AccountCreated || changes.Load() != 0 {
+		t.Fatal(b)
+	}
+	rec, err := s.Record(ctx, 1, item.SessionID)
+	if err != nil || !rec.LoginOnly || rec.Result != "success" || rec.AccountID != result.AccountID {
+		t.Fatal(rec, err)
+	}
+	stats, err := s.RegistrationStats(ctx)
+	if err != nil || stats.Totals.Total != 0 {
+		t.Fatal(stats.Totals, err)
+	}
+	if _, err = s.ClearFinishedRecords(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	b, err = s.GetBatch(ctx, 1, b.ID)
+	if err != nil || b.LoggedIn != 1 || b.Registered != 0 {
+		t.Fatal("history clear changed batch type", err)
+	}
+}

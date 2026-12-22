@@ -175,15 +175,15 @@ func (r *MuseTaskStore) ExpireRecords(ctx context.Context, now time.Time) error 
 
 // RegistrationResults is only used for IDs from a verified encrypted batch.
 // Statistics outlive the private timeline and carry no mailbox information.
-func (r *MuseTaskStore) RegistrationResults(ctx context.Context, admin uint64, ids []string) (map[string]string, error) {
+func (r *MuseTaskStore) RegistrationResults(ctx context.Context, admin uint64, ids []string) (map[string]account.MuseRegistrationReceipt, error) {
 	db := r.db.db.WithContext(ctx)
 	var rows []museRegistrationRecordModel
-	if err := db.Select("id,result").Where("admin_id=? AND id IN ? AND result<>''", admin, ids).Find(&rows).Error; err != nil {
+	if err := db.Select("id,result,login_only,account_id").Where("admin_id=? AND id IN ? AND result<>''", admin, ids).Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	results := make(map[string]string, len(rows))
+	results := make(map[string]account.MuseRegistrationReceipt, len(rows))
 	for _, row := range rows {
-		results[row.ID] = row.Result
+		results[row.ID] = account.MuseRegistrationReceipt{Result: row.Result, LoginOnly: row.LoginOnly, AccountID: row.AccountID}
 	}
 	if len(results) < len(ids) {
 		var samples []museRegistrationSampleModel
@@ -191,8 +191,9 @@ func (r *MuseTaskStore) RegistrationResults(ctx context.Context, admin uint64, i
 			return nil, err
 		}
 		for _, sample := range samples {
-			if results[sample.TaskID] == "" {
-				results[sample.TaskID] = sample.Outcome.Result("")
+			if _, ok := results[sample.TaskID]; !ok {
+				// Samples are created only for new registrations, not logins.
+				results[sample.TaskID] = account.MuseRegistrationReceipt{Result: sample.Outcome.Result("")}
 			}
 		}
 	}

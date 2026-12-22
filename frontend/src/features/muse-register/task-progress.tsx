@@ -4,7 +4,7 @@ import { TaskPrompt } from "./task-prompt";
 import { StartupProgress } from "./startup-progress";
 import { UpstreamButton } from "./upstream-response";
 import { CheckBindingButton } from "./binding-dialog";
-import { stateLabel } from "./queries";
+import { resultLabelKey, stateLabel } from "./queries";
 import { AlertCircle, CheckCircle2, Copy, RefreshCw, XCircle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
@@ -44,10 +44,7 @@ export function BatchPanel({ batch, error, fetching, cancelling, onCancel, onRef
         {fetching && running ? <Spinner className="ml-auto" /> : null}
         {running ? <Button variant="outline" size="sm" className="ml-auto" onClick={onCancel} disabled={cancelling}><XCircle />{t("museRegister.cancelBatch")}</Button> : null}
       </div>
-      <p className="mb-3 text-xs leading-5 text-muted-foreground">{t("museRegister.batchProgress", {
-        completed: batch.completed, total: batch.total, succeeded: batch.succeeded, failed: batch.failed,
-        blocked: batch.blocked ?? 0, waiting: batch.waitingAccess ?? 0, cancelled: batch.cancelled ?? 0,
-      })}</p>
+      <BatchTotals batch={batch} />
       <div className="space-y-2">
         {batch.items.map((item) => (
           <div key={`${item.index}-${item.email}`} className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-border/60 bg-secondary/15 px-3 py-2 text-xs">
@@ -55,7 +52,7 @@ export function BatchPanel({ batch, error, fetching, cancelling, onCancel, onRef
             <span className="min-w-0 flex-1 truncate font-mono">{item.email}</span>
             <Badge variant="outline">{t(`museRegister.providers.${item.provider}`)}</Badge>
             <Badge variant={item.registrationResult === "success" ? "default" : item.registrationResult === "failed" || item.registrationResult === "blocked" || item.state === "failed" ? "destructive" : "secondary"}>
-              {item.registrationResult ? t(`museRegister.records.status.${item.registrationResult}`) : stateLabel(item.state, t)}
+              {item.registrationResult ? t(resultLabelKey(item.registrationResult, item.result?.existing)) : stateLabel(item.state, t)}
             </Badge>
             {item.result?.accountId ? <span className="text-muted-foreground">#{item.result.accountId}</span> : null}
             {item.manualReason && !canAct(item, "submit_otp") && <span className="text-xs text-muted-foreground">{item.manualReason}</span>}
@@ -67,6 +64,43 @@ export function BatchPanel({ batch, error, fetching, cancelling, onCancel, onRef
         ))}
       </div>
     </section>
+  );
+}
+
+function BatchTotals({ batch }: { batch: MuseBatchDTO }) {
+  const { t } = useTranslation();
+  const totals: [string, number | undefined][] = [
+    ["outcomes.registered", batch.registered],
+    ["outcomes.loggedIn", batch.loggedIn],
+    ["outcomes.unclassified", batch.unclassified],
+    ["records.status.waitlist", batch.waitlisted],
+    ["records.status.checkpoint", batch.verificationRequired],
+    ["records.status.blocked", batch.blocked],
+    ["records.status.failed", batch.failed],
+    ["records.status.cancelled", batch.cancelled],
+  ];
+  // A previous API version can only provide aggregate counts.
+  if (batch.registered === undefined) totals.unshift(["records.status.success", batch.succeeded]);
+  if (batch.waitlisted === undefined) totals.push(["outcomes.pending", batch.waitingAccess]);
+  return (
+    <div role="status" className="mb-3 space-y-2 text-xs tabular-nums">
+      <div className="flex items-center gap-3">
+        <span>{t("museRegister.batchProgress", { completed: batch.completed, total: batch.total })}</span>
+        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
+          <div className="h-full rounded-full bg-primary" style={{ width: `${100 * batch.completed / Math.max(1, batch.total)}%` }} />
+        </div>
+      </div>
+      {batch.completed > 0 && (
+        <dl className="flex flex-wrap gap-x-3 gap-y-1.5 leading-5">
+          {totals.map(([key, count]) => count || (key === "outcomes.registered" && count === 0) ? (
+            <div className="flex items-center gap-1" key={key}>
+              <dt className="text-muted-foreground">{t("museRegister." + key)}</dt>
+              <dd className="font-semibold">{count}</dd>
+            </div>
+          ) : null)}
+        </dl>
+      )}
+    </div>
   );
 }
 

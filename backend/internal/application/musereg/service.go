@@ -157,7 +157,7 @@ type ResultView struct {
 	OwnInviteUseCount  int    `json:"ownInviteUseCount,omitempty"`
 	OwnInviteRemaining int    `json:"ownInviteRemaining,omitempty"`
 	AccountID          uint64 `json:"accountId,omitempty"`
-	AccountCreated     bool   `json:"accountCreated,omitempty"`
+	AccountCreated     bool   `json:"accountCreated"`
 	OldEmail           string `json:"oldEmail,omitempty"`
 	NewEmail           string `json:"newEmail,omitempty"`
 	BoundEmail         string `json:"boundEmail,omitempty"`

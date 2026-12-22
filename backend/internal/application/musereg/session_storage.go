@@ -116,6 +116,11 @@ func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSes
 	// login consent. OTP dispatch alone never proves an address is free.
 	recordID, change := payload.RecordID, terminalRecord(payload)
 	change.Access = payload.accessDecision()
+	if change.Access != nil && change.Finish {
+		// Link a verified review to the original account without creating
+		// or refreshing credentials while access is pending.
+		change.AccountID = payload.AccountID
+	}
 	owner := payload.Reservation
 	if terminal(payload.Status) && payload.trackedAccess() && owner == "register:"+session.ID {
 		change.MailboxID = payload.PoolID
