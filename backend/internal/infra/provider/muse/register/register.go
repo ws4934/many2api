@@ -973,8 +973,23 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	}
 	if !reg.termsAccepted {
 		if !reg.hasDisclosure() {
-			if _, err := r.setupPage(ctx, reg); err != nil {
+			setup, err := r.setupPage(ctx, reg)
+			if err != nil {
 				return nil, err
+			}
+			if setup.verification || (strings.EqualFold(strings.TrimSpace(setup.destination), "waitlist") && validAccessSnapshot("waitlist", setup.status)) {
+				if err := setup.apply(reg, false); err != nil {
+					return nil, err
+				}
+				if setup.verification && reg.Outcome == accountdomain.MuseCheckpoint {
+					reg.step("access")
+					return registrationSummary(reg), nil
+				}
+				if !setup.verification && strings.EqualFold(strings.TrimSpace(setup.destination), "waitlist") {
+					reg.Outcome, reg.Checkpoint = accountdomain.MuseWaitlist, ""
+					reg.step("access")
+					return registrationSummary(reg), nil
+				}
 			}
 		}
 		if r.cfg.FalcoEnabled {

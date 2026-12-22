@@ -261,7 +261,8 @@ func (r *AccountRepository) CommitMuseRegistration(ctx context.Context, value ac
 	if commit.TaskID != "" && (owner != "register:"+commit.TaskID || commit.AdminID == 0) {
 		return 0, repository.ErrConflict
 	}
-	if (commit.TaskID != "" || commit.Result != "") && commit.Result != "success" {
+	pendingAge := commit.AllowVerification && commit.LoginOnly && commit.Result == "age"
+	if (commit.TaskID != "" || commit.Result != "") && commit.Result != "success" && !pendingAge {
 		return 0, repository.ErrConflict
 	}
 	if value.Provider != account.ProviderMuse || owner == "" || value.Email == "" {
@@ -288,8 +289,16 @@ func (r *AccountRepository) CommitMuseRegistration(ctx context.Context, value ac
 			return err
 		}
 		id = result.ID
-		if commit.Result == "success" {
+		switch {
+		case commit.Result == "success":
 			if err := grantMuseAccess(tx, id); err != nil {
+				return err
+			}
+		case pendingAge:
+			// Keep the verified login credentials for Accounts Center rebind,
+			// but do not expose an age-gated account to product routing.
+			if err := changedOne(tx.Table("provider_accounts").Where("provider=? AND id=?", account.ProviderMuse, id).
+				Updates(map[string]any{"muse_access": "age", "enabled": false, "updated_at": time.Now().UTC()})); err != nil {
 				return err
 			}
 		}

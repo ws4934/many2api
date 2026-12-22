@@ -210,7 +210,7 @@ func (p *sessionPayload) stripPrivateData() {
 	accessReceipt := false
 	if p.Status == "done" && (p.Kind == "login" || p.Kind == "register") && p.Upstream.HTTPStatus() == 200 {
 		switch p.Upstream.Source {
-		case "GET /access", "GET /", "GET /access/disclosure", "GET /access/terms":
+		case "GET /access", "GET /", "GET /access/disclosure", "GET /access/terms", "GET /access/verification", "GET /access/waitlist":
 			accessReceipt = true
 		case "GET /api/session":
 			accessReceipt = p.Result != nil && p.AccountID != 0

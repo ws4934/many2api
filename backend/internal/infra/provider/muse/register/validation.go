@@ -16,11 +16,24 @@ import (
 
 // A decision and its receipt must come from one document.
 type accessDocument struct {
-	destination string
-	status      map[string]any
-	receipt     *UpstreamResponse
-	missing     bool
-	disclosure  bool
+	destination  string
+	status       map[string]any
+	receipt      *UpstreamResponse
+	missing      bool
+	disclosure   bool
+	verification bool
+}
+
+func accessRoutePage(path string) (destination string, verification bool) {
+	path = strings.TrimSuffix(path, "/")
+	switch {
+	case strings.HasSuffix(path, "/access/verification"):
+		return "age_verification", true
+	case strings.HasSuffix(path, "/access/waitlist"):
+		return "waitlist", false
+	default:
+		return "", false
+	}
 }
 
 func decodeAccessDocument(resp *http.Response, body []byte) accessDocument {
@@ -30,8 +43,21 @@ func decodeAccessDocument(resp *http.Response, body []byte) accessDocument {
 	if resp.Request.URL.Path == "/" {
 		reply.Source = "GET /"
 	}
+	routeDest, verification := accessRoutePage(resp.Request.URL.Path)
+	routeFallback := dest == "" && len(status) == 0 && routeDest != "" && raw == "" && !resolvedDestRe.MatchString(text)
+	if routeFallback {
+		dest = routeDest
+		if verification {
+			status = map[string]any{"isAgeGated": true}
+		} else {
+			status = map[string]any{"waitlistStatus": "waitlisted"}
+		}
+	}
 	missing := reply.Format == "empty" || (text != "" && raw == "" && !accessSignal.MatchString(text))
-	return accessDocument{destination: dest, status: status, receipt: reply, missing: missing}
+	if routeFallback {
+		missing = false
+	}
+	return accessDocument{destination: dest, status: status, receipt: reply, missing: missing, verification: verification}
 }
 
 func (r *Registrar) isAccessPage(req *http.Request) bool {
@@ -40,7 +66,11 @@ func (r *Registrar) isAccessPage(req *http.Request) bool {
 		return false
 	}
 	path := strings.TrimSuffix(req.URL.Path, "/")
-	return path == site.Path || path == site.Path+"/access"
+	if path == site.Path || path == site.Path+"/access" {
+		return true
+	}
+	_, verification := accessRoutePage(path)
+	return verification || path == site.Path+"/access/waitlist"
 }
 
 func (r *Registrar) fetchAccess(ctx context.Context, reg *RegistrationState) (accessDocument, error) {
@@ -70,8 +100,12 @@ func (r *Registrar) checkRegistrationAccess(ctx context.Context, reg *Registrati
 		// A missing status may be the onboarding screen, but only a
 		// current first-party disclosure authorizes the terms step.
 		if !page.disclosure || !reg.hasDisclosure() {
-			if _, err := r.setupPage(ctx, reg); err != nil {
+			setup, err := r.setupPage(ctx, reg)
+			if err != nil {
 				return err
+			}
+			if setup.verification || (strings.EqualFold(strings.TrimSpace(setup.destination), "waitlist") && validAccessSnapshot("waitlist", setup.status)) {
+				return setup.apply(reg, afterTerms)
 			}
 		}
 		reg.termsAccepted = false
@@ -85,15 +119,35 @@ func (page accessDocument) apply(reg *RegistrationState, afterTerms bool) error 
 	reg.AccessResponse = reply
 	dest := strings.ToLower(strings.TrimSpace(page.destination))
 	if !validAccessSnapshot(dest, status) {
+		if page.verification {
+			// Muse's dedicated verification route can render a partial
+			// snapshot while the challenge is active. Treat the route itself
+			// as the checkpoint instead of rejecting it as an access failure.
+			reg.Outcome, reg.Checkpoint = account.MuseCheckpoint, "age"
+			reg.AccessResponse = reply
+			if reply.Verification.Kind == "" || reply.Verification.Kind == "ccv" || reply.Verification.Kind == "unknown" {
+				value := dest
+				if value == "" {
+					value = "age_verification"
+				}
+				reply.Verification = Verification{Kind: "age", Field: "resolvedDestination", Value: value}
+			}
+			return nil
+		}
 		return regErr(http.StatusBadGateway, "muse_access_failed", "无法确认产品访问状态", false).withReceipt(reply)
 	}
 	reply.Verification = accessVerification(page.destination, status)
 	outcome := accessOutcome(dest, status)
+	if page.verification && outcome != account.MuseProduct {
+		// The first-party verification route is stronger evidence than a
+		// generic geo/waitlist flag on the same page; do not rotate SID.
+		outcome = account.MuseCheckpoint
+	}
 	// A real waitlist can coexist with unaccepted terms. In the captured
 	// account-selection flow CCV was secondary to that waitlist.
 	waitingWithCCV := (dest == "waitlist" || dest == "waitlist_joined") &&
 		status["hasHatchAccess"] == false && reply.Verification.Kind == "ccv"
-	if reg.Existing && (outcome == account.MuseWaitlist || waitingWithCCV) {
+	if reg.Existing && !page.verification && (outcome == account.MuseWaitlist || waitingWithCCV) {
 		reg.Outcome, reg.Checkpoint = account.MuseWaitlist, checkpointType(dest, status)
 		return nil
 	}
@@ -101,6 +155,15 @@ func (page accessDocument) apply(reg *RegistrationState, afterTerms bool) error 
 	// verification instead of guessing CCV from a generic checkpoint.
 	if outcome == account.MuseCheckpoint {
 		reg.Outcome, reg.Checkpoint = outcome, checkpointType(dest, status)
+		if page.verification && (reg.Checkpoint == "" || reg.Checkpoint == "checkpoint") &&
+			(reply.Verification.Kind == "" || reply.Verification.Kind == "ccv" || reply.Verification.Kind == "unknown") {
+			// /access/verification is Muse's age-confirmation route. A shell
+			// without an explicit snapshot still proves that verification is
+			// required; do not turn it into a generic access failure. Preserve
+			// explicit phone/web/email challenges if Muse returned one.
+			reg.Checkpoint = "age"
+			reply.Verification = Verification{Kind: "age", Field: "resolvedDestination", Value: dest}
+		}
 		return nil
 	}
 	if isGeoBlocked(dest, status) {

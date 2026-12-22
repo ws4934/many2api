@@ -123,6 +123,9 @@ func (r *Registrar) setupPage(ctx context.Context, reg *RegistrationState) (acce
 			reg.step("terms_row_v0")
 		}
 	}
+	if page.verification || (strings.EqualFold(strings.TrimSpace(page.destination), "waitlist") && validAccessSnapshot("waitlist", page.status)) {
+		return page, nil
+	}
 	if page.needsTerms() && reg.hasDisclosure() {
 		return page, nil
 	}

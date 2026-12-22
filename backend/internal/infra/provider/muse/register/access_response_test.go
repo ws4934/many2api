@@ -105,3 +105,29 @@ func TestDisclosureUsesOneCurrentOffer(t *testing.T) {
 		})
 	}
 }
+
+func TestAccessVerificationRouteIsAgeCheckpoint(t *testing.T) {
+	for _, body := range []string{
+		`<html><body>loading verification</body></html>`,
+		`<script>self.__next_f.push([1,"{\"resolvedDestination\":\"main_app\",\"status\":{\"ccvStatus\":\"ccv_required\",\"hasHatchAccess\":false}}"])</script>`,
+		`{"resolvedDestination":"main_app","status":{"hasHatchAccess":false}}`,
+	} {
+		r := pageTestRegistrar(t, func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path == "/access" {
+				http.Redirect(w, req, "/access/verification", http.StatusFound)
+				return
+			}
+			if req.URL.Path != "/access/verification" {
+				t.Fatalf("unexpected request %s", req.URL.Path)
+			}
+			_, _ = io.WriteString(w, body)
+		})
+		reg := &RegistrationState{Existing: true, TaskProxy: &TaskProxy{}}
+		if err := r.checkRegistrationAccess(t.Context(), reg, true); err != nil {
+			t.Fatal(err)
+		}
+		if reg.Outcome != "AGE_CHECKPOINT" || reg.Checkpoint != "age" || reg.AccessResponse == nil || reg.AccessResponse.Verification.Kind != "age" {
+			t.Fatalf("wrong verification decision: %s %s %#v", reg.Outcome, reg.Checkpoint, reg.AccessResponse)
+		}
+	}
+}

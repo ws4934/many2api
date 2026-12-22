@@ -127,6 +127,10 @@ type MuseRegistrationCommit struct {
 	UpstreamStatus    int
 	EncryptedUpstream string
 	LoginOnly         bool
+	// AllowVerification permits persisting a verified existing-account login
+	// whose only pending step is Muse's age confirmation. It is never used
+	// for new registrations or other pending outcomes.
+	AllowVerification bool
 	AdminID           uint64
 	TaskID            string
 	GroupID           string

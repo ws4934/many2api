@@ -53,9 +53,9 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 		}
 	} else if kind == "manual" {
 		if sessionID != "" || input.EmailPoolID != 0 || input.ReviewLogin {
-			return SessionView{}, InputError("手动收码仅支持单个 Gmail 地址")
+			return SessionView{}, InputError("手动收码仅支持单个邮箱地址")
 		}
-		if err := validateGmailAddress(input.Email); err != nil {
+		if err := validateEmailAddress(input.Email); err != nil {
 			return SessionView{}, InputError(err.Error())
 		}
 	} else if kind != emailpool.KindGmail || input.Email != "" {
@@ -405,9 +405,11 @@ func (s *Service) saveNewAccount(ctx context.Context, session accountdomain.Auth
 		AccessToken: jar, RefreshToken: jar,
 		ExpiresAt: result.ExpiresAt, State: state,
 	}
+	pendingAge := payload.LoginApproved && payload.Reg.Outcome == accountdomain.MuseCheckpoint && payload.Reg.Checkpoint == "age"
 	commit := accountdomain.MuseRegistrationCommit{
 		UpstreamStatus: payload.Reg.AccessResponse.HTTPStatus(), EncryptedUpstream: s.sealUpstream(payload.Reg.AccessResponse),
-		AdminID: session.AdminID, TaskID: payload.RecordID, LoginOnly: payload.LoginApproved, At: s.now(), Result: recordResult(payload.Reg, true),
+		AdminID: session.AdminID, TaskID: payload.RecordID, LoginOnly: payload.LoginApproved, AllowVerification: pendingAge,
+		At: s.now(), Result: recordResult(payload.Reg, true),
 	}
 	if proxy := payload.Reg.TaskProxy; proxy != nil {
 		commit.GroupID, commit.GroupName = proxy.GroupID, proxy.GroupName
@@ -426,11 +428,17 @@ func (s *Service) saveNewAccount(ctx context.Context, session accountdomain.Auth
 	payload.RegistrationResult = commit.Result
 	payload.Reservation = ""
 	payload.AccountID = id
-	payload.Result = &ResultView{
-		Existing: result.Existing, Email: result.Email, FrlAccountID: result.FrlAccountID, VMID: result.VMID,
-		InviteCode: result.InviteCode, OwnInviteCode: result.OwnInviteCode, OwnInviteMaxUses: result.OwnInviteMaxUses,
-		OwnInviteUseCount: result.OwnInviteUseCount, OwnInviteRemaining: result.OwnInviteRemaining,
-		AccountID: id, AccountCreated: true,
+	if pendingAge {
+		// Keep the pending result empty so clients show the age-verification
+		// prompt and the rebind action instead of a completed registration.
+		payload.Result = nil
+	} else {
+		payload.Result = &ResultView{
+			Existing: result.Existing, Email: result.Email, FrlAccountID: result.FrlAccountID, VMID: result.VMID,
+			InviteCode: result.InviteCode, OwnInviteCode: result.OwnInviteCode, OwnInviteMaxUses: result.OwnInviteMaxUses,
+			OwnInviteUseCount: result.OwnInviteUseCount, OwnInviteRemaining: result.OwnInviteRemaining,
+			AccountID: id, AccountCreated: true,
+		}
 	}
 	if !result.Existing && payload.FollowUp != nil {
 		payload.AccessVerified = true

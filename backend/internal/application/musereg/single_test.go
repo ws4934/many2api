@@ -35,7 +35,7 @@ func TestManualSingleRegistrationAndLogin(t *testing.T) {
 				}
 				return true
 			})
-			for _, bad := range []string{"", "invalid", "user@domain.test", "a@gmail.com----other"} {
+			for _, bad := range []string{"", "invalid", "a@gmail.com----other"} {
 				if _, err := s.Start(ctx, 1, StartInput{EmailProvider: "manual", Email: bad}); err == nil {
 					t.Fatal("accepted invalid address")
 				}
@@ -290,5 +290,13 @@ func TestReviewSettlesFromConfirmation(t *testing.T) {
 				t.Fatal("ambiguous response erased pending state")
 			}
 		})
+	}
+}
+
+func TestManualRegistrationAcceptsNonGmailEmail(t *testing.T) {
+	s, _ := registrationFixtureWithOverride(t, "main_app", nil)
+	v, err := s.Start(t.Context(), 1, StartInput{EmailProvider: "manual", Email: "user@example.com"})
+	if err != nil || v.Email != "user@example.com" || v.EmailProvider != "manual" {
+		t.Fatalf("non-gmail manual registration rejected: %#v err=%v", v, err)
 	}
 }

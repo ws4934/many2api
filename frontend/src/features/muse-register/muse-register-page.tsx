@@ -111,7 +111,7 @@ export function MuseRegisterPage() {
   const selectedAddress = reviewId ? selectedReview : registrationPool.data?.items.find((item) => String(item.id) === poolId);
   const selectionQuery = reviewId || (registrationPool.isSuccess && !availableCount) ? reviewPool : registrationPool;
   const unavailableSelection = poolId !== "auto" && !selectedAddress;
-  const cannotRegister = manual ? !/^[a-z0-9._%+-]+@(?:gmail|googlemail)\.com$/i.test(gmail.trim()) : !selectionQuery.isSuccess || unavailableSelection || (reviewMode ? !selectedReview : !availableCount);
+  const cannotRegister = manual ? !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(gmail.trim()) : !selectionQuery.isSuccess || unavailableSelection || (reviewMode ? !selectedReview : !availableCount);
   const draft = mode === "rebind" || afterLogin ? rebindDraft : followUpDraft;
   const provider = draft.provider ?? optionsQuery.data?.defaultRebindEmailProvider ?? "manual";
   const createMailbox = (mode === "rebind" || afterLogin !== undefined || (mode === "register" && !manual && !reviewMode && autoRebind)) && provider === "omnimail" && !draft.email.trim();
@@ -441,9 +441,9 @@ export function MuseRegisterPage() {
             )}
             {mode === "register" && manual && (
               <div className="min-w-0 space-y-1.5">
-                <Label htmlFor="muse-manual-email">Gmail</Label>
+                <Label htmlFor="muse-manual-email">{t("museRegister.email")}</Label>
                 <Input type="email" id="muse-manual-email" autoComplete="off" spellCheck={false} maxLength={254}
-                  placeholder="name@gmail.com" value={active && session ? session.email ?? "" : gmail} onChange={(event) => { setGmail(event.target.value); select("register", null); setStartError(undefined); }} />
+                  placeholder="name@example.com" value={active && session ? session.email ?? "" : gmail} onChange={(event) => { setGmail(event.target.value); select("register", null); setStartError(undefined); }} />
               </div>
             )}
             {mode === "register" && !manual && (

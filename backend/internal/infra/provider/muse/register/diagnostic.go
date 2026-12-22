@@ -43,10 +43,9 @@ func (u *UpstreamResponse) Safe() *UpstreamResponse {
 	if u == nil || u.Status < 100 || u.Status > 599 {
 		return nil
 	}
-	out := &UpstreamResponse{Status: u.Status, Format: u.Format, Headers: u.Headers, Source: u.Source}
+	out := &UpstreamResponse{Status: u.Status, Format: u.Format, Headers: u.Headers, Source: u.Source, Verification: u.Verification}
 	if u.Format == "json" {
 		out.Extracted = u.Extracted
-		out.Verification = u.Verification
 	}
 	if pageRedirect(u.Status) {
 		out.Location = diagnosticLocation(u.Location)
@@ -194,7 +193,16 @@ func accessReceipt(resp *http.Response, body []byte, raw string) *UpstreamRespon
 		u.Headers = responseHeaders(resp.Header)
 		u.Extracted = extracted
 	}
-	u.Source = "GET /access"
+	if req := resp.Request; req != nil && req.URL != nil {
+		switch path := strings.TrimSuffix(req.URL.Path, "/"); path {
+		case "/access", "/access/verification", "/access/waitlist", "/access/disclosure", "/access/terms":
+			u.Source = "GET " + path
+		default:
+			u.Source = "GET /access"
+		}
+	} else {
+		u.Source = "GET /access"
+	}
 	return u
 }
 

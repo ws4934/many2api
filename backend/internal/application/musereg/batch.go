@@ -133,9 +133,16 @@ func validateGmailCredential(parts []string) error {
 	}
 }
 
-func validateGmailAddress(email string) error {
+func validateEmailAddress(email string) error {
 	if len(email) > 254 || !batchEmailRe.MatchString(email) {
 		return errors.New("邮箱格式无效")
+	}
+	return nil
+}
+
+func validateGmailAddress(email string) error {
+	if err := validateEmailAddress(email); err != nil {
+		return err
 	}
 	at := strings.LastIndex(email, "@")
 	domain := email[at+1:]

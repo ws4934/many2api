@@ -25,6 +25,32 @@ func (s *Service) boundAccount(ctx context.Context, p *sessionPayload, email str
 	return c, state, ok
 }
 
+// prepareLoginPersistence prepares the fresh login jar/state for an existing
+// upstream account. It never mutates the account store by itself.
+func (s *Service) prepareLoginPersistence(p *sessionPayload, result *museregister.RegistrationResult, state map[string]string) (string, bool) {
+	if result == nil || strings.TrimSpace(result.HatchSess) == "" {
+		return "", false
+	}
+	encoded, err := json.Marshal(result.Cookies)
+	if err != nil {
+		return "", false
+	}
+	rememberLoginRoute(state, p.Reg)
+	state["browser"], state["bound_email"] = result.IdentityKey, result.Email
+	if result.FrlAccessToken != "" {
+		// Never pair fresh access with cookies from another Meta session.
+		delete(state, "meta_cookies")
+		state["frl_access_token"] = result.FrlAccessToken
+		if result.FrlAccountID != "" {
+			state["frl_account_id"] = result.FrlAccountID
+		}
+	}
+	if meta := result.MetaCookiesJSON(); meta != "" && meta != "[]" {
+		state["meta_cookies"] = meta
+	}
+	return string(encoded), true
+}
+
 // Every entry point uses the same decision before either inserting an account
 // or refreshing an existing one. Checking access never implies registration.
 func (s *Service) confirmAccess(ctx context.Context, session account.AuthSession, p *sessionPayload, r *museregister.Registrar, cmd sessionCommand) (SessionView, error) {
@@ -57,6 +83,12 @@ func (s *Service) confirmAccess(ctx context.Context, session account.AuthSession
 			return s.awaitDecision(ctx, session, p, err)
 		}
 		p.resolveAccessError(err, login)
+		if login && p.AccountID == 0 && p.Status == "done" && p.RegistrationResult == "age" &&
+			p.Reg.Outcome == account.MuseCheckpoint && p.Reg.Checkpoint == "age" && result != nil {
+			if encoded, ok := s.prepareLoginPersistence(p, result, state); ok {
+				return s.saveNewAccount(ctx, session, p, result, state, encoded)
+			}
+		}
 		return s.finishSession(ctx, session, p)
 	}
 	if result.Existing != login {
@@ -74,27 +106,14 @@ func (s *Service) confirmAccess(ctx context.Context, session account.AuthSession
 	if p.AccountID != 0 && !sameLoginIdentity(expected.UserID, state["frl_account_id"], result) {
 		return s.failSession(ctx, session, p, "identity_mismatch")
 	}
-	encoded, err := json.Marshal(result.Cookies)
-	if err != nil || strings.TrimSpace(result.HatchSess) == "" {
+	encoded, ok := s.prepareLoginPersistence(p, result, state)
+	if !ok {
 		return s.failSession(ctx, session, p, "account_save_failed")
 	}
-	rememberLoginRoute(state, p.Reg)
-	state["browser"], state["bound_email"] = result.IdentityKey, result.Email
-	if result.FrlAccessToken != "" {
-		// Never pair fresh access with cookies from another Meta session.
-		delete(state, "meta_cookies")
-		state["frl_access_token"] = result.FrlAccessToken
-		if result.FrlAccountID != "" {
-			state["frl_account_id"] = result.FrlAccountID
-		}
-	}
-	if meta := result.MetaCookiesJSON(); meta != "" && meta != "[]" {
-		state["meta_cookies"] = meta
-	}
 	if p.AccountID != 0 {
-		return s.refreshAccount(ctx, session, p, expected, result, state, string(encoded))
+		return s.refreshAccount(ctx, session, p, expected, result, state, encoded)
 	}
-	return s.saveNewAccount(ctx, session, p, result, state, string(encoded))
+	return s.saveNewAccount(ctx, session, p, result, state, encoded)
 }
 
 func (s *Service) checkAccess(ctx context.Context, session account.AuthSession, p *sessionPayload, r *museregister.Registrar, cmd sessionCommand, login bool) (*museregister.RegistrationResult, error) {

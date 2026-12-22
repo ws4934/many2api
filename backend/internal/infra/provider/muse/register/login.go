@@ -288,7 +288,9 @@ func (r *Registrar) FinishLogin(ctx context.Context, reg *RegistrationState, log
 		return nil, err
 	}
 	if reg.Outcome != accountdomain.MuseProduct {
-		return nil, regErr(http.StatusBadGateway, "muse_login_access_failed", "未确认产品访问权限，保留原凭据", false).withReceipt(reg.AccessResponse)
+		// Keep the fresh login summary available to callers that are allowed
+		// to persist a verified existing account (for example age rebind).
+		return registrationSummary(reg), regErr(http.StatusBadGateway, "muse_login_access_failed", "未确认产品访问权限，保留原凭据", false).withReceipt(reg.AccessResponse)
 	}
 	return registrationSummary(reg), nil
 }
