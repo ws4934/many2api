@@ -84,7 +84,7 @@ export type EgressNodeInput = {
 };
 
 export type EgressProxyProfileDTO = {
-	id: string; name: string; proxyDisplay?: string; proxyFingerprint?: string;
+	id: string; name: string; proxyDisplay?: string; proxyFingerprint?: string; sticky?: boolean;
 	boundNodeCount: number; createdAt: string; updatedAt: string;
 };
 
@@ -236,7 +236,7 @@ const egressNodeValidator = hasShape({
 });
 const decodeEgressNode = createValidatedDecoder<EgressNodeDTO>("egress node", egressNodeValidator);
 const egressProxyProfileValidator = hasShape({
-  id: isString, name: isString, proxyDisplay: isOptional(isString), proxyFingerprint: isOptional(isString),
+  id: isString, name: isString, proxyDisplay: isOptional(isString), proxyFingerprint: isOptional(isString), sticky: isOptional(isBoolean),
   boundNodeCount: isNumber, createdAt: isString, updatedAt: isString,
 });
 const probeShape = hasShape({
@@ -399,6 +399,15 @@ export function createEgressProxyProfile(input: EgressProxyProfileInput): Promis
 
 export function getEgressProxyProfile(id: string): Promise<EgressProxyProfileDTO> {
 	return apiRequest(`/api/admin/v1/egress-proxy-profiles/${id}`, {}, decodeEgressProxyProfile);
+}
+
+export function selectedProxyQuery(id: string) {
+  return {
+    queryKey: ["egress-proxy-profiles", "selected", id],
+    queryFn: () => getEgressProxyProfile(id),
+    enabled: !!id,
+    staleTime: 30_000,
+  };
 }
 
 export function updateEgressProxyProfile(id: string, input: EgressProxyProfileInput): Promise<EgressProxyProfileDTO> {

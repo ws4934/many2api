@@ -28,6 +28,7 @@ import { BackupProxies, RegistrationProxy, RebindEgressNode } from "./task-route
 import { availableGmailQuery, privateMutation, stateLabel } from "./queries";
 import { UpstreamButton } from "./upstream-response";
 import { museFailure, type MuseDiagnostic, cancelMuseBatch, cancelMuseRegistration, getMuseBatch, getMuseRegistration, getMuseRegistrationOptions, useOmniMailDomains, resendMuseRegistrationOTP, startMuseBatch, startMuseRebind, startMuseRegistration, submitMuseRegistrationOTP, type InviteMode, type MuseBatchDTO, type MuseRegistrationSessionDTO } from "@/features/muse-register/muse-register-api";
+import { selectedProxyQuery } from "@/features/settings/settings-api";
 
 function unavailable(error: unknown) {
   return error instanceof ApiError && [401, 403, 404, 410].includes(error.status);
@@ -96,7 +97,11 @@ export function MuseRegisterPage() {
   const [proxyProfileId, setProxyProfileId] = useState(saved.proxyProfileId);
   const [autoRotateProxy, setAutoRotateProxy] = useState(saved.autoRotateProxy);
   const [backupProxyIds, setBackupProxyIds] = useState(saved.backupProxyIds);
-  const needsBackup = mode !== "rebind" && autoRotateProxy && backupProxyIds.length === 0;
+  const registrationMode = mode === "register" || mode === "batch";
+  const primaryProfileQuery = useQuery(selectedProxyQuery(registrationMode ? proxyProfileId : ""));
+  const primarySticky = primaryProfileQuery.data?.sticky === true;
+  const needsBackup = autoRotateProxy && backupProxyIds.length === 0 && !primarySticky;
+  const invalidRoute = registrationMode && !!proxyProfileId && (!primaryProfileQuery.isSuccess || needsBackup);
   const taskOptions = {
     inviteMode: invites.mode, inviteCodes, proxyProfileId: proxyProfileId || "0",
     autoRotateProxy, backupProxyIds: autoRotateProxy ? backupProxyIds : undefined,
@@ -268,7 +273,7 @@ export function MuseRegisterPage() {
   }
 
   const handleStart = () => {
-    if (cannotRegister || needsBackup) return;
+    if (cannotRegister || invalidRoute) return;
     if (autoRebind && rebind.provider === "manual" && !rebindInput.newEmail) {
       toast.error(t("museRegister.newEmailRequired"));
       return;
@@ -304,7 +309,7 @@ export function MuseRegisterPage() {
   };
 
   const handleStartBatch = () => {
-    if (needsBackup) return;
+    if (invalidRoute) return;
     if (usePool) {
       batchStartMutation.mutate({ lines: [], usePool: true, ...taskOptions }, { onSettled: batchStartMutation.reset });
       return;
@@ -316,8 +321,8 @@ export function MuseRegisterPage() {
     batchStartMutation.mutate({ lines, ...taskOptions }, { onSettled: batchStartMutation.reset });
   };
 
-  const backupOptions = proxyProfileId && (
-    <BackupProxies primary={proxyProfileId} enabled={autoRotateProxy} onEnabledChange={setAutoRotateProxy}
+  const backupOptions = proxyProfileId && primaryProfileQuery.isSuccess && (
+    <BackupProxies primary={proxyProfileId} sticky={primarySticky} enabled={autoRotateProxy} onEnabledChange={setAutoRotateProxy}
       ids={backupProxyIds} onChange={setBackupProxyIds} />
   );
   const statusError = sessionQuery.error instanceof ApiError && sessionQuery.error.status === 403
@@ -474,7 +479,7 @@ export function MuseRegisterPage() {
             {mode === "batch" && backupOptions}
           </fieldset>
           <div className="mt-4 flex flex-wrap items-center gap-2">
-            <Button onClick={mode === "batch" ? handleStartBatch : mode === "rebind" ? handleStartRebind : handleStart} disabled={busy || invalidDomain || needsBackup || inviteCodes?.length === 0 || (mode === "register" && cannotRegister)}>
+            <Button onClick={mode === "batch" ? handleStartBatch : mode === "rebind" ? handleStartRebind : handleStart} disabled={busy || invalidDomain || invalidRoute || inviteCodes?.length === 0 || (mode === "register" && cannotRegister)}>
               {starting ? <Spinner /> : <Send />}
               {mode === "batch" ? t("museRegister.startBatch") : mode === "rebind" ? t("museRegister.startRebind") : t("museRegister.start")}
             </Button>

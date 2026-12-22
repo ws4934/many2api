@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	domain "github.com/chenyme/grok2api/backend/internal/domain/egress"
-	"github.com/chenyme/grok2api/backend/internal/infra/security"
 	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
@@ -197,16 +196,7 @@ func (s *Service) publicProxyProfile(value domain.ProxyProfile) domain.PublicPro
 		ID: value.ID, Name: value.Name, BoundNodeCount: value.BoundNodeCount,
 		CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt,
 	}
-	proxyURL, err := s.cipher.Decrypt(value.EncryptedProxyURL)
-	if err != nil {
-		return result
-	}
-	proxyURL, err = NormalizeProxyURL(proxyURL)
-	if err != nil || proxyURL == "" {
-		return result
-	}
-	result.ProxyDisplay = ProxyDisplay(proxyURL)
-	result.ProxyFingerprint = security.HashToken(proxyURL)[:12]
+	result.ProxyDisplay, result.ProxyFingerprint, result.Sticky = s.proxyMetadata(value.EncryptedProxyURL)
 	return result
 }
 

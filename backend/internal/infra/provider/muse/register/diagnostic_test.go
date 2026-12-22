@@ -48,6 +48,23 @@ func TestTaskProxyFailureClassification(t *testing.T) {
 	}
 }
 
+func TestRequestFailuresDoNotChangeProxySession(t *testing.T) {
+	for _, cause := range []error{
+		context.Canceled, context.DeadlineExceeded, io.ErrUnexpectedEOF,
+		&net.DNSError{Name: "example.invalid"}, &infraegress.ProxyConnectError{StatusCode: 407},
+		&infraegress.ProxyConnectError{StatusCode: 502}, syscall.ECONNRESET,
+	} {
+		if retryableAccessError(cause) || retryableAccessError(&ConnectionFailure{error: taskProxyFailure(cause)}) {
+			t.Errorf("unexpected retry for %T", cause)
+		}
+	}
+	for _, code := range []string{"muse_access_failed", "muse_accept_tos_failed", "muse_tls_failed", "muse_proxy_tls_failed", "muse_proxy_socks_auth"} {
+		if retryableAccessError(&RegistrationError{Code: code, Upstream: &UpstreamResponse{Status: 200}}) {
+			t.Errorf("unexpected retry for %s", code)
+		}
+	}
+}
+
 func TestUpstreamProjection(t *testing.T) {
 	for _, tc := range []struct{ body, format, code, message string }{
 		{`{"type":"invalid_request","message":"Invalid input","token":"private-marker"}`, "json", "invalid_request", "Invalid input"},

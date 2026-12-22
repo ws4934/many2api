@@ -244,9 +244,15 @@ func (s *Service) recordView(row account.MuseRegistrationRecord) (RecordView, er
 		}
 		for i := range v.Timeline {
 			event := &v.Timeline[i]
-			if event.Step == "proxy_rotated" {
+			switch event.Step {
+			case "proxy_rotated":
 				event.Reason = failureMessage(event.Reason, 0)
-			} else {
+			case "proxy_sid_rotated":
+				// Only expose known local codes for translation in the timeline.
+				if !slices.Contains([]string{"waitlist", "geo_blocked", "access_error"}, event.Reason) {
+					event.Reason = ""
+				}
+			default:
 				event.Reason = manualReasons[event.Reason]
 			}
 		}

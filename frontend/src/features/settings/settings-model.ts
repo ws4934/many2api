@@ -396,6 +396,30 @@ function validHTTPURL(value: string): boolean {
   }
 }
 
+const accountMarker = "{account}";
+const accountSentinel = "grok2api_account_placeholder";
+
+// The checkbox expresses intent only. Never rewrite a username/password or
+// infer an IP policy from a provider name or a literal session identifier.
+export function proxyTemplateState(value: string, saved?: boolean, requested?: boolean) {
+  const raw = value.trim();
+  const tunnel = /^(trojan|vless|ss|vmess):/i.test(raw);
+  const marker = raw.includes(accountMarker);
+  const legacy = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d+):([^:]+):(.+)$/.exec(raw);
+  const valid = marker && !tunnel && !raw.includes(accountSentinel) &&
+    raw.indexOf(accountMarker) === raw.lastIndexOf(accountMarker) &&
+    (legacy
+      ? legacy[1].split(".").every((n) => String(Number(n)) === n && Number(n) <= 255) &&
+        Number(legacy[2]) > 0 && Number(legacy[2]) <= 65535 && legacy[3].includes(accountMarker)
+      : validProxyURL(raw));
+  const detected = raw ? valid : saved;
+  const checked = requested ?? detected ?? false;
+  const issue = marker && !valid ? "invalidTemplate"
+    : checked && !detected ? "missingTemplate"
+    : !checked && detected ? "removeTemplate" : undefined;
+  return { checked, detected, issue, tunnel };
+}
+
 /** Performs fast client-side proxy validation; the backend remains authoritative. */
 function validProxyURL(value: string): boolean {
   const trimmed = value.trim();
@@ -410,7 +434,7 @@ function validProxyURL(value: string): boolean {
   if (scheme === "vmess") return validVMessURL(trimmed);
   if (scheme === "ss") return validShadowsocksURL(trimmed);
   try {
-    const parseValue = trimmed.replaceAll("{account}", "grok2api_account_placeholder");
+    const parseValue = trimmed.replaceAll(accountMarker, accountSentinel);
     const parsed = new URL(parseValue);
     if (!parsed.host || !parsed.hostname) return false;
     const parsedScheme = parsed.protocol.replace(/:$/, "").toLowerCase();
@@ -436,8 +460,8 @@ function validProxyURL(value: string): boolean {
     }
     if (!["http", "https", "socks4", "socks4a", "socks5", "socks5h"].includes(parsedScheme)) return false;
     if (parsed.search || parsed.hash || (parsed.pathname !== "" && parsed.pathname !== "/")) return false;
-    if (trimmed.includes("{account}")) {
-      if (!parsed.username.includes("grok2api_account_placeholder")) return false;
+    if (trimmed.includes(accountMarker)) {
+      if (trimmed.includes(accountSentinel) || !parsed.username.includes(accountSentinel)) return false;
     }
     return true;
   } catch {

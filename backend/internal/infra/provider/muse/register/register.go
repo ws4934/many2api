@@ -77,6 +77,85 @@ type TaskProxy struct {
 	GroupID           string `json:"groupId,omitempty"`
 	GroupName         string `json:"groupName,omitempty"`
 	EncryptedProxyURL string `json:"encryptedProxyURL,omitempty"`
+	Sticky            bool   `json:"sticky,omitempty"` // Username template, not a guarantee of a different IP.
+	AllowSIDRotation  bool   `json:"allowSidRotation,omitempty"`
+}
+
+// applyProxySwitch moves the session to a new proxy route and rotates the
+// sticky session id (affinity) so the new exit is not tied to the old lease.
+func (r *Registrar) applyProxySwitch(reg *RegistrationState, next TaskProxy) (from, to TaskProxy) {
+	if reg == nil {
+		return TaskProxy{}, next
+	}
+	if reg.TaskProxy != nil {
+		from = *reg.TaskProxy
+	}
+	route := next
+	reg.TaskProxy = &route
+	r.rotateAffinity(reg)
+	return from, route
+}
+
+func (r *Registrar) rotateAffinity(reg *RegistrationState) {
+	if reg == nil {
+		return
+	}
+	reg.ProxyAttempt++
+	reg.EgressAffinity = "muse_register_" + reg.ID + "_" + strconv.Itoa(reg.ProxyAttempt)
+}
+
+const maxProxySIDRotations = 5
+
+// A change of session identifier never implies a verified change of exit IP.
+func (r *Registrar) rotateSID(reg *RegistrationState, reason string) bool {
+	if reg == nil || reg.TaskProxy == nil || !reg.TaskProxy.Sticky || !reg.TaskProxy.AllowSIDRotation ||
+		reg.ProxyAttempt >= maxProxySIDRotations {
+		return false
+	}
+	r.rotateAffinity(reg)
+	if reg.ProxySIDRotated != nil {
+		reg.ProxySIDRotated(*reg.TaskProxy, reason)
+	}
+	return true
+}
+
+func retryableAccessError(err error) bool {
+	// A transport error, HTTP error (including 403/429), or an unreadable
+	// snapshot is not an access decision. Preserve the original failure.
+	var regError *RegistrationError
+	if !errors.As(err, &regError) || regError.Upstream.HTTPStatus() != http.StatusOK {
+		return false
+	}
+	return regError.Code == "geo_blocked"
+}
+
+// retryAccessWithSID retries a failed access read with a fresh sticky SID on
+// the same route. Non-sticky proxies keep their previous fixed behavior.
+func (r *Registrar) retryAccessWithSID(ctx context.Context, reg *RegistrationState, afterTerms bool, err error, reason string) error {
+	for ctx.Err() == nil && retryableAccessError(err) {
+		// Age / face / verification-card outcomes require a real person;
+		// changing the exit IP cannot clear them, so never rotate or recheck.
+		if reg != nil && reg.Outcome == accountdomain.MuseCheckpoint {
+			return err
+		}
+		if !r.rotateSID(reg, reason) {
+			return err
+		}
+		if !waitForProxyRotation(ctx) {
+			return ctx.Err()
+		}
+		err = r.checkRegistrationAccess(ctx, reg, afterTerms)
+	}
+	return err
+}
+
+func waitForProxyRotation(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(time.Second):
+		return true
+	}
 }
 
 // RegistrationState is the encrypted state persisted between registration API calls.
@@ -98,6 +177,8 @@ type RegistrationState struct {
 	Region             string                    `json:"region,omitempty"`
 	EgressAffinity     string                    `json:"egressAffinity"`
 	EgressNodeID       uint64                    `json:"egressNodeId,omitempty"`
+	ProxyAttempt       int                       `json:"proxyAttempt,omitempty"`
+	ProxySIDRotated    func(TaskProxy, string)   `json:"-"`
 	TaskProxy          *TaskProxy                `json:"taskProxy,omitempty"` // nil for account operations
 	CSRFToken          string                    `json:"csrf,omitempty"`
 	WaterfallID        string                    `json:"waterfallId,omitempty"`
@@ -562,10 +643,10 @@ func (r *Registrar) StartWithFallback(ctx context.Context, reg *RegistrationStat
 		if next.EncryptedProxyURL == "" {
 			return nil, err
 		}
+		from, to := r.applyProxySwitch(reg, next)
 		if switched != nil {
-			switched(*reg.TaskProxy, next, err)
+			switched(from, to, err)
 		}
-		reg.TaskProxy = &next
 	}
 	reg.Cookies = seedRegistrationCookies(reg.Cookies)
 	reg.step("home")
@@ -763,7 +844,25 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	}
 	// The first snapshot is a precondition, not the registration result.
 	if err := r.checkRegistrationAccess(ctx, reg, false); err != nil {
-		return nil, err
+		if err := r.retryAccessWithSID(ctx, reg, false, err, "access_error"); err != nil {
+			return nil, err
+		}
+	}
+	// Waitlist can be tied to the sticky exit. Rotate the session id on the
+	// same route and re-read /access. Checkpoint outcomes (age, face, other
+	// verification cards) require a human and must not rotate or recheck.
+	for reg.Outcome == accountdomain.MuseWaitlist {
+		if !r.rotateSID(reg, "waitlist") {
+			break
+		}
+		if !waitForProxyRotation(ctx) {
+			return nil, ctx.Err()
+		}
+		if err := r.checkRegistrationAccess(ctx, reg, false); err != nil {
+			if err := r.retryAccessWithSID(ctx, reg, false, err, "access_error"); err != nil {
+				return nil, err
+			}
+		}
 	}
 	reg.step("access")
 	if reg.Outcome == accountdomain.MuseCheckpoint {
@@ -777,7 +876,9 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 		return nil, err
 	}
 	if err := r.checkRegistrationAccess(ctx, reg, true); err != nil {
-		return nil, err
+		if err := r.retryAccessWithSID(ctx, reg, true, err, "geo_blocked"); err != nil {
+			return nil, err
+		}
 	}
 	// The first snapshot immediately after accepting terms can still show
 	// the previous waitlist. Read once more; never replay registration or TOS.
@@ -789,7 +890,25 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 		case <-time.After(time.Second):
 		}
 		if err := r.checkRegistrationAccess(ctx, reg, true); err != nil {
-			return nil, err
+			if err := r.retryAccessWithSID(ctx, reg, true, err, "geo_blocked"); err != nil {
+				return nil, err
+			}
+		}
+	}
+	// Still waitlisted: rotate the sticky SID and re-read /access. Only reads
+	// are replayed, never registration or TOS. Checkpoint outcomes are final.
+	for reg.Outcome == accountdomain.MuseWaitlist {
+		if !r.rotateSID(reg, "waitlist") {
+			break
+		}
+		reg.step("waitlist_rechecking")
+		if !waitForProxyRotation(ctx) {
+			return nil, ctx.Err()
+		}
+		if err := r.checkRegistrationAccess(ctx, reg, true); err != nil {
+			if err := r.retryAccessWithSID(ctx, reg, true, err, "geo_blocked"); err != nil {
+				return nil, err
+			}
 		}
 	}
 	reg.step("access_rechecked")
@@ -818,6 +937,19 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 				return nil, err
 			}
 			reg.step("access_rechecked")
+			for reg.Outcome == accountdomain.MuseWaitlist {
+				if !r.rotateSID(reg, "waitlist") {
+					break
+				}
+				if !waitForProxyRotation(ctx) {
+					return nil, ctx.Err()
+				}
+				if err := r.checkRegistrationAccess(ctx, reg, true); err != nil {
+					if err := r.retryAccessWithSID(ctx, reg, true, err, "geo_blocked"); err != nil {
+						return nil, err
+					}
+				}
+			}
 			if reg.Outcome != accountdomain.MuseProduct {
 				return registrationSummary(reg), nil
 			}

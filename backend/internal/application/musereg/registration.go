@@ -223,6 +223,13 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 func (s *Service) confirmRegistration(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload, registrar *museregister.Registrar, code string) (SessionView, error) {
 	progress := s.batchProgress(session.AdminID, payload.RecordID)
 	payload.Reg.Progress = progress.step
+	payload.Reg.ProxySIDRotated = func(proxy museregister.TaskProxy, reason string) {
+		progress.flush()
+		s.trace(session.AdminID, payload.RecordID, "proxy_sid_rotated", accountdomain.MuseRecordUpdate{
+			GroupID: proxy.GroupID, GroupName: proxy.GroupName, Attempted: true,
+			Event: accountdomain.MuseRecordEvent{Reason: reason},
+		})
+	}
 	result, err := registrar.ConfirmAndComplete(ctx, payload.Reg, code, payload.Profile, payload.InviteCodes, discardProviderLog)
 	progress.flush()
 	if err != nil {
@@ -320,6 +327,7 @@ func (s *Service) confirmRegistration(ctx context.Context, session accountdomain
 		follow := &museregister.RegistrationState{ID: session.ID, Email: result.Email, EgressAffinity: payload.Reg.EgressAffinity}
 		if payload.Reg.TaskProxy != nil {
 			route := *payload.Reg.TaskProxy
+			route.AllowSIDRotation = false
 			follow.TaskProxy = &route
 		}
 		payload.Reg = follow
@@ -337,5 +345,4 @@ func (s *Service) confirmRegistration(ctx context.Context, session accountdomain
 	}
 	payload.Status = "done"
 	return s.finishSession(ctx, session, payload)
-
 }

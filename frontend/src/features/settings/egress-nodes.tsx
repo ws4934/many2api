@@ -22,7 +22,7 @@ import { useProviders } from "@/entities/provider/provider-api";
 import { extensionEgressScopes, providerLabel } from "@/entities/provider/provider-presentation";
 import { EgressAutomation, EgressSources } from "@/features/settings/egress-operations";
 import { EgressProxyProfiles, ProxyProfilePicker } from "@/features/settings/egress-proxy-profiles";
-import { cleanupUnhealthyEgressNodes, createEgressNode, deleteEgressNode, deleteEgressNodes, getEgressNodeProxyURL, importEgressText, listEgressNodes, previewUnhealthyEgressNodes, refreshEgressClearance, testEgressNode, updateEgressNode, updateEgressNodesEnabled, type ClearanceMode, type EgressIPProbeDTO, type EgressNodeDTO, type EgressNodeInput, type EgressScope } from "@/features/settings/settings-api";
+import { cleanupUnhealthyEgressNodes, createEgressNode, deleteEgressNode, deleteEgressNodes, getEgressNodeProxyURL, importEgressText, listEgressNodes, previewUnhealthyEgressNodes, refreshEgressClearance, selectedProxyQuery, testEgressNode, updateEgressNode, updateEgressNodesEnabled, type ClearanceMode, type EgressIPProbeDTO, type EgressNodeDTO, type EgressNodeInput, type EgressScope } from "@/features/settings/settings-api";
 import { ErrorState, TableLoadingRow } from "@/shared/components/data-state";
 import { DataTableShell } from "@/shared/components/data-table-shell";
 import { DataTableFilters } from "@/shared/components/data-table-filters";
@@ -32,6 +32,8 @@ import { VirtualTableBody } from "@/shared/components/virtual-table-body";
 import { useDebouncedValue } from "@/shared/hooks/use-debounced-value";
 import { cn } from "@/shared/lib/cn";
 import { nextTableSort, type SortOrder, type TableSort } from "@/shared/lib/table-sort";
+import { ProxyTemplateField } from "./proxy-template";
+import { proxyTemplateState } from "./settings-model";
 
 const emptyInput: EgressNodeInput = { name: "", scope: "grok_build", enabled: true, proxyPool: false, accountCapacity: 0, proxyURL: "", userAgent: "", cloudflareCookies: "" };
 type ImportForm = { name: string; scope: EgressScope; accountCapacity: number; content: string };
@@ -49,6 +51,13 @@ export function EgressNodes({ title, clearanceMode }: { title: string; clearance
   const [importOpen, setImportOpen] = useState(false);
   const [importForm, setImportForm] = useState<ImportForm>(emptyImport);
   const [form, setForm] = useState<EgressNodeInput>(emptyInput);
+  const [templateChoice, setTemplateChoice] = useState<boolean>();
+  const profileId = form.proxyProfileId && form.proxyProfileId !== "0" ? form.proxyProfileId : "";
+  const fromLibrary = !!profileId;
+  const savedProfile = useQuery(selectedProxyQuery(editing !== undefined ? profileId : ""));
+  const template = proxyTemplateState(form.proxyURL ?? "", editing?.proxyConfigured ? editing.accountBoundProxy : undefined, templateChoice);
+  const invalidTemplate = !fromLibrary && !!template.issue;
+  const automaticPool = fromLibrary ? savedProfile.data?.sticky : template.detected;
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [sort, setSort] = useState<TableSort>({ field: "", order: "asc" });
@@ -90,6 +99,7 @@ export function EgressNodes({ title, clearanceMode }: { title: string; clearance
     onError: (error) => showError(error, t("settings.egress.operationFailed")),
   });
   const revealProxy = useMutation({
+    gcTime: 0, retry: false,
     mutationFn: () => {
       if (!editing) throw new Error(t("egressProxyProfiles.revealUnavailable"));
       return getEgressNodeProxyURL(editing.id);
@@ -175,6 +185,7 @@ export function EgressNodes({ title, clearanceMode }: { title: string; clearance
   });
 
   function openCreate() {
+    setTemplateChoice(undefined);
     setForm(emptyInput);
     setProxyVisible(false);
     setRevealedProxyURL("");
@@ -188,6 +199,7 @@ export function EgressNodes({ title, clearanceMode }: { title: string; clearance
   }
 
   function openEdit(node: EgressNodeDTO) {
+    setTemplateChoice(undefined);
     setForm({ name: node.name, scope: node.scope, enabled: node.enabled, proxyPool: node.proxyPool, accountCapacity: node.accountCapacity, proxyProfileId: node.proxyProfileId, userAgent: noBrowserIdentity(node.scope) ? "" : node.userAgent, proxyURL: "", cloudflareCookies: "" });
     setProxyVisible(false);
     setRevealedProxyURL("");
@@ -407,7 +419,7 @@ export function EgressNodes({ title, clearanceMode }: { title: string; clearance
             <DialogTitle>{editing ? t("settings.egress.editTitle") : t("settings.egress.addTitle")}</DialogTitle>
             <DialogDescription>{t("console.egressDialogDescription")}</DialogDescription>
           </DialogHeader>
-          <form className="space-y-3.5" onSubmit={(event) => { event.preventDefault(); event.stopPropagation(); save.mutate(); }}>
+          <form className="space-y-3.5" onSubmit={(event) => { event.preventDefault(); event.stopPropagation(); if (!invalidTemplate && !save.isPending) save.mutate(); }}>
             <div className="flex items-center justify-between gap-4 rounded-md bg-muted/45 px-3 py-2.5">
               <Label htmlFor="egress-enabled">{t("settings.egress.enabled")}</Label>
               <Switch id="egress-enabled" checked={form.enabled} onCheckedChange={(enabled) => setForm({ ...form, enabled })} />
@@ -433,30 +445,35 @@ export function EgressNodes({ title, clearanceMode }: { title: string; clearance
               </div>
             ) : null}
             {!editing?.sourceId ? <Field label={t("egressProxyProfiles.assignment")} controlId="egress-proxy-profile" help={t("egressProxyProfiles.assignmentHelp")}>
-              <ProxyProfilePicker id="egress-proxy-profile" usage="node" emptyLabel={t("egressProxyProfiles.independent")} value={form.proxyProfileId && form.proxyProfileId !== "0" ? form.proxyProfileId : ""} onChange={(value) => {
+              <ProxyProfilePicker id="egress-proxy-profile" usage="node" emptyLabel={t("egressProxyProfiles.independent")} value={profileId} onChange={(value) => {
+                setTemplateChoice(undefined);
                 setProxyVisible(false);
                 setRevealedProxyURL("");
                 setForm({ ...form, proxyProfileId: value || (editing?.proxyProfileId ? "0" : undefined), proxyURL: "" });
               }} onCreate={() => { setProfileLibraryCreate(true); setProfileLibraryOpen(true); }} />
             </Field> : null}
-            <Field label={t("settings.egress.proxyURL")} controlId="egress-proxy" help={t("settings.egress.proxyProtocols")}>
+            <Field label={t("settings.egress.proxyURL")} controlId="egress-proxy" help={t("egressProxyProfiles.protocols")}>
               <div className="flex gap-2">
-              <Input id="egress-proxy" type={proxyVisible ? "text" : "password"} autoComplete="new-password" disabled={Boolean(form.proxyProfileId && form.proxyProfileId !== "0")} placeholder={form.proxyProfileId && form.proxyProfileId !== "0" ? t("egressProxyProfiles.managedByProfile") : editing?.proxyConfigured ? t("settings.egress.keepConfigured") : "socks5h://user:pass@host:port"} value={form.proxyURL} onChange={(event) => {
+              <Input id="egress-proxy" type={proxyVisible ? "text" : "password"} autoComplete="new-password" disabled={fromLibrary}
+                aria-invalid={invalidTemplate} aria-describedby={fromLibrary ? undefined : "egress-template-hint"}
+                placeholder={fromLibrary ? t("egressProxyProfiles.managedByProfile") : editing?.proxyConfigured ? t("settings.egress.keepConfigured") : "socks5h://user:pass@host:port"} value={form.proxyURL} onChange={(event) => {
                 const proxyURL = event.target.value;
                 setForm({ ...form, proxyURL, proxyProfileId: editing?.proxyProfileId ? "0" : undefined, proxyPool: editing?.proxyConfigured || proxyURL.trim() ? form.proxyPool : false });
               }} />
-              {editing?.proxyConfigured ? <Button type="button" variant="outline" size="icon" className="shrink-0" disabled={revealProxy.isPending || Boolean(form.proxyProfileId && form.proxyProfileId !== "0")} aria-label={t(proxyVisible ? "egressProxyProfiles.hide" : "egressProxyProfiles.reveal")} onClick={() => {
-                if (revealedProxyURL) setProxyVisible((visible) => !visible);
+              {!fromLibrary && (editing?.proxyConfigured || form.proxyURL) ? <Button type="button" variant="outline" size="icon" className="shrink-0" disabled={revealProxy.isPending} aria-label={t(proxyVisible ? "egressProxyProfiles.hide" : "egressProxyProfiles.reveal")} onClick={() => {
+                if (form.proxyURL || proxyVisible) setProxyVisible((visible) => !visible);
                 else revealProxy.mutate();
               }}>{revealProxy.isPending ? <Spinner /> : proxyVisible ? <EyeOff /> : <Eye />}</Button> : null}
               </div>
             </Field>
+            {!fromLibrary && <ProxyTemplateField id="egress-template" state={template} onChange={setTemplateChoice} />}
             <div className="flex items-start justify-between gap-4 rounded-md bg-muted/45 px-3 py-2.5">
               <div className="space-y-1">
                 <Label htmlFor="egress-proxy-pool">{t("settings.egress.proxyPool")}</Label>
                 <p className="max-w-[390px] text-xs leading-5 text-muted-foreground">{t("settings.egress.proxyPoolHelp")}</p>
               </div>
-              <Switch id="egress-proxy-pool" className="mt-0.5" checked={form.proxyPool} disabled={!editing?.proxyConfigured && !form.proxyURL?.trim() && !form.proxyProfileId} onCheckedChange={(proxyPool) => setForm({ ...form, proxyPool })} />
+              <Switch id="egress-proxy-pool" className="mt-0.5" checked={automaticPool || form.proxyPool}
+                disabled={automaticPool || (!editing?.proxyConfigured && !form.proxyURL?.trim() && !fromLibrary)} onCheckedChange={(proxyPool) => setForm({ ...form, proxyPool })} />
             </div>
             {!noBrowserIdentity(form.scope) && (clearanceMode === "manual" || form.scope === "grok_console_asset") ? (
               <Field label={t("settings.egress.userAgent")} controlId="egress-user-agent">
@@ -470,7 +487,7 @@ export function EgressNodes({ title, clearanceMode }: { title: string; clearance
             ) : null}
             <DialogFooter>
               <Button type="button" variant="secondary" size="sm" onClick={() => setEditing(undefined)}>{t("common.cancel")}</Button>
-              <Button type="submit" size="sm" disabled={!form.name.trim() || save.isPending}>{save.isPending ? <Spinner /> : null}{t("common.save")}</Button>
+              <Button type="submit" size="sm" disabled={!form.name.trim() || save.isPending || invalidTemplate}>{save.isPending ? <Spinner /> : null}{t("common.save")}</Button>
             </DialogFooter>
           </form>
         </DialogContent>
@@ -503,6 +520,7 @@ export function EgressNodes({ title, clearanceMode }: { title: string; clearance
         onOpenChange={(open) => { setProfileLibraryOpen(open); if (!open) setProfileLibraryCreate(false); }}
         onCreated={(profile) => {
           if (!profileLibraryCreate || editing === undefined) return;
+          setTemplateChoice(undefined);
           setProxyVisible(false);
           setRevealedProxyURL("");
           setForm((current) => ({ ...current, proxyProfileId: profile.id, proxyURL: "" }));

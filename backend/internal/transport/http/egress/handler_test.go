@@ -189,6 +189,40 @@ func TestProxyProfileURLRevealIsExplicitAndNeverCacheable(t *testing.T) {
 	}
 }
 
+func TestProfileTemplateMetadataDoesNotRevealCredentials(t *testing.T) {
+	cipher, err := security.NewCipher("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := &proxyRevealRepository{}
+	admin := gin.New()
+	NewHandler(egressapp.NewService(repo, cipher, "")).Register(admin.Group(""))
+	for _, tc := range []struct {
+		address string
+		sticky  bool
+	}{
+		{"socks5h://user-{account}:private-secret@proxy.example:1080", true},
+		{"127.0.0.1:1080:user-{account}:private-secret", true},
+		{"http://user-sid-123:private-secret@proxy.example:1080", false},
+	} {
+		encrypted, err := cipher.Encrypt(tc.address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		repo.profile = egressdomain.ProxyProfile{ID: 9, Name: "test", EncryptedProxyURL: encrypted}
+		for _, path := range []string{"/egress-proxy-profiles", "/egress-proxy-profiles/9"} {
+			w := httptest.NewRecorder()
+			admin.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+			body := w.Body.String()
+			if w.Code != 200 || !strings.Contains(body, fmt.Sprintf(`"sticky":%t`, tc.sticky)) ||
+				!strings.Contains(body, ":1080") || strings.Contains(body, "{account}") != tc.sticky ||
+				strings.Contains(body, "private-secret") || strings.Contains(body, "grok2api_account_placeholder") {
+				t.Fatalf("unexpected proxy metadata for %s (template=%t)", path, tc.sticky)
+			}
+		}
+	}
+}
+
 func TestProxyProfileListUsesBoundedPaginationAndSearch(t *testing.T) {
 	cipher, err := security.NewCipher("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 	if err != nil {

@@ -13,14 +13,16 @@ import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableActionCell, TableActionHead, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { createEgressProxyProfile, deleteEgressProxyProfile, getEgressProxyProfile, getEgressProxyProfileURL, listEgressProxyProfiles, testEgressProxyProfile, updateEgressProxyProfile, type ProfileProbe, type EgressProxyProfileDTO } from "@/features/settings/settings-api";
+import { createEgressProxyProfile, deleteEgressProxyProfile, getEgressProxyProfileURL, listEgressProxyProfiles, selectedProxyQuery, testEgressProxyProfile, updateEgressProxyProfile, type ProfileProbe, type EgressProxyProfileDTO } from "@/features/settings/settings-api";
 import { ConnectionPhases } from "@/shared/components/connection-phases";
 import { ErrorState, TableLoadingRow } from "@/shared/components/data-state";
 import { Pagination } from "@/shared/components/pagination";
 import { useDebouncedValue } from "@/shared/hooks/use-debounced-value";
 import { cn } from "@/shared/lib/cn";
+import { ProxyTemplateField, ProxyTypeBadge } from "./proxy-template";
+import { proxyTemplateState } from "./settings-model";
 
-type ProfileForm = { name: string; proxyURL: string };
+type ProfileForm = { name: string; proxyURL: string; template?: boolean };
 const emptyForm: ProfileForm = { name: "", proxyURL: "" };
 
 export function EgressProxyProfiles({ open, onOpenChange, startCreating = false, onCreated }: { open: boolean; onOpenChange: (open: boolean) => void; startCreating?: boolean; onCreated?: (profile: EgressProxyProfileDTO) => void }) {
@@ -29,6 +31,8 @@ export function EgressProxyProfiles({ open, onOpenChange, startCreating = false,
   const [editing, setEditing] = useState<EgressProxyProfileDTO | null | undefined>(startCreating ? null : undefined);
   const [deleting, setDeleting] = useState<EgressProxyProfileDTO | undefined>();
   const [form, setForm] = useState<ProfileForm>(emptyForm);
+  const template = proxyTemplateState(form.proxyURL, editing?.sticky, form.template);
+  const canSave = !template.issue && !!form.name.trim() && (!!editing || !!form.proxyURL.trim());
   const [proxyVisible, setProxyVisible] = useState(false);
   const [revealedProxyURL, setRevealedProxyURL] = useState("");
   const [page, setPage] = useState(1);
@@ -51,6 +55,9 @@ export function EgressProxyProfiles({ open, onOpenChange, startCreating = false,
       const created = editing === null;
       void queryClient.invalidateQueries({ queryKey: ["egress-proxy-profiles"] });
       void queryClient.invalidateQueries({ queryKey: ["egress-nodes"] });
+      queryClient.setQueryData(selectedProxyQuery(profile.id).queryKey, profile);
+      setForm(emptyForm);
+      setRevealedProxyURL("");
       setEditing(undefined);
       toast.success(t("egressProxyProfiles.saved"));
       if (created) onCreated?.(profile);
@@ -58,6 +65,7 @@ export function EgressProxyProfiles({ open, onOpenChange, startCreating = false,
     onError: (error) => toast.error(error instanceof Error ? error.message : t("settings.egress.operationFailed")),
   });
   const reveal = useMutation({
+    gcTime: 0, retry: false,
     mutationFn: () => {
       if (!editing) throw new Error(t("egressProxyProfiles.revealUnavailable"));
       return getEgressProxyProfileURL(editing.id);
@@ -95,7 +103,7 @@ export function EgressProxyProfiles({ open, onOpenChange, startCreating = false,
   }
 
   const title = editing === undefined ? t("egressProxyProfiles.libraryTitle") : editing ? t("egressProxyProfiles.editTitle") : t("egressProxyProfiles.addTitle");
-  const description = editing === undefined ? t("egressProxyProfiles.libraryDescription") : t("egressProxyProfiles.dialogDescription");
+  const description = editing ? t("egressProxyProfiles.dialogDescription") : t("egressProxyProfiles.libraryDescription");
 
   return (
     <>
@@ -136,10 +144,28 @@ export function EgressProxyProfiles({ open, onOpenChange, startCreating = false,
           ) : (
             <div>
               <Button type="button" variant="ghost" size="sm" className="mb-3 -ml-2 text-muted-foreground" onClick={() => setEditing(undefined)}><ArrowLeft />{t("egressProxyProfiles.backToLibrary")}</Button>
-              <form className="space-y-3.5" onSubmit={(event) => { event.preventDefault(); event.stopPropagation(); save.mutate(); }}>
+              <form className="space-y-3.5" onSubmit={(event) => { event.preventDefault(); event.stopPropagation(); if (canSave && !save.isPending) save.mutate(); }}>
                 <div className="space-y-2"><Label htmlFor="proxy-profile-name">{t("egressProxyProfiles.name")}</Label><Input id="proxy-profile-name" autoComplete="off" data-1p-ignore data-lpignore="true" data-form-type="other" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></div>
-                <div className="space-y-2"><Label htmlFor="proxy-profile-url">{t("settings.egress.proxyURL")}</Label><div className="flex gap-2"><Input id="proxy-profile-url" type={proxyVisible ? "text" : "password"} autoComplete="off" data-1p-ignore data-lpignore="true" data-form-type="other" placeholder={editing ? t("settings.egress.keepConfigured") : "socks5h://user:pass@host:port"} value={form.proxyURL} onChange={(event) => setForm({ ...form, proxyURL: event.target.value })} />{editing ? <Button type="button" variant="outline" size="icon" className="shrink-0" disabled={reveal.isPending} aria-label={t(proxyVisible ? "egressProxyProfiles.hide" : "egressProxyProfiles.reveal")} onClick={() => { if (revealedProxyURL) setProxyVisible((visible) => !visible); else reveal.mutate(); }}>{reveal.isPending ? <Spinner /> : proxyVisible ? <EyeOff /> : <Eye />}</Button> : null}</div><p className="whitespace-pre-line text-xs leading-5 text-muted-foreground">{t("settings.egress.proxyProtocols")}</p></div>
-                <DialogFooter><Button type="button" variant="secondary" size="sm" onClick={() => setEditing(undefined)}>{t("common.cancel")}</Button><Button type="submit" size="sm" disabled={save.isPending || !form.name.trim() || (!editing && !form.proxyURL.trim())}>{save.isPending ? <Spinner /> : null}{t("common.save")}</Button></DialogFooter>
+                <div className="space-y-2">
+                  <Label htmlFor="proxy-profile-url">{t("settings.egress.proxyURL")}</Label>
+                  <div className="flex gap-2">
+                    <Input id="proxy-profile-url" type={proxyVisible ? "text" : "password"} autoComplete="new-password" data-1p-ignore data-lpignore="true" data-form-type="other"
+                      placeholder={editing ? t("settings.egress.keepConfigured") : "socks5h://user:pass@host:port"}
+                      aria-describedby="proxy-profile-template-hint" aria-invalid={!!template.issue}
+                      value={form.proxyURL} onChange={(event) => setForm({ ...form, proxyURL: event.target.value })} />
+                    <Button type="button" variant="outline" size="icon" className="shrink-0" disabled={reveal.isPending || (!editing && !form.proxyURL)}
+                      aria-label={t(proxyVisible ? "egressProxyProfiles.hide" : "egressProxyProfiles.reveal")}
+                      onClick={() => { if (form.proxyURL || !editing || proxyVisible) setProxyVisible(!proxyVisible); else reveal.mutate(); }}>
+                      {reveal.isPending ? <Spinner /> : proxyVisible ? <EyeOff /> : <Eye />}
+                    </Button>
+                  </div>
+                  <p className="whitespace-pre-line text-xs leading-5 text-muted-foreground">{t("egressProxyProfiles.protocols")}</p>
+                </div>
+                <ProxyTemplateField id="proxy-profile-template" state={template} onChange={(value) => setForm({ ...form, template: value })} />
+                <DialogFooter>
+                  <Button type="button" variant="secondary" size="sm" onClick={() => setEditing(undefined)}>{t("common.cancel")}</Button>
+                  <Button type="submit" size="sm" disabled={save.isPending || !canSave}>{save.isPending ? <Spinner /> : null}{t("common.save")}</Button>
+                </DialogFooter>
               </form>
             </div>
           )}
@@ -166,7 +192,10 @@ function ProfileRow({ profile, onEdit, onDelete }: {
     <>
       <TableRow>
         <TableCell className="text-xs">
-          <span className="block truncate font-medium" title={profile.name}>{profile.name}</span>
+          <span className="flex flex-wrap items-center gap-1.5">
+            <span className="truncate font-medium" title={profile.name}>{profile.name}</span>
+            <ProxyTypeBadge sticky={profile.sticky} />
+          </span>
           <span className="block truncate text-muted-foreground sm:hidden">{t("egressProxyProfiles.nodeCount", { count: profile.boundNodeCount })}</span>
         </TableCell>
         <TableCell className="hidden sm:table-cell">
@@ -256,12 +285,7 @@ export function ProxyProfilePicker({ id, emptyLabel, usage, value, onChange, onC
     enabled: open,
     staleTime: 30_000,
   });
-  const selected = useQuery({
-    queryKey: ["egress-proxy-profiles", "selected", value],
-    queryFn: () => getEgressProxyProfile(value),
-    enabled: value !== "",
-    staleTime: 30_000,
-  });
+  const selected = useQuery(selectedProxyQuery(value));
   let selectedLabel = emptyLabel;
   if (value) {
     if (selected.isError) selectedLabel = t("egressProxyProfiles.selectionUnavailable", { id: value });
@@ -279,7 +303,10 @@ export function ProxyProfilePicker({ id, emptyLabel, usage, value, onChange, onC
     <Popover open={open} onOpenChange={(next) => { setOpen(next); if (next) setPage(1); }}>
       <PopoverTrigger asChild>
         <Button id={id} type="button" variant="outline" role="combobox" aria-expanded={open} className={cn("w-full min-w-0 justify-between px-3 font-normal", usage === "task" && "rounded-md border-0 bg-secondary/55")}>
-          <span className="truncate text-left">{selectedLabel}</span>
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-left">{selectedLabel}</span>
+            {value && selected.isSuccess && <ProxyTypeBadge sticky={selected.data.sticky} />}
+          </span>
           <ChevronsUpDown className="ml-2 size-4 shrink-0 text-muted-foreground" />
         </Button>
       </PopoverTrigger>
@@ -299,7 +326,10 @@ export function ProxyProfilePicker({ id, emptyLabel, usage, value, onChange, onC
           {profiles.data?.items.map((profile) => <button key={profile.id} type="button" role="option" disabled={disabledIds?.includes(profile.id)} aria-selected={value === profile.id} className={cn("flex disabled:opacity-40 disabled:cursor-not-allowed min-h-11 w-full items-center gap-2 rounded-md px-2 text-left hover:bg-accent", value === profile.id && "bg-accent/60")} onClick={() => choose(profile.id)}>
             <Check className={cn("size-3.5 shrink-0", value !== profile.id && "invisible")} />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-xs font-medium">{profile.name}</span>
+              <span className="flex items-center gap-2 text-xs font-medium">
+                <span className="truncate">{profile.name}</span>
+                <ProxyTypeBadge sticky={profile.sticky} />
+              </span>
               <span className="block truncate text-[11px] text-muted-foreground">
                 {profile.proxyDisplay || "—"}{usage === "node" && <> · {t("egressProxyProfiles.nodeCount", { count: profile.boundNodeCount })}</>}
               </span>

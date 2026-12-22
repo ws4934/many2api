@@ -21,6 +21,7 @@ type proxyProfileResponse struct {
 	Name             string    `json:"name"`
 	ProxyDisplay     string    `json:"proxyDisplay,omitempty"`
 	ProxyFingerprint string    `json:"proxyFingerprint,omitempty"`
+	Sticky           bool      `json:"sticky"`
 	BoundNodeCount   int       `json:"boundNodeCount"`
 	CreatedAt        time.Time `json:"createdAt"`
 	UpdatedAt        time.Time `json:"updatedAt"`
@@ -128,7 +129,7 @@ func (h *Handler) proxyProfileURL(c *gin.Context) {
 
 func newProxyProfileResponse(value egressdomain.PublicProxyProfile) proxyProfileResponse {
 	return proxyProfileResponse{
-		ID: value.ID, Name: value.Name, ProxyDisplay: value.ProxyDisplay, ProxyFingerprint: value.ProxyFingerprint,
+		ID: value.ID, Name: value.Name, ProxyDisplay: value.ProxyDisplay, ProxyFingerprint: value.ProxyFingerprint, Sticky: value.Sticky,
 		BoundNodeCount: value.BoundNodeCount, CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt,
 	}
 }

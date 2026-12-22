@@ -50,3 +50,16 @@ test("direct and legacy selections cannot opt into unrelated proxy profiles", ()
   assert.equal(malformed.autoRotateProxy, false);
   assert.deepEqual(malformed.backupProxyIds, []);
 });
+
+test("an explicit empty backup selection survives refresh without persisting proxy secrets", () => {
+  for (const mode of ["batch", "register"] as const) {
+    const input = { ...parseRegistrationView(null), mode, proxyProfileId: "9", autoRotateProxy: true, backupProxyIds: [], proxyURL: "secret" };
+    const raw = serializeRegistrationView(input);
+    const saved = parseRegistrationView(raw);
+    assert.equal(saved.autoRotateProxy, true);
+    assert.deepEqual(saved.backupProxyIds, []);
+    assert(!raw.includes("secret"));
+    assert.equal(parseRegistrationView(serializeRegistrationView({ ...input, autoRotateProxy: false })).autoRotateProxy, false);
+    assert.equal(parseRegistrationView(serializeRegistrationView({ ...input, backupProxyIds: ["9"] })).autoRotateProxy, false);
+  }
+});

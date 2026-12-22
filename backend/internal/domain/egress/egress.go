@@ -131,6 +131,7 @@ type PublicProxyProfile struct {
 	Name             string
 	ProxyDisplay     string
 	ProxyFingerprint string
+	Sticky           bool
 	BoundNodeCount   int
 	CreatedAt        time.Time
 	UpdatedAt        time.Time

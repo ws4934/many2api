@@ -118,7 +118,9 @@ function RecordDetails({ id }: { id: string }) {
                     <p className="break-words text-xs leading-5">{event.fromProxy} → {event.toProxy}</p>
                   )}
                   {event.step === "proxy_rotated" && <ConnectionPhases phases={event.phases} failed />}
-                  {event.reason && <p className="text-xs leading-5 text-muted-foreground">{event.reason}</p>}
+                  {event.reason && <p className="text-xs leading-5 text-muted-foreground">
+                    {event.step === "proxy_sid_rotated" ? t(`${ns}.sidReason.${event.reason}`) : event.reason}
+                  </p>}
                   {record.errorCode && record.finishedAt && index === (record.timeline?.length ?? 0) - 1 && (
                     <code className="block break-all text-xs text-destructive">{record.errorCode}</code>
                   )}

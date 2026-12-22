@@ -1,7 +1,40 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { registrationForm, serviceBindingSchema, settingsSchema } from "./settings-model.ts";
+import { proxyTemplateState, registrationForm, serviceBindingSchema, settingsSchema } from "./settings-model.ts";
+
+describe("proxy template detection", () => {
+  it("recognizes a single username marker in standard and four-part addresses", () => {
+    for (const raw of [
+      "http://user-{account}:pw@proxy.example:8080", "socks5h://{account}:a%3Ab@proxy.example:1080",
+      " 127.0.0.1:3128:name-{account}:a:b ",
+    ]) {
+      const state = proxyTemplateState(raw);
+      assert.equal(state.checked, true);
+      assert.equal(state.issue, undefined);
+      assert.equal(proxyTemplateState(raw, undefined, false).issue, "removeTemplate");
+    }
+  });
+  it("does not infer a template from fixed session IDs, protocols or passwords", () => {
+    for (const raw of ["http://user-sid-123:session@proxy:80", "socks5://u%7Baccount%7D:p@proxy:1080", "ss://opaque@proxy:80"]) {
+      assert.equal(proxyTemplateState(raw).checked, false);
+      assert.equal(proxyTemplateState(raw).issue, undefined);
+    }
+    for (const raw of [
+      "http://user:{account}@proxy:80", "http://user@{account}:80", "socks5://{account}{account}@proxy:1080",
+      "trojan://{account}@proxy:443", "127.0.0.1:80:user:{account}", "127.0.0.1:0:{account}:pw",
+    ]) {
+      assert.equal(proxyTemplateState(raw).issue, "invalidTemplate");
+    }
+  });
+  it("uses saved metadata until an address is entered and requires deliberate edits", () => {
+    assert.equal(proxyTemplateState("", true).checked, true);
+    assert.equal(proxyTemplateState("   ", true, false).issue, "removeTemplate");
+    assert.equal(proxyTemplateState("http://proxy:8080", true).checked, false);
+    assert.equal(proxyTemplateState("http://proxy:8080", false, true).issue, "missingTemplate");
+    assert.equal(proxyTemplateState("", false, true).issue, "missingTemplate");
+  });
+});
 
 const chatgpt = settingsSchema.shape.providerChatGPT;
 const defaults = { imageConversationModel: "", outputTokenLimit: 16384, visionTokens: 256, defaultImageModel: "", cloudflareClearance: false };

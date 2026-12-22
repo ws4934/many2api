@@ -383,10 +383,14 @@ func (s *Service) taskProxy(ctx context.Context, id uint64) (museregister.TaskPr
 	if err != nil {
 		return museregister.TaskProxy{}, InputError("所选代理无法解密，请重新配置")
 	}
-	if address, err := egressapp.NormalizeProxyURL(raw); err != nil || address == "" {
+	address, err := egressapp.NormalizeProxyURL(raw)
+	if err != nil || address == "" {
 		return museregister.TaskProxy{}, InputError("所选代理地址无效，请重新配置")
 	}
-	return museregister.TaskProxy{GroupID: strconv.FormatUint(profile.ID, 10), GroupName: profile.Name, EncryptedProxyURL: profile.EncryptedProxyURL}, nil
+	return museregister.TaskProxy{
+		GroupID: strconv.FormatUint(profile.ID, 10), GroupName: profile.Name,
+		EncryptedProxyURL: profile.EncryptedProxyURL, Sticky: strings.Contains(address, egressapp.ProxyAccountPlaceholder),
+	}, nil
 }
 
 func (s *Service) registrationRoutes(ctx context.Context, id uint64, enabled bool, backupIDs []string) (museregister.TaskProxy, []museregister.TaskProxy, error) {
@@ -394,7 +398,13 @@ func (s *Service) registrationRoutes(ctx context.Context, id uint64, enabled boo
 	if err != nil || id == 0 || !enabled {
 		return primary, nil, err
 	}
-	if len(backupIDs) == 0 || len(backupIDs) > maxBackupProxies {
+	if len(backupIDs) > maxBackupProxies {
+		return primary, nil, InputError("最多选择 5 个备用代理")
+	}
+	// Keep the task's opt-in in the encrypted route snapshot across OTP and
+	// batch checkpoints. A template in the library is not itself permission.
+	primary.AllowSIDRotation = primary.Sticky
+	if len(backupIDs) == 0 && !primary.Sticky {
 		return primary, nil, InputError("请选择 1 至 5 个备用代理")
 	}
 	seen := map[uint64]bool{id: true}
@@ -409,6 +419,7 @@ func (s *Service) registrationRoutes(ctx context.Context, id uint64, enabled boo
 		if err != nil {
 			return primary, nil, err
 		}
+		route.AllowSIDRotation = primary.AllowSIDRotation && route.Sticky
 		backups = append(backups, route)
 	}
 	return primary, backups, nil

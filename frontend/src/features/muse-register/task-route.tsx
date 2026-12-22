@@ -35,8 +35,8 @@ export function RegistrationProxy({ value, onChange }: { value: string; onChange
   );
 }
 
-export function BackupProxies({ primary, enabled, onEnabledChange, ids, onChange }: {
-  primary: string; enabled: boolean; onEnabledChange: (value: boolean) => void;
+export function BackupProxies({ primary, sticky, enabled, onEnabledChange, ids, onChange }: {
+  primary: string; sticky: boolean; enabled: boolean; onEnabledChange: (value: boolean) => void;
   ids: string[]; onChange: (ids: string[]) => void;
 }) {
   const { t } = useTranslation();
@@ -53,9 +53,10 @@ export function BackupProxies({ primary, enabled, onEnabledChange, ids, onChange
       <div>
         <div className="flex items-center gap-3">
           <Switch id="muse-backup-enabled" checked={enabled} onCheckedChange={onEnabledChange} />
-          <Label htmlFor="muse-backup-enabled">{t("museRegister.autoRotateProxy")}</Label>
+          <Label htmlFor="muse-backup-enabled">{t(sticky ? "museRegister.autoRotateSticky" : "museRegister.autoRotateProxy")}</Label>
         </div>
         {enabled && <p className="mt-1.5 text-xs leading-5 text-muted-foreground">{t("museRegister.autoRotateProxyHelp")}</p>}
+        {enabled && sticky && <p className="mt-1 text-xs leading-5 text-muted-foreground">{t("museRegister.stickySidHint")}</p>}
       </div>
       {enabled && (
         <div className="min-w-0 space-y-2">
@@ -73,7 +74,7 @@ export function BackupProxies({ primary, enabled, onEnabledChange, ids, onChange
           ))}
           {ids.length < maxBackupProxies && (
             <ProxyProfilePicker id="muse-add-backup" usage="task" value="" disabledIds={[primary, ...ids]}
-              emptyLabel={t(ids.length ? "museRegister.addBackup" : "museRegister.selectBackup")}
+              emptyLabel={t(ids.length ? "museRegister.addBackup" : sticky ? "museRegister.optionalBackup" : "museRegister.selectBackup")}
               onChange={(next) => select(ids.length, next)} onCreate={() => setCreating(ids.length)} />
           )}
         </div>

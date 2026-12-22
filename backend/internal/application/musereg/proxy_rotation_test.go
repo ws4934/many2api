@@ -1,7 +1,9 @@
 package musereg
 
 import (
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -9,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +24,11 @@ import (
 // forwards it to the target. Each request opens a fresh CONNECT so tests can
 // assert which exit handled it.
 func startTestForwardProxy(t *testing.T, count *atomic.Int32) *httptest.Server {
+	t.Helper()
+	return localForwardProxy(t, func(*http.Request) { count.Add(1) })
+}
+
+func localForwardProxy(t *testing.T, observe func(*http.Request)) *httptest.Server {
 	t.Helper()
 	forward := &http.Transport{DisableKeepAlives: true}
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -35,7 +43,7 @@ func startTestForwardProxy(t *testing.T, count *atomic.Int32) *httptest.Server {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		count.Add(1)
+		observe(r)
 		conn, rw, err := w.(http.Hijacker).Hijack()
 		if err != nil {
 			return
@@ -336,7 +344,7 @@ func TestFollowUpKeepsOnlyConfirmedRoute(t *testing.T) {
 		t.Fatal("missing or repeated change", parent.State, parent.ErrorCode)
 	}
 	_, child, err := s.loadSession(ctx, parent.NextSessionID, 1)
-	if err != nil || child.Reg.TaskProxy == nil || child.Reg.TaskProxy.GroupName != "backup" || child.Reg.EgressAffinity != "muse_register_"+first.SessionID {
+	if err != nil || child.Reg.TaskProxy == nil || child.Reg.TaskProxy.GroupName != "backup" || child.Reg.EgressAffinity != "muse_register_"+first.SessionID+"_1" {
 		t.Fatal("lost the confirmed registration route", err)
 	}
 	if _, err = s.Cancel(ctx, parent.NextSessionID, 1); err != nil {
@@ -349,5 +357,230 @@ func TestFollowUpKeepsOnlyConfirmedRoute(t *testing.T) {
 	report, err := s.RegistrationStats(ctx)
 	if err != nil || report.Totals.Total != 1 || report.Totals.Successes != 1 || len(report.Groups) != 1 || report.Groups[0].Name != "backup" {
 		t.Fatal("follow-up changed registration statistics", report, err)
+	}
+}
+
+func mockStickyGmailImmediate(t *testing.T, email string) {
+	t.Helper()
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	var polls atomic.Int32
+	http.DefaultTransport = gmailTransport(func(r *http.Request) (*http.Response, error) {
+		body := `{"messages":[]}`
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/users/me/messages"):
+			if polls.Add(1) > 1 {
+				body = `{"messages":[{"id":"new"}]}`
+			}
+		case strings.HasSuffix(r.URL.Path, "/messages/new"):
+			body = fmt.Sprintf(`{"internalDate":"%d","payload":{"headers":[{"name":"From","value":"no-reply@muse.ai"},{"name":"To","value":%q}]},"snippet":"Your confirmation code is 654321"}`, time.Now().UnixMilli(), email)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+}
+
+func startStickyForwardProxy(t *testing.T, users *[]string, mu *sync.Mutex) *httptest.Server {
+	t.Helper()
+	return localForwardProxy(t, func(r *http.Request) {
+		if auth := r.Header.Get("Proxy-Authorization"); strings.HasPrefix(auth, "Basic ") {
+			if decoded, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(auth, "Basic ")); err == nil {
+				user, _, _ := strings.Cut(string(decoded), ":")
+				mu.Lock()
+				*users = append(*users, user)
+				mu.Unlock()
+			}
+		}
+	})
+}
+
+func stickyRotationSite(t *testing.T, access func(w http.ResponseWriter, read int32) bool) *httptest.Server {
+	t.Helper()
+	var reads atomic.Int32
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/access" && access != nil && access(w, reads.Add(1)) {
+			return
+		}
+		switch r.URL.Path {
+		case "/":
+			_, _ = io.WriteString(w, "ok")
+		case "/api/auth/native/restart":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"csrf_token":"fixture"}`)
+		case "/api/auth/native/send-otp":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"flow":"register"}`)
+		case "/api/auth/native/confirm-otp":
+			_, _ = io.WriteString(w, `{"registration_state":"completion_required"}`)
+		case "/api/auth/native/register-completion":
+			w.Header().Add("Set-Cookie", "hatch_sess=session; Domain=.muse.ai; Path=/; HttpOnly; Secure")
+			_, _ = io.WriteString(w, `{"auth_meta_session":{"frl_access_token":"token","frl_account_id":"id"}}`)
+		case "/bootstrap":
+			w.Header().Add("Set-Cookie", "datr=meta-datr; Domain=.auth.meta.com; Path=/")
+			_, _ = io.WriteString(w, `<html>"disclosureText":"ok","disclosureVersion":"HATCH_ROW_v0"</html>`)
+		case "/access":
+			_, _ = io.WriteString(w, `{"resolvedDestination":"main_app","status":{"ccvStatus":"not_required","isGeoGated":false,"hasHatchAccess":true,"isTosAccepted":true}}`)
+		case "/api/session":
+			_, _ = io.WriteString(w, `{"status":"assigned","vm_id":"vm-test","vm_name":"vm-test","endpoint_url":"wss://vm-test.example"}`)
+		case "/api/hatch/token":
+			_, _ = io.WriteString(w, `{"token":"fixture"}`)
+		case "/api/hatch/invite":
+			_, _ = io.WriteString(w, `{"invite_state":"ELIGIBLE"}`)
+		case "/api/auth/save-account", "/api/hatch/stateful-sharing", "/api/hatch/accept-tos", "/api/hatch/vm/wake", "/access/disclosure":
+			_, _ = io.WriteString(w, `{"success":true}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(site.Close)
+	return site
+}
+
+func TestStickyProxyRotatesSIDOnWaitlist(t *testing.T) {
+	site := stickyRotationSite(t, func(w http.ResponseWriter, read int32) bool {
+		if read == 2 || read == 3 {
+			_, _ = io.WriteString(w, `{"resolvedDestination":"waitlist","status":{"isTosAccepted":true,"hasHatchAccess":true}}`)
+			return true
+		}
+		return false
+	})
+	mockStickyGmailImmediate(t, "sticky@gmail.com")
+	s := registrationTestService(t, site.URL)
+	var mu sync.Mutex
+	var users []string
+	proxy := startStickyForwardProxy(t, &users, &mu)
+	profile := addTestProxy(t, s, "sticky", "http://user-{account}:pass@"+proxy.Listener.Addr().String())
+	if route, backups, err := s.registrationRoutes(t.Context(), profile.ID, true, nil); err != nil || !route.Sticky || len(backups) != 0 {
+		t.Fatalf("sticky proxy should allow zero backups: %#v %#v %v", route, backups, err)
+	}
+	if _, err := s.ImportEmailPoolLines(t.Context(), []string{"sticky@gmail.com----ya29.fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	view, row := awaitRegistration(t, s, StartInput{ProxyProfileID: profile.ID, AutoRotateProxy: true})
+	if view.RegistrationResult != "success" || row.Status != "success" {
+		t.Fatalf("result=%q state=%s row=%s err=%s", view.RegistrationResult, view.State, row.Status, view.ErrorCode)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	distinct := map[string]bool{}
+	for _, user := range users {
+		distinct[user] = true
+	}
+	if len(distinct) < 2 {
+		t.Fatalf("sticky SID did not rotate: %v", users)
+	}
+	rotated := false
+	for user := range distinct {
+		if strings.HasSuffix(user, "_1") {
+			rotated = true
+		}
+	}
+	if !rotated {
+		t.Fatalf("expected rotated affinity suffix _1, got %v", users)
+	}
+}
+
+func TestStickyProxyDoesNotRotateOnHumanCheckpoint(t *testing.T) {
+	site := stickyRotationSite(t, func(w http.ResponseWriter, _ int32) bool {
+		_, _ = io.WriteString(w, `{"resolvedDestination":"face_verification","status":{"isTosAccepted":true,"hasHatchAccess":true}}`)
+		return true
+	})
+	mockStickyGmailImmediate(t, "sticky@gmail.com")
+	s := registrationTestService(t, site.URL)
+	var mu sync.Mutex
+	var users []string
+	proxy := startStickyForwardProxy(t, &users, &mu)
+	profile := addTestProxy(t, s, "sticky", "http://user-{account}:pass@"+proxy.Listener.Addr().String())
+	if _, err := s.ImportEmailPoolLines(t.Context(), []string{"sticky@gmail.com----ya29.fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	view, row := awaitRegistration(t, s, StartInput{ProxyProfileID: profile.ID, AutoRotateProxy: true})
+	if view.RegistrationResult != "face" || row.Status != "face" {
+		t.Fatalf("result=%q state=%s row=%s err=%s", view.RegistrationResult, view.State, row.Status, view.ErrorCode)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	distinct := map[string]bool{}
+	for _, user := range users {
+		distinct[user] = true
+	}
+	if len(distinct) != 1 {
+		t.Fatalf("human verification checkpoint must not rotate SID: %v", users)
+	}
+}
+
+func TestStickyProxyKeepsIdentityOnRequestFailureOrOptOut(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		enabled      bool
+		status       int
+		body, result string
+		reads        int32
+	}{
+		{"disabled", false, 200, `{"resolvedDestination":"waitlist","status":{"isTosAccepted":true}}`, "waitlist", 3},
+		{"forbidden", true, 403, "", "failed", 2},
+		{"rate limited", true, 429, "", "failed", 2},
+		{"upstream unavailable", true, 503, "", "failed", 2},
+		{"unknown response", true, 200, `{}`, "failed", 2},
+		{"age", true, 200, `{"resolvedDestination":"age_verification","status":{"isAgeGated":true}}`, "age", 2},
+		{"card", true, 200, `{"resolvedDestination":"checkpoint","status":{"ccvStatus":"ccv_required"}}`, "checkpoint", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads, backupCalls atomic.Int32
+			s, _ := registrationFixtureWithOverride(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != "/access" || reads.Add(1) == 1 {
+					return false
+				}
+				w.WriteHeader(tc.status)
+				io.WriteString(w, tc.body)
+				return true
+			})
+			var mu sync.Mutex
+			var users []string
+			proxy := startStickyForwardProxy(t, &users, &mu)
+			profile := addTestProxy(t, s, "template", "http://user-{account}:pass@"+proxy.Listener.Addr().String())
+			backup := addTestProxy(t, s, "backup", unavailableProxy(t, 502, &backupCalls))
+			input := StartInput{ProxyProfileID: profile.ID, AutoRotateProxy: tc.enabled, BackupProxyIDs: []string{strconv.FormatUint(backup.ID, 10)}}
+			view, row := awaitRegistration(t, s, input)
+			if view.RegistrationResult != tc.result || row.Status != tc.result || reads.Load() != tc.reads || backupCalls.Load() != 0 {
+				t.Fatalf("result=%s status=%s reads=%d backups=%d", view.RegistrationResult, row.Status, reads.Load(), backupCalls.Load())
+			}
+			for _, event := range row.Timeline {
+				if event.Step == "proxy_rotated" || event.Step == "proxy_sid_rotated" {
+					t.Fatalf("unexpected event %s", event.Step)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(users) == 0 || len(slices.Compact(users)) != 1 {
+				t.Fatal("missing or changed proxy identity")
+			}
+		})
+	}
+}
+
+func TestProxyTimelinePreservesSeparateChangesAndRedactsUnknownReasons(t *testing.T) {
+	s := registrationTestService(t, "")
+	ctx := t.Context()
+	proxy, err := s.taskProxy(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := &batchItem{SessionID: "test-record", Email: "test@example.org"}
+	if err := s.openRecords(ctx, 1, proxy, []*batchItem{item}, false, s.now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	for _, reason := range []string{"access_error", "access_error", "private-marker"} {
+		s.trace(1, item.SessionID, "proxy_sid_rotated", account.MuseRecordUpdate{Event: account.MuseRecordEvent{Reason: reason}})
+	}
+	row, err := s.Record(ctx, 1, item.SessionID)
+	if err != nil || len(row.Timeline) != 4 {
+		t.Fatal("lost timeline events", err)
+	}
+	for i, reason := range []string{"access_error", "access_error", ""} {
+		ev := row.Timeline[i+1]
+		if ev.Step != "proxy_sid_rotated" || ev.Reason != reason || ev.FromProxy != "" || ev.ToProxy != "" {
+			t.Fatalf("incorrect SID event %d", i)
+		}
 	}
 }

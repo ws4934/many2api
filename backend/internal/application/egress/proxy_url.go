@@ -39,7 +39,10 @@ func (s *Service) proxyMetadata(encrypted string) (string, string, bool) {
 // responses. The short fingerprint lets operators identify duplicate physical
 // proxies without revealing the secret.
 func ProxyDisplay(proxyURL string) string {
-	parsed, err := url.Parse(proxyURL)
+	// net/url rejects literal braces in userinfo. Parse with the same sentinel
+	// as NormalizeProxyURL and restore it only after redacting the password.
+	template := strings.Contains(proxyURL, ProxyAccountPlaceholder)
+	parsed, err := url.Parse(strings.ReplaceAll(proxyURL, ProxyAccountPlaceholder, proxyAccountSentinel))
 	if err != nil {
 		return ""
 	}
@@ -62,6 +65,9 @@ func ProxyDisplay(proxyURL string) string {
 		}
 	}
 	parsed.Path, parsed.RawPath, parsed.RawQuery, parsed.Fragment = "", "", "", ""
+	if template {
+		return strings.ReplaceAll(parsed.String(), proxyAccountSentinel, ProxyAccountPlaceholder)
+	}
 	return parsed.String()
 }
 

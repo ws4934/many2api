@@ -65,14 +65,18 @@ func updateMuseRecord(tx *gorm.DB, admin uint64, id string, patch account.MuseRe
 		patch.Event.Step = "finished"
 		patch.ErrorCode = ""
 	}
-	if len(patch.Earlier) != 0 || row.LastStep != patch.Event.Step || patch.Event.Step == "proxy_rotated" {
+	// Repeated changes are separate events even when there is no intermediate step.
+	appendStep := func(last, step string) bool {
+		return step != last || step == "proxy_rotated" || step == "proxy_sid_rotated"
+	}
+	if len(patch.Earlier) != 0 || appendStep(row.LastStep, patch.Event.Step) {
 		var events []account.MuseRecordEvent
 		if err := json.Unmarshal([]byte(row.Timeline), &events); err != nil {
 			return err
 		}
 		last := row.LastStep
 		add := func(event account.MuseRecordEvent) {
-			if event.Step != last || event.Step == "proxy_rotated" {
+			if appendStep(last, event.Step) {
 				events = append(events, event)
 				last = event.Step
 			}
