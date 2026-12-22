@@ -111,6 +111,7 @@ export type StartupTiming = {
   observedAt: number;
   proxyCheck?: boolean;
   homeRetryAt?: number;
+  homeRetryReason?: "timeout" | "eof";
   sidChanged?: boolean;
   inboxReadyAt?: number;
   homeAt?: number;
@@ -223,6 +224,7 @@ const decodeSession = createObjectDecoder<MuseRegistrationSessionDTO>("muse regi
   bindingReview: isOptional(isBoolean),
   startup: isOptional(hasShape({
     dispatchPending: isOptional(isBoolean),
+    homeRetryReason: isOptional(isOneOf("timeout", "eof")),
     proxyCheck: isOptional(isBoolean), homeRetryAt: isOptional(isNumber), sidChanged: isOptional(isBoolean),
     startedAt: isNumber, observedAt: isNumber, inboxReadyAt: isOptional(isNumber), homeAt: isOptional(isNumber),
     authReadyAt: isOptional(isNumber), sendingAt: isOptional(isNumber), finishedAt: isOptional(isNumber), sent: isBoolean,
