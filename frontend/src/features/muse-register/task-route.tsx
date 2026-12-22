@@ -50,13 +50,14 @@ export function BackupProxies({ primary, sticky, enabled, onEnabledChange, ids, 
   };
   return (
     <div className="grid min-w-0 gap-3 rounded-lg border border-border/70 bg-secondary/15 p-3 sm:col-span-2 sm:grid-cols-2">
-      <div>
+      <div className={enabled ? "" : "sm:col-span-2"}>
         <div className="flex items-center gap-3">
           <Switch id="muse-backup-enabled" checked={enabled} onCheckedChange={onEnabledChange} />
           <Label htmlFor="muse-backup-enabled">{t(sticky ? "museRegister.autoRotateSticky" : "museRegister.autoRotateProxy")}</Label>
         </div>
-        {enabled && <p className="mt-1.5 text-xs leading-5 text-muted-foreground">{t("museRegister.autoRotateProxyHelp")}</p>}
-        {enabled && sticky && <p className="mt-1 text-xs leading-5 text-muted-foreground">{t("museRegister.stickySidHint")}</p>}
+        <p className="mt-1.5 text-xs leading-5 text-muted-foreground">
+          {t("museRegister.probeHelp")} {enabled && t(sticky ? "museRegister.stickySidHint" : "museRegister.autoRotateProxyHelp")}
+        </p>
       </div>
       {enabled && (
         <div className="min-w-0 space-y-2">

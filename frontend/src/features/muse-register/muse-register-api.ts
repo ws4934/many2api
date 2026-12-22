@@ -130,6 +130,13 @@ export type StartupTiming = {
   startedAt: number;
   observedAt: number;
   proxyCheck?: boolean;
+  proxyChecks?: {
+    startedAt: number;
+    finishedAt?: number;
+    name?: string;
+    sidChanged?: boolean;
+    errorCode?: string;
+  }[];
   homeRetryAt?: number;
   homeRetryReason?: "timeout" | "eof";
   sidChanged?: boolean;
@@ -180,6 +187,7 @@ export type MuseLoginInput = {
   email: string;
   emailProvider: "auto" | "manual";
   proxyProfileId: string;
+  retryProxySid?: boolean;
 } | {
   savedAccount?: boolean;
   accountId: number;
@@ -203,6 +211,7 @@ export type MuseRegistrationStartInput = RegistrationTaskOptions & {
   loginAccountId?: number;
   emailPoolId?: number;
   reviewLogin?: boolean;
+  retryProxySid?: boolean;
   autoRebind?: Omit<MuseRebindInput, "accountId" | "proxyProfileId" | "egressNodeId">;
   firstName?: string;
   lastName?: string;
@@ -249,6 +258,10 @@ const decodeSession = createObjectDecoder<MuseRegistrationSessionDTO>("muse regi
   startup: isOptional(hasShape({
     dispatchPending: isOptional(isBoolean),
     homeRetryReason: isOptional(isOneOf("timeout", "eof")),
+    proxyChecks: isOptional(isArrayOf(hasShape({
+      startedAt: isNumber, finishedAt: isOptional(isNumber), name: isOptional(isString),
+      sidChanged: isOptional(isBoolean), errorCode: isOptional(isString),
+    }))),
     proxyCheck: isOptional(isBoolean), homeRetryAt: isOptional(isNumber), sidChanged: isOptional(isBoolean),
     startedAt: isNumber, observedAt: isNumber, inboxReadyAt: isOptional(isNumber), homeAt: isOptional(isNumber),
     authReadyAt: isOptional(isNumber), sendingAt: isOptional(isNumber), finishedAt: isOptional(isNumber), sent: isBoolean,

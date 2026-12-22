@@ -138,10 +138,15 @@ export function MuseRegisterPage() {
     : undefined;
   const [proxyProfileId, setProxyProfileId] = useState(saved.proxyProfileId);
   const [autoRotateProxy, setAutoRotateProxy] = useState(saved.autoRotateProxy);
+  const [retryLoginSid, setRetryLoginSid] = useState(saved.retryLoginSid);
   const [backupProxyIds, setBackupProxyIds] = useState(saved.backupProxyIds);
   const registrationMode = mode === "register" || mode === "batch";
   const primaryProfileQuery = useQuery(selectedProxyQuery(registrationMode || domainLogin || mode === "pool" ? proxyProfileId : ""));
   const primarySticky = primaryProfileQuery.data?.sticky === true;
+  const loginRoute = {
+    proxyProfileId: proxyProfileId || "0",
+    retryProxySid: primarySticky && retryLoginSid ? true : undefined,
+  };
   const needsBackup = autoRotateProxy && backupProxyIds.length === 0 && !primarySticky;
   const invalidRoute = (registrationMode || domainLogin) && !!proxyProfileId && (!primaryProfileQuery.isSuccess || (registrationMode && !reviewMode && needsBackup));
   const taskOptions = {
@@ -183,7 +188,7 @@ export function MuseRegisterPage() {
   } : undefined;
   const completedResult = (session?.state === "done" || session?.registrationResult === "checkpoint") && (session.kind === "register" || session.kind === "login") ? session.registrationResult : undefined;
   const view = serializeRegistrationView({
-    mode, proxyProfileId, autoRotateProxy, backupProxyIds, poolId, rebindAccountId: accountMissing ? "" : rebindAccountId, rebindNodeId, rebindDraft, followUpDraft, autoRebind, usePool,
+    mode, proxyProfileId, autoRotateProxy, retryLoginSid, backupProxyIds, poolId, rebindAccountId: accountMissing ? "" : rebindAccountId, rebindNodeId, rebindDraft, followUpDraft, autoRebind, usePool,
     registerInvite: inviteDrafts.register.mode, batchInvite: inviteDrafts.batch.mode,
     ...references,
   });
@@ -261,7 +266,7 @@ export function MuseRegisterPage() {
   }, [acting]);
   const handleDomainLogin = () => {
     if (!validLoginEmail || invalidRoute || busy) return;
-    domainLoginMutation.mutate({ email: loginEmail.trim(), emailProvider: loginChannel, proxyProfileId: proxyProfileId || "0" },
+    domainLoginMutation.mutate({ email: loginEmail.trim(), emailProvider: loginChannel, ...loginRoute },
       { onSuccess: (data) => showSession(data, "login"), onSettled: domainLoginMutation.reset });
   };
   const handleStart = () => {
@@ -299,7 +304,7 @@ export function MuseRegisterPage() {
     setManual(false);
     setPoolId(`review:${id}`);
     startMutation.mutate({
-      reviewLogin: true, loginAccountId: accountId, emailProvider: "gmail", emailPoolId: id, proxyProfileId: proxyProfileId || "0",
+      reviewLogin: true, loginAccountId: accountId, emailProvider: "gmail", emailPoolId: id, ...loginRoute,
     }, { onSuccess: (data) => { setPoolId("auto"); showSession(data, "register"); }, onSettled: startMutation.reset });
   };
 
@@ -334,6 +339,15 @@ export function MuseRegisterPage() {
     batchStartMutation.mutate({ lines, ...taskOptions }, { onSettled: batchStartMutation.reset });
   };
 
+  const loginProbeOption = primarySticky && (
+    <div className="flex items-start gap-3 rounded-lg border border-border/70 bg-secondary/15 p-3 sm:col-span-2">
+      <Switch id="muse-login-retry-sid" checked={retryLoginSid} onCheckedChange={setRetryLoginSid} />
+      <div className="min-w-0">
+        <Label htmlFor="muse-login-retry-sid">{t("museRegister.retryLoginSid")}</Label>
+        <p className="mt-1 text-xs leading-5 text-muted-foreground">{t("museRegister.loginSidHint")}</p>
+      </div>
+    </div>
+  );
   const backupOptions = proxyProfileId && primaryProfileQuery.isSuccess && (
     <BackupProxies primary={proxyProfileId} sticky={primarySticky} enabled={autoRotateProxy} onEnabledChange={setAutoRotateProxy}
       ids={backupProxyIds} onChange={setBackupProxyIds} />
@@ -469,8 +483,10 @@ export function MuseRegisterPage() {
                 setProxyProfileId(id);
                 setBackupProxyIds([]);
                 setAutoRotateProxy(false);
+                setRetryLoginSid(false);
               }} />
             )}
+            {(domainLogin || reviewMode) && loginProbeOption}
             {domainLogin && !busy && <p className="text-xs leading-5 text-muted-foreground sm:col-span-2">
               {t(loginEmail && !validLoginEmail ? "museRegister.invalidDomainEmail" : "museRegister.domainLoginHelp")}
             </p>}
@@ -631,7 +647,7 @@ export function MuseRegisterPage() {
           </DialogFooter>
         </DialogContent>}
       </Dialog>
-      {mode === "pool" ? <MuseEmailPoolPanel onLogin={handleReviewLogin} loginDisabled={busy}
+      {mode === "pool" ? <MuseEmailPoolPanel onLogin={handleReviewLogin} loginDisabled={busy} loginProbeOption={loginProbeOption}
         loginRoute={proxyProfileId ? primaryProfileQuery.data?.name : t("museRegister.direct")} /> : null}
       {mode === "records" && <RegistrationRecords />}
       {mode === "stats" && <RegistrationStats />}

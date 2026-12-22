@@ -19,6 +19,7 @@ const view = z.object({
   mode: z.enum(modes).catch("register"),
   proxyProfileId: selectionId.catch(""),
   autoRotateProxy: z.boolean().catch(false),
+  retryLoginSid: z.boolean().optional().catch(false),
   backupProxyIds: z.array(selectionId).max(maxBackupProxies).optional().catch(undefined),
   poolId: z.string().regex(/^(?:review:)?[1-9]\d{0,18}$/).catch("auto"),
   rebindNodeId: selectionId.catch(""),
@@ -39,7 +40,11 @@ const view = z.object({
   // An explicitly empty selection is valid for a template. Missing, malformed
   // or self-only selections must not opt a task into rotation on restore.
   const validSelection = data.backupProxyIds?.length === 0 || backupProxyIds.length > 0;
-  return { ...data, backupProxyIds, autoRotateProxy: !!data.proxyProfileId && data.autoRotateProxy && validSelection };
+  return {
+    ...data, backupProxyIds,
+    autoRotateProxy: !!data.proxyProfileId && data.autoRotateProxy && validSelection,
+    retryLoginSid: !!data.proxyProfileId && data.retryLoginSid === true,
+  };
 });
 
 export function parseRegistrationView(raw: string | null) {

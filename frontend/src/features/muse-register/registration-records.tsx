@@ -131,21 +131,23 @@ function RecordDetails({ id }: { id: string }) {
           )}
           <h3 className="mt-6 mb-4 text-sm font-semibold">{t(ns + ".timeline")}</h3>
           <ol className="space-y-0">
-            {record.timeline?.map((event, index) => (
+            {record.timeline?.map((event, index, timeline) => (
               <li key={index} className="group relative flex gap-3 pb-4 last:pb-0">
                 <span aria-hidden className="absolute top-3 bottom-0 left-1.5 w-px bg-border group-last:hidden" />
                 <span aria-hidden className={cn("relative mt-1 size-3 shrink-0 rounded-full border-2 border-background bg-muted-foreground/50 ring-1 ring-border",
                   event.step === "released" || event.step === "saved" || (event.step === "finished" && record.status === "success") ? "bg-green-600" :
-                  event.step === "blocked" ? "bg-orange-500" : event.step.includes("failed") ? "bg-red-500" : !record.finishedAt && "group-last:bg-primary")} />
+                  event.step === "blocked" || event.step === "proxy_unavailable" ? "bg-orange-500" : event.step.includes("failed") ? "bg-red-500" : !record.finishedAt && "group-last:bg-primary")} />
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm leading-5">{stepText(t, event.step, record.verificationKind)}</p>
-                  {event.fromProxy && event.toProxy && (
-                    <p className="break-words text-xs leading-5">{event.fromProxy} → {event.toProxy}</p>
+                  <p className="text-sm leading-5">{stepText(t, event.step === "proxy_check" && !event.toProxy ? "legacy_proxy_check" : event.step, record.verificationKind)}</p>
+                  {event.toProxy && (event.fromProxy || event.step === "proxy_check" || event.step === "proxy_sid_retry") && (
+                    <p className="break-words text-xs leading-5">{event.fromProxy && event.fromProxy + " → "}{event.toProxy}</p>
                   )}
-                  {event.step === "proxy_rotated" && <ConnectionPhases phases={event.phases} failed />}
-                  {event.reason && <p className="text-xs leading-5 text-muted-foreground">
-                    {event.step === "proxy_sid_rotated" ? t(`${ns}.sidReason.${event.reason}`) : event.reason}
-                  </p>}
+                  {event.step === "proxy_rotated" && timeline[index - 1]?.step === "proxy_unavailable" ? null : <>
+                    {(event.step === "proxy_rotated" || event.step === "proxy_unavailable") && <ConnectionPhases phases={event.phases} failed />}
+                    {event.reason && <p className="text-xs leading-5 text-muted-foreground">
+                      {event.step === "proxy_sid_rotated" ? t(`${ns}.sidReason.${event.reason}`) : event.reason}
+                    </p>}
+                  </>}
                   {record.errorCode && record.finishedAt && index === (record.timeline?.length ?? 0) - 1 && (
                     <code className="block break-all text-xs text-destructive">{record.errorCode}</code>
                   )}

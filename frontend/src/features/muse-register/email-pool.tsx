@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, ExternalLink, Mail, RefreshCw, Send, UserPlus } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -86,7 +86,8 @@ function GmailOAuthForm({ onSaved }: { onSaved: () => void }) {
   );
 }
 
-export function MuseEmailPoolPanel({ onLogin, loginRoute, loginDisabled }: {
+export function MuseEmailPoolPanel({ onLogin, loginRoute, loginDisabled, loginProbeOption }: {
+  loginProbeOption?: ReactNode;
   onLogin: (id: number, accountId?: number) => void; loginRoute?: string; loginDisabled: boolean;
 }) {
   const { t } = useTranslation();
@@ -205,8 +206,9 @@ export function MuseEmailPoolPanel({ onLogin, loginRoute, loginDisabled }: {
               <AlertDialogTitle>{t("museRegister.reviewLogin")}</AlertDialogTitle>
               <AlertDialogDescription className="break-all">{login.email}</AlertDialogDescription>
               <p className="text-sm">{login.accountId ? t("museRegister.reviewBound", { id: login.accountId }) : t("museRegister.reviewLoginHelp")}</p>
-              <p className="text-sm text-muted-foreground">{t("museRegister.proxy")} · {loginRoute || t("museRegister.readFailed")}</p>
+              <p className="text-sm text-muted-foreground">{t("museRegister.loginProxy")} · {loginRoute || t("museRegister.readFailed")}</p>
             </AlertDialogHeader>
+            {loginProbeOption}
             <AlertDialogFooter>
               <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
               <Button disabled={loginDisabled || !loginRoute} onClick={() => onLogin(login.id, login.accountId)}>{t("museRegister.continueLogin")}</Button>

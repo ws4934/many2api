@@ -88,3 +88,12 @@ test("task slots remain separate across tab changes and legacy login migration",
     assert.deepEqual(restoreTaskIds(parseRegistrationView(raw)), { register: "A", login: "B", rebind: "C" });
   }
 });
+
+test("login SID retry is separate from registration failover and requires a selected proxy", () => {
+  const base = parseRegistrationView(null);
+  const enabled = parseRegistrationView(serializeRegistrationView({ ...base, proxyProfileId: "9", retryLoginSid: true }));
+  assert.equal(enabled.retryLoginSid, true);
+  assert.equal(enabled.autoRotateProxy, false);
+  assert.equal(parseRegistrationView(serializeRegistrationView({ ...enabled, proxyProfileId: "" })).retryLoginSid, false);
+  assert.equal(parseRegistrationView('{"proxyProfileId":"3","autoRotateProxy":true,"backupProxyIds":[]}').retryLoginSid, false);
+});
