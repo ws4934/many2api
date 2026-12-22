@@ -267,6 +267,7 @@ func TestSingleRegistrationExistingLogin(t *testing.T) {
 		late                      bool
 	}{
 		{"early", "main_app", "success", false},
+		{"login receipt", "main_app", "success", false},
 		{"late", "main_app", "success", true},
 		{"pending", "waitlist", "waitlist", false},
 		{"verification", "face_verification", "face", false},
@@ -280,6 +281,11 @@ func TestSingleRegistrationExistingLogin(t *testing.T) {
 					sent.Add(1)
 					if tc.late {
 						return false
+					}
+					if tc.name == "login receipt" {
+						w.WriteHeader(http.StatusCreated)
+						io.WriteString(w, loginDispatchWithoutMuse)
+						return true
 					}
 					io.WriteString(w, `{"flow":"login"}`)
 					return true

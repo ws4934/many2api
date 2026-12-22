@@ -288,3 +288,30 @@ func TestAccessSnapshotMustBeSelfContained(t *testing.T) {
 		t.Fatal("status preceding destination was lost")
 	}
 }
+
+func TestOTPDispatchSeparatesReceiptFromRouting(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		sent bool
+	}{
+		{`{"registration_state":"otp_sent","flow":"login","has_muse_account":false}`, true},
+		{`{"registration_state":"otp_sent","flow":"register","has_muse_account":true}`, true},
+		{`{"registration_state":"otp_sent","flow":null}`, true},
+		{`{"flow":"login"}`, true},
+		{`{"flow":"login","has_muse_account":false}`, false},
+		{`{"registration_state":"otp_sent","flow":"login","has_muse_account":false,"success":false}`, false},
+		{`{"registration_state":"otp_sent","otp_sent":false}`, false},
+		{`{"registration_state":"otp_sent","error_code":42}`, false},
+		{`{"registration_state":"otp_sent","checkpoint":{"type":"verification"}}`, false},
+		{`{"registration_state":"otp_sent","has_muse_account":"false"}`, false},
+		{`{"registration_state":"blocked","flow":"login"}`, false},
+	} {
+		var out map[string]any
+		if err := json.Unmarshal([]byte(tc.body), &out); err != nil {
+			t.Fatal(err)
+		}
+		if got := validOTPDispatch(out); got != tc.sent {
+			t.Errorf("validOTPDispatch(%s) = %v, want %v", tc.body, got, tc.sent)
+		}
+	}
+}

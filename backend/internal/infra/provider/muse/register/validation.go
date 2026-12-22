@@ -201,25 +201,32 @@ func rejectedOTPDispatch(out map[string]any) bool {
 	}
 }
 
-// Some responses have only a flow; others report otp_sent with a null flow.
+// Dispatch, the login flow and Muse membership are separate facts. In
+// particular, send-otp can return otp_sent + login + has_muse_account=false.
+// The OTP confirmation, not this hint, decides whether a login is available.
 func validOTPDispatch(out map[string]any) bool {
 	if rejectedOTPDispatch(out) {
 		return false
 	}
-	state, flow := out["registration_state"], out["flow"]
-	if state != nil && state != "otp_sent" {
-		return false
-	}
+	flow := out["flow"]
 	if flow != nil && flow != "register" && flow != "login" {
 		return false
 	}
-	if existing, present := out["has_muse_account"]; present {
-		yes, ok := existing.(bool)
-		if !ok || (flow == "login" && !yes) || (flow == "register" && yes) {
-			return false
-		}
+	existing, present := out["has_muse_account"]
+	hasAccount, valid := existing.(bool)
+	if present && !valid {
+		return false
 	}
-	return state == "otp_sent" || flow != nil
+	switch out["registration_state"] {
+	case "otp_sent":
+		return true
+	case nil:
+		// Older replies only supplied routing hints. Without a receipt
+		// they still need to agree before we report a successful send.
+		return flow != nil && (!present || hasAccount == (flow == "login"))
+	default:
+		return false
+	}
 }
 
 // Routing hints are not proof of verification or delivery. When missing,

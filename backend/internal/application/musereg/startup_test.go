@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -260,11 +261,104 @@ func TestAsyncExistingStillRequiresLoginChoice(t *testing.T) {
 	}
 }
 
+// Muse's login flow may be available independently of Muse membership.
+// Only the result after OTP confirmation can authorize a login or release.
+const loginDispatchWithoutMuse = `{"registration_state":"otp_sent","flow":"login","has_muse_account":false,"password_login_available":false}`
+
+func TestGmailReviewWithLoginDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name, confirmation, want string
+	}{
+		{"selection", selectionReply, "awaiting_account_selection"},
+		{"not registered", `{"registration_state":"completion_required","has_muse_account":false}`, "failed"},
+		{"waitlist", `{"auth_meta_session":{"frl_access_token":"fixture","frl_account_id":"id"}}`, "done"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			var sends, confirms atomic.Int32
+			s, changes := registrationFixtureWithOverride(t, "waitlist", func(w http.ResponseWriter, r *http.Request) bool {
+				switch r.URL.Path {
+				case "/api/auth/native/send-otp":
+					sends.Add(1)
+					w.WriteHeader(http.StatusCreated)
+					io.WriteString(w, loginDispatchWithoutMuse)
+				case "/api/auth/native/confirm-otp":
+					confirms.Add(1)
+					if tc.name == "waitlist" {
+						w.Header().Set("Set-Cookie", "hatch_sess=fixture; Domain=.muse.ai; Path=/; HttpOnly; Secure")
+					}
+					io.WriteString(w, tc.confirmation)
+				case "/", "/api/auth/native/restart", "/bootstrap", "/access":
+					return false
+				default:
+					t.Error("unexpected operation during a review", r.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+				return true
+			})
+			entry, err := s.pool.ClaimRegistrationEmail(ctx, "gmail", 0, "prior")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = s.pool.SettleReservation(ctx, "prior", "review", 0, "waitlist"); err != nil {
+				t.Fatal(err)
+			}
+			v, err := s.Start(ctx, 1, StartInput{AsyncStart: true, ReviewLogin: true, EmailPoolID: entry.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			v = waitStart(t, s, v.SessionID, func(v SessionView) bool {
+				return terminal(v.State) || v.State == "awaiting_account_selection" || v.State == "awaiting_login"
+			})
+			if v.State != tc.want || v.Startup == nil || !v.Startup.Sent || v.Startup.DispatchPending ||
+				sends.Load() != 1 || confirms.Load() != 1 || v.AccountID != 0 || changes.Load() != 0 {
+				t.Fatal("incorrect review outcome", v.State, v.ErrorCode, v.Startup, sends.Load(), confirms.Load())
+			}
+			row, err := s.Record(ctx, 1, v.SessionID)
+			if err != nil || !row.LoginOnly {
+				t.Fatal("lost login-only record", err)
+			}
+			var events []string
+			for _, e := range row.Timeline {
+				switch e.Step {
+				case "otp_sent", "otp_pending", "waiting", "code_received", "confirming", "awaiting_login", "created", "saved":
+					events = append(events, e.Step)
+				}
+			}
+			if !slices.Equal(events, []string{"otp_sent", "waiting", "code_received", "confirming"}) {
+				t.Fatal("incorrect receipt or confirmation sequence", events)
+			}
+			available, err := s.AvailableAddresses(ctx, entry.ID, "", 1, 20)
+			if err != nil || (available.Total == 1) != (tc.name == "not registered") {
+				t.Fatal("mailbox availability must follow confirmation, not the send response", available.Total, err)
+			}
+			switch tc.name {
+			case "selection":
+				if len(v.MetaAccounts) != 1 || !slices.Contains(v.Actions, "select_account") {
+					t.Fatal("missing selection")
+				}
+				if _, err := s.Cancel(ctx, v.SessionID, 1); err != nil {
+					t.Fatal(err)
+				}
+			case "not registered":
+				if v.ErrorCode != "account_not_found" {
+					t.Fatal(v.ErrorCode)
+				}
+			case "waitlist":
+				if v.RegistrationResult != "waitlist" || v.Result != nil {
+					t.Fatal(v.RegistrationResult)
+				}
+			}
+		})
+	}
+}
+
 func TestManualDispatchReceipt(t *testing.T) {
 	for _, tc := range []struct {
 		name, reply, want string
 		pending           bool
 	}{
+		{"login without Muse", loginDispatchWithoutMuse, "awaiting_login", false},
 		{"missing hints", `{"flow":null,"password_login_available":false}`, "awaiting_otp", true},
 		{"empty object", `{}`, "awaiting_otp", true},
 		{"existing", `{"flow":null,"has_muse_account":true}`, "awaiting_login", true},
