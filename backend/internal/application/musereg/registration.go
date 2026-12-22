@@ -324,11 +324,6 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 		payload.Status = "awaiting_otp"
 	}
 	if !payload.LoginApproved && (entry.AccountID != 0 || payload.existingAddress()) {
-		if taskType != "register" {
-			_ = emailProv.Close()
-			reason = "already_registered"
-			return SessionView{}, InputError(errorMessages[reason])
-		}
 		payload.awaitLogin()
 	}
 	now := s.now()
@@ -384,10 +379,10 @@ func (s *Service) confirmRegistration(ctx context.Context, session accountdomain
 	}
 	progress.flush()
 	if err != nil {
-		if len(payload.Reg.MetaAccounts) > 0 && (session.TaskType == "register" || session.TaskType == "login") {
+		if len(payload.Reg.MetaAccounts) > 0 {
 			return s.awaitAccountSelection(ctx, session, payload, err)
 		}
-		if !payload.LoginApproved && payload.Reg.Existing && session.TaskType == "register" {
+		if !payload.LoginApproved && payload.Reg.Existing && payload.Kind == "register" {
 			payload.awaitLogin()
 			if err := s.saveSession(ctx, session, payload); err != nil {
 				return SessionView{}, err

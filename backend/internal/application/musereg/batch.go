@@ -42,6 +42,8 @@ type BatchInput struct {
 }
 
 type BatchItemView struct {
+	Actions            []string                       `json:"actions,omitempty"`
+	MetaAccounts       []museregister.MetaAccount     `json:"metaAccounts,omitempty"`
 	Upstream           *museregister.UpstreamResponse `json:"upstream,omitempty"`
 	ManualReason       string                         `json:"manualReason,omitempty"`
 	RegistrationResult string                         `json:"registrationResult,omitempty"`
@@ -56,15 +58,17 @@ type BatchItemView struct {
 }
 
 type BatchView struct {
-	ID        string          `json:"id"`
-	State     string          `json:"state"`
-	Total     int             `json:"total"`
-	Completed int             `json:"completed"`
-	Succeeded int             `json:"succeeded"`
-	Failed    int             `json:"failed"`
-	CreatedAt time.Time       `json:"createdAt"`
-	UpdatedAt time.Time       `json:"updatedAt"`
-	Items     []BatchItemView `json:"items"`
+	WaitingAccess int             `json:"waitingAccess"`
+	Cancelled     int             `json:"cancelled"`
+	ID            string          `json:"id"`
+	State         string          `json:"state"`
+	Total         int             `json:"total"`
+	Completed     int             `json:"completed"`
+	Succeeded     int             `json:"succeeded"`
+	Failed        int             `json:"failed"`
+	CreatedAt     time.Time       `json:"createdAt"`
+	UpdatedAt     time.Time       `json:"updatedAt"`
+	Items         []BatchItemView `json:"items"`
 }
 
 type mailInput struct {
@@ -331,7 +335,24 @@ func (s *Service) GetBatch(ctx context.Context, adminID uint64, id string) (Batc
 	if err != nil {
 		return BatchView{}, err
 	}
-	return s.batchView(task), nil
+	view := s.batchView(task)
+	// Decisions belong to the live child. Never store a second copy of a
+	// challenge in the parent or present expired actions during cancellation.
+	if task.State == "running" {
+		for i := range view.Items {
+			item := &view.Items[i]
+			if terminal(item.State) || item.State == "pending" || item.SessionID == "" {
+				continue
+			}
+			child, err := s.Get(ctx, item.SessionID, adminID)
+			if err == nil && child.Kind == "register" && !terminal(child.State) {
+				item.State, item.Actions, item.MetaAccounts = child.State, child.Actions, child.MetaAccounts
+				item.Upstream, item.ManualReason = child.Upstream, child.ManualReason
+			}
+			break
+		}
+	}
+	return view, nil
 }
 
 func (s *Service) CancelBatch(ctx context.Context, adminID uint64, id string) (BatchView, error) {
@@ -413,8 +434,8 @@ func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomai
 		}
 	}
 	if current == nil {
-		// Batch execution and product access are separate. A completed waitlist
-		// is an unsuccessful registration, not a failed batch execution.
+		// Batch execution and product access are separate. A waitlist
+		// is a completed access decision, not an execution failure.
 		switch {
 		case cancelling:
 			task.State = "cancelled"
@@ -462,7 +483,7 @@ func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomai
 			case errors.Is(err, ErrNewSessionStorage):
 				current.ErrorMessage = ErrNewSessionStorage.Error()
 			}
-			s.trace(task.AdminID, current.SessionID, current.State, accountdomain.MuseRecordUpdate{Result: current.State, Finish: true})
+			s.trace(task.AdminID, current.SessionID, current.State, accountdomain.MuseRecordUpdate{Result: current.State, Finish: true, ErrorCode: current.ErrorCode})
 		} else {
 			current.State = view.State
 		}
@@ -483,7 +504,7 @@ func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomai
 		if result := results[current.SessionID]; result != "" {
 			current.RegistrationResult = result
 			switch result {
-			case "success":
+			case "success", "waitlist", "age", "face", "checkpoint":
 				current.State = "done"
 			case "cancelled":
 				current.State = "cancelled"
@@ -532,10 +553,17 @@ func (s *Service) batchView(task *batchTask) BatchView {
 		}
 		if terminal(item.State) {
 			view.Completed++
-			if item.RegistrationResult == "success" {
+			switch item.RegistrationResult {
+			case "success":
 				view.Succeeded++
-			} else if item.State != "cancelled" {
-				view.Failed++
+			case "waitlist", "age", "face", "checkpoint":
+				view.WaitingAccess++
+			default:
+				if item.State == "cancelled" {
+					view.Cancelled++
+				} else {
+					view.Failed++
+				}
 			}
 		}
 		view.Items = append(view.Items, iv)

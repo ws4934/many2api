@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/repository"
@@ -161,6 +162,82 @@ func TestMachineRejectsInvalidCommands(t *testing.T) {
 		p.Status = next
 		if p.validTransition() {
 			t.Fatal(next)
+		}
+	}
+}
+
+func waitBatchChoice(t *testing.T, s *Service, id, action string) BatchItemView {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		b, err := s.GetBatch(t.Context(), 1, id)
+		if err != nil || b.Completed != 0 || b.Failed != 0 || b.State != "running" {
+			t.Fatal(b, err)
+		}
+		if slices.Contains(b.Items[0].Actions, action) {
+			return b.Items[0]
+		}
+	}
+	t.Fatal("batch never offered", action)
+	return BatchItemView{}
+}
+
+func TestBatchDecisionsArePerChild(t *testing.T) {
+	ctx := t.Context()
+	for _, early := range []bool{true, false} {
+		var confirmed, selected atomic.Int32
+		s, _ := registrationFixtureWithOverride(t, "waitlist", func(w http.ResponseWriter, r *http.Request) bool {
+			switch r.URL.Path {
+			case "/api/auth/native/send-otp":
+				if !early {
+					return false
+				}
+				io.WriteString(w, `{"flow":"login","has_muse_account":true}`)
+			case "/api/auth/native/confirm-otp":
+				confirmed.Add(1)
+				io.WriteString(w, selectionReply)
+			case "/api/auth/native/select-account":
+				selected.Add(1)
+				w.Header().Add("Set-Cookie", "hatch_sess=fixture; Domain=.muse.ai; Path=/; HttpOnly; Secure")
+				io.WriteString(w, `{"auth_meta_session":{"frl_access_token":"fixture","frl_account_id":"id"}}`)
+			default:
+				return false
+			}
+			return true
+		})
+		b, err := s.StartBatch(ctx, 1, BatchInput{UsePool: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if early {
+			item := waitBatchChoice(t, s, b.ID, "approve_login")
+			if confirmed.Load() != 0 || !slices.Contains(item.Actions, "cancel") {
+				t.Fatal(item)
+			}
+			if _, err := s.ContinueLogin(ctx, item.SessionID, 1); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.ContinueLogin(ctx, item.SessionID, 1); !errors.Is(err, ErrSessionDone) {
+				t.Fatal("duplicate consent accepted")
+			}
+		}
+		item := waitBatchChoice(t, s, b.ID, "select_account")
+		if len(item.MetaAccounts) == 0 || selected.Load() != 0 || confirmed.Load() != 1 {
+			t.Fatal(item)
+		}
+		if _, err := s.SelectAccount(ctx, item.SessionID, 1, "0"); err != nil {
+			t.Fatal(err)
+		}
+		b = waitBatch(t, s, b.ID)
+		if b.WaitingAccess != 1 || b.Failed != 0 || selected.Load() != 1 || b.Items[0].RegistrationResult != "waitlist" || len(b.Items[0].MetaAccounts) > 0 {
+			t.Fatal(b)
+		}
+		rec, err := s.Record(ctx, 1, item.SessionID)
+		if err != nil || !rec.LoginOnly || rec.Result != "waitlist" {
+			t.Fatal(rec, err)
+		}
+		stats, err := s.RegistrationStats(ctx)
+		if err != nil || stats.Totals.Total != 0 {
+			t.Fatal(stats, err)
 		}
 	}
 }
