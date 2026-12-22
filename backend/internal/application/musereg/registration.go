@@ -186,6 +186,9 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 		region = cfg.DefaultRegion
 	}
 	reg = registrar.NewRegistration(sessionID, input.IdentityKey, lang, region, proxy)
+	// An explicit backup list also covers dynamic backups after a fixed
+	// primary. Neither this nor the login-only opt-in extends beyond the probe.
+	reg.RetryProxySID = len(backups) > 0 || (input.ReviewLogin && input.RetryProxySID)
 	reg.Email, reg.Mailbox = entry.Email, entry.Email
 	payload := &sessionPayload{
 		RecordID: sessionID, Reservation: usedFor, PoolID: entry.ID, FollowUp: input.AutoRebind,
@@ -265,12 +268,21 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 			Event: accountdomain.MuseRecordEvent{FromProxy: from.GroupName, ToProxy: to.GroupName, Reason: failure.code, Phases: failure.phases},
 		})
 	}
-	// Probe the actual route before reading mail. The provider consumes this
-	// home navigation once rather than sending a second probe or home GET.
+	// Like the asynchronous worker, verify each proxy candidate before
+	// the home navigation, and do not read the inbox until both pass.
 	if proxy.EncryptedProxyURL != "" {
 		attempted = true
-		progress.step("proxy_check")
-		if err := registrar.PreflightHome(ctx, reg, backups, switched); err != nil {
+		reg.ProxyCheck = func(e museregister.ProxyCheckEvent) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			progress.flush()
+			s.traceProxyCheck(adminID, sessionID, e)
+			return nil
+		}
+		err := registrar.PreflightHome(ctx, reg, backups, switched)
+		reg.ProxyCheck = nil
+		if err != nil {
 			progress.flush()
 			if emailProv != nil {
 				_ = emailProv.Close()

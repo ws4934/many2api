@@ -81,6 +81,7 @@ type StartInput struct {
 	DateOfBirth     string       `json:"dateOfBirth"`
 	ProxyProfileID  uint64       `json:"proxyProfileId,string,omitempty"`
 	AutoRotateProxy bool         `json:"autoRotateProxy,omitempty"`
+	RetryProxySID   bool         `json:"retryProxySid,omitempty"`
 	BackupProxyIDs  []string     `json:"backupProxyIds,omitempty"`
 	IdentityKey     string       `json:"identityKey"`
 	Lang            string       `json:"lang"`
@@ -92,6 +93,7 @@ type LoginInput struct {
 	AsyncStart     bool   `json:"asyncStart,omitempty"`
 	Email          string `json:"email,omitempty"`
 	ProxyProfileID uint64 `json:"proxyProfileId,string,omitempty"`
+	RetryProxySID  bool   `json:"retryProxySid,omitempty"`
 	SavedAccount   bool   `json:"savedAccount,omitempty"`
 	AccountID      uint64 `json:"accountId"`
 	EmailProvider  string `json:"emailProvider"` // auto / manual / omnimail / icloud

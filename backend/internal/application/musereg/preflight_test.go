@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -68,7 +69,7 @@ func TestProxyPreflightTimeout(t *testing.T) {
 			}))
 			defer site.Close()
 			s := registrationTestService(t, site.URL)
-			s.registrar = museregister.NewRegistrar(infraegress.NewManager(nil, s.cipher), museregister.RegisterConfig{SiteURL: site.URL, Timeout: 240 * time.Millisecond})
+			s.registrar = museregister.NewRegistrar(infraegress.NewManager(nil, s.cipher), museregister.RegisterConfig{ProxyProbe: localTLSProbe(), SiteURL: site.URL, Timeout: 240 * time.Millisecond})
 			var mu sync.Mutex
 			var users []string
 			proxy := startStickyForwardProxy(t, &users, &mu)
@@ -87,6 +88,13 @@ func TestProxyPreflightTimeout(t *testing.T) {
 			tm := v.Startup
 			if (tc.homes > 1) != (tm.HomeRetryAt != 0) || tc.changed != tm.SIDChanged || homes.Load() != tc.homes || auth.Load() != tc.auth || codes.Load() != tc.codes {
 				t.Fatal("wrong attempt count or preflight", v.State, v.ErrorCode, tm, homes.Load(), auth.Load(), codes.Load())
+			}
+			wantChecks := 1
+			if tc.changed {
+				wantChecks++
+			}
+			if len(tm.ProxyChecks) != wantChecks || tm.ProxyChecks[0].FinishedAt == 0 || tm.ProxyChecks[wantChecks-1].SIDChanged != tc.changed {
+				t.Fatal("wrong proxy probe count or SID state", tm.ProxyChecks)
 			}
 			if tc.auth == 0 && (tm.InboxReadyAt != 0 || tm.HomeAt != 0 || tm.SendingAt != 0) {
 				t.Fatal("failed preflight did not gate startup")
@@ -201,6 +209,9 @@ func TestProxyPreflightEOF(t *testing.T) {
 			defer site.Close()
 			forward := localForwardProxy(t, func(*http.Request) {})
 			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if serveProbe(t, w, r) {
+					return
+				}
 				n := attempts.Add(1)
 				mu.Lock()
 				identities = append(identities, r.Header.Get("Proxy-Authorization"))
@@ -258,8 +269,15 @@ func TestProxyPreflightEOF(t *testing.T) {
 					t.Fatal("missing or duplicate preflight events", v.Logs)
 				}
 				row, err := s.Record(t.Context(), 1, v.SessionID)
-				if err != nil || v.Startup.HomeRetryReason != "eof" || len(row.Timeline) < 4 || row.Timeline[3].Step != "home_eof_sid_retry" {
-					t.Fatal("missing EOF retry diagnostic", err, v.Startup.HomeRetryReason)
+				var steps []string
+				for _, e := range row.Timeline {
+					if e.Step == "proxy_check" || e.Step == "proxy_ready" || e.Step == "home_eof_sid_retry" {
+						steps = append(steps, e.Step)
+					}
+				}
+				if err != nil || v.Startup.HomeRetryReason != "eof" ||
+					!slices.Equal(steps, []string{"proxy_check", "proxy_ready", "home_eof_sid_retry", "proxy_check", "proxy_ready"}) {
+					t.Fatal("missing EOF retry or reused unverified SID", steps, err, v.Startup.HomeRetryReason)
 				}
 			}
 			if !tc.wantReady && v.ErrorCode != "muse_proxy_eof" {

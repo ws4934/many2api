@@ -1,6 +1,7 @@
 package musereg
 
 import (
+	"slices"
 	"time"
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
@@ -19,9 +20,13 @@ type sessionEvent struct {
 }
 
 var eventLabels = map[string]string{
-	"home_eof_sid_retry":         "代理预检连接提前关闭（EOF），已更换 SID 重试",
-	"home_sid_retry":             "代理预检超时，已更换 SID 重试",
-	"home_retry":                 "代理预检超时，使用原代理重试",
+	"proxy_check":                "正在检测代理出网",
+	"proxy_sid_retry":            "已更换 SID，重新检测代理出网",
+	"proxy_ready":                "代理出网正常，正在打开 Muse 首页",
+	"proxy_unavailable":          "代理出网预检未通过",
+	"home_eof_sid_retry":         "Muse 首页连接提前关闭（EOF），已更换 SID",
+	"home_sid_retry":             "Muse 首页超时，已更换 SID",
+	"home_retry":                 "Muse 首页超时，使用原代理重试",
 	"waitlist_verification":      "Muse 仍要求额外验证（CCV），未放行",
 	"starting":                   "正在准备登录会话和邮箱",
 	"sending_otp":                "正在发送验证码",
@@ -83,6 +88,12 @@ var errorMessages = map[string]string{
 	"accountscenter_callback_failed":  "账号中心登录回调未完成，未读取或修改邮箱绑定。请重新登录该账号后再核对",
 	"accountscenter_bootstrap_failed": "账号中心初始化失败，未能读取邮箱绑定",
 	"saved_account_unavailable":       "未能唯一匹配已保存账号，请改用邮箱登录",
+	"muse_proxy_probe_failed":         "代理出网预检失败，请检查所选代理",
+	"muse_proxy_probe_timeout":        "代理出网预检超时",
+	"muse_proxy_probe_eof":            "代理出网预检时连接提前关闭（EOF）",
+	"muse_proxy_probe_reset":          "代理出网预检时连接被重置",
+	"muse_proxy_probe_dns_failed":     "代理出网预检时域名解析失败",
+	"muse_proxy_probe_tls_failed":     "代理出网预检未通过证书验证，请核对代理配置",
 	"muse_proxy_timeout":              "通过所选代理请求 Muse 超时",
 	"muse_proxy_dns_failed":           "通过所选代理请求 Muse 时域名解析失败",
 	"muse_proxy_tls_failed":           "通过所选代理请求 Muse 时证书验证失败",
@@ -225,8 +236,8 @@ func (p *sessionPayload) recordEvent() {
 	if state == "confirming" && p.Reg != nil && len(p.Reg.MetaAccounts) != 0 {
 		state = "selecting_account"
 	}
-	// Progress checkpoints after a home retry are still in the same startup.
-	if state == "starting" && p.Startup != nil && p.Startup.HomeRetryAt != 0 {
+	// Timing snapshots are not new starts.
+	if state == "starting" && p.Startup != nil && len(p.Events) != 0 {
 		return
 	}
 	if state == "starting" && p.Kind == "rebind" {
@@ -300,7 +311,11 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 			if state == "checkpoint" && p.Upstream != nil && p.Upstream.Verification.Kind == "ccv" {
 				label = "需要 CCV 验证，未更新登录凭据"
 			}
-			if reason := manualReasons[event.Reason]; reason != "" {
+			if state == "proxy_unavailable" {
+				if reason := failureMessage(event.Reason, 0); reason != "" {
+					label = reason
+				}
+			} else if reason := manualReasons[event.Reason]; reason != "" {
 				label += "：" + reason
 			}
 			logs = append(logs, "["+event.At.Format("15:04:05")+"] "+label)
@@ -313,6 +328,7 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 	var startup *StartupTiming
 	if p.Startup != nil {
 		timing := *p.Startup
+		timing.ProxyChecks = slices.Clone(timing.ProxyChecks)
 		timing.ObservedAt = s.now().UnixMilli()
 		startup = &timing
 	}

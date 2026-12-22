@@ -57,7 +57,7 @@ func newMuseTestService(t *testing.T, site string, guardRegistrationRoute bool) 
 			t.Fatal(err)
 		}
 	}
-	registrar := museregister.NewRegistrar(infraegress.NewManager(repo, cipher), museregister.RegisterConfig{SiteURL: site, BootstrapURL: site + "/bootstrap", AccountsCenterURL: site + "/ac"})
+	registrar := museregister.NewRegistrar(infraegress.NewManager(repo, cipher), museregister.RegisterConfig{ProxyProbe: localTLSProbe(), SiteURL: site, BootstrapURL: site + "/bootstrap", AccountsCenterURL: site + "/ac"})
 	accounts := accountapp.NewService(relational.NewAccountRepository(db), nil, nil, nil, nil, cipher, nil)
 	return NewService(registrar, relational.NewEmailPoolRepository(db), repo, accounts, relational.NewMuseTaskStore(db), cipher, Config{})
 }
@@ -101,6 +101,9 @@ func TestRegistrationUsesOnlyTaskRouteThroughOTP(t *testing.T) {
 	defer site.Close()
 	// Serve the fake HTTP origin inside each authenticated CONNECT tunnel.
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveProbe(t, w, r) {
+			return
+		}
 		if r.Method != http.MethodConnect || r.Host != site.Listener.Addr().String() || r.Header.Get("Proxy-Authorization") == "" {
 			t.Error("expected authenticated CONNECT to Muse")
 			w.WriteHeader(http.StatusProxyAuthRequired)

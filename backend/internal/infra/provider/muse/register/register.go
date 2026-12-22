@@ -28,6 +28,7 @@ const defaultTOSVersion = "ntm_create_account:default_v1_meta_account_v3+docs_v2
 var ErrTaskProxy = regErr(http.StatusBadGateway, "muse_proxy_failed", "通过所选代理请求 Muse 失败，请检查代理并核对邮箱和账号状态", false)
 
 type RegisterConfig struct {
+	ProxyProbe        infraegress.ProxyTLSProbe
 	SiteURL           string
 	BootstrapURL      string
 	AccountsCenterURL string
@@ -173,8 +174,10 @@ type RegistrationState struct {
 	homeReady    bool   // One-shot preflight; never persisted or reused after initialization.
 	SavedLoginID string `json:"savedLoginId,omitempty"`
 
-	Progress   func(string) `json:"-"`
-	Checkpoint string       `json:"-"`
+	Progress      func(string)                `json:"-"`
+	ProxyCheck    func(ProxyCheckEvent) error `json:"-"`
+	RetryProxySID bool                        `json:"-"` // Probe only; never used to switch a site request.
+	Checkpoint    string                      `json:"-"`
 	// Only the final /access decision may be attached to a completed task.
 	AccessResponse *UpstreamResponse `json:"-"`
 	// Captured during confirmation, never inferred from a later login or rebind.
@@ -668,73 +671,6 @@ func (w *ConnectionFailure) beforeResponse() bool {
 		}
 	}
 	return true
-}
-
-// PreflightHome uses the real, unauthenticated home GET, not a third-party
-// IP check. Its cookies and route belong to this one startup only.
-func (r *Registrar) PreflightHome(ctx context.Context, reg *RegistrationState, backups []TaskProxy, switched func(TaskProxy, TaskProxy, error)) error {
-	if reg.homeReady {
-		return nil
-	}
-	retried := false
-	for {
-		resp, body, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/", "html", nil, nil)
-		if err == nil {
-			if resp.StatusCode != http.StatusOK {
-				return startHTTPError(resp, body, "muse_home_failed")
-			}
-			break
-		}
-		if ctx.Err() != nil || reg.TaskProxy == nil || reg.TaskProxy.EncryptedProxyURL == "" {
-			return err
-		}
-		var failure *RegistrationError
-		var wire *ConnectionFailure
-		if !retried && errors.As(err, &wire) && errors.As(err, &failure) {
-			untouched := resp == nil && wire.beforeResponse()
-			canSwitch := untouched && !reg.savedLogin && reg.WaterfallID == "" && !reg.OTPSendAttempted && reg.canRotateSID()
-			// EOF only adds a retry for an opted-in dynamic route. Otherwise
-			// retain the existing backup policy. Both causes share one retry.
-			eof := failure.Code == "muse_proxy_eof" && canSwitch
-			timeout := failure.Code == "muse_proxy_timeout" && (resp == nil || resp.StatusCode == http.StatusOK)
-			if eof || timeout {
-				if !untouched {
-					backups = nil
-				}
-				if !waitForProxyRotation(ctx) {
-					return ctx.Err()
-				}
-				retried = true
-				switch {
-				case eof:
-					r.rotateSID(reg, "home_eof")
-					reg.step("home_eof_sid_retry")
-				case canSwitch:
-					r.rotateSID(reg, "home_timeout")
-					reg.step("home_sid_retry")
-				default:
-					reg.step("home_retry")
-				}
-				continue
-			}
-		}
-		if resp != nil || len(backups) == 0 || !failedProxyDial(err) {
-			return err
-		}
-		next := backups[0]
-		backups = backups[1:]
-		if next.EncryptedProxyURL == "" {
-			return err
-		}
-		from, to := r.applyProxySwitch(reg, next)
-		if switched != nil {
-			switched(from, to, err)
-		}
-	}
-	reg.Cookies = seedRegistrationCookies(reg.Cookies)
-	reg.step("home")
-	reg.homeReady = true
-	return nil
 }
 
 func (r *Registrar) openHome(ctx context.Context, reg *RegistrationState, backups []TaskProxy, switched func(TaskProxy, TaskProxy, error)) error {

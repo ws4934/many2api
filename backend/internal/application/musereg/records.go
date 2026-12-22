@@ -284,7 +284,7 @@ func (s *Service) recordView(row account.MuseRegistrationRecord) (RecordView, er
 				event.Step, v.LastStep = "account_selection_required", "account_selection_required"
 			}
 			switch event.Step {
-			case "proxy_rotated":
+			case "proxy_rotated", "proxy_unavailable":
 				event.Reason = failureMessage(event.Reason, 0)
 			case "proxy_sid_rotated":
 				// Only expose known local codes for translation in the timeline.

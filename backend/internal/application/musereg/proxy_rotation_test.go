@@ -32,6 +32,9 @@ func localForwardProxy(t *testing.T, observe func(*http.Request)) *httptest.Serv
 	t.Helper()
 	forward := &http.Transport{DisableKeepAlives: true}
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveProbe(t, w, r) {
+			return
+		}
 		if r.Method != http.MethodConnect {
 			t.Errorf("expected CONNECT, got %s %s", r.Method, r.URL)
 			w.WriteHeader(http.StatusBadRequest)

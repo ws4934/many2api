@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/chenyme/grok2api/backend/internal/domain/egress"
 	infraegress "github.com/chenyme/grok2api/backend/internal/infra/egress"
 )
 
@@ -116,5 +117,37 @@ func TestResponseViewerBodies(t *testing.T) {
 				t.Fatal(u.Format, len(u.Body))
 			}
 		})
+	}
+}
+
+func TestProxyProbeRecovery(t *testing.T) {
+	socks := func(msg string) error { return &net.OpError{Op: "socks connect", Err: errors.New(msg)} }
+	for _, tt := range []struct {
+		err   error
+		stage string
+		want  probeRecovery
+	}{
+		{context.DeadlineExceeded, "tunnel", tryNewSID},
+		{io.EOF, "tls", tryNewSID},
+		{syscall.ECONNRESET, "socks", tryNewSID},
+		{&infraegress.ProxyConnectError{StatusCode: 503}, "tunnel", tryNewSID},
+		{socks("host unreachable"), "socks", tryNewSID},
+		{socks("TTL expired"), "socks", tryNewSID},
+		{&net.DNSError{Name: "invalid.example"}, "dns", tryBackup},
+		{syscall.ECONNREFUSED, "tcp", tryBackup},
+		{context.DeadlineExceeded, "proxy_tls", tryBackup},
+		{&infraegress.ProxyConnectError{StatusCode: 403}, "tunnel", stopProbe},
+		{&infraegress.ProxyConnectError{StatusCode: 407}, "tunnel", stopProbe},
+		{&infraegress.ProxyConnectError{StatusCode: 429}, "tunnel", stopProbe},
+		{socks("username/password authentication failed"), "socks", stopProbe},
+		{socks("connection not allowed by ruleset"), "socks", stopProbe},
+		{socks("unknown private-marker"), "socks", stopProbe},
+		{errors.New("private-marker EOF 502"), "connection", stopProbe},
+	} {
+		failure, got := probeFailure(tt.err, []egress.ConnectionPhase{{Stage: tt.stage}})
+		var problem *RegistrationError
+		if got != tt.want || !errors.As(failure, &problem) || problem.Upstream != nil || strings.Contains(failure.Error(), "private-marker") {
+			t.Errorf("%T at %s: got %v, want %v", tt.err, tt.stage, got, tt.want)
+		}
 	}
 }

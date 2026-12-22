@@ -16,19 +16,30 @@ import (
 // Millisecond timestamps share a clock. Proxy preflight gates inbox access;
 // the send barrier waits for both the mailbox baseline and auth.
 type StartupTiming struct {
-	DispatchPending bool   `json:"dispatchPending,omitempty"`
-	Sent            bool   `json:"sent"`
-	ObservedAt      int64  `json:"observedAt,omitempty"`
-	StartedAt       int64  `json:"startedAt"`
-	ProxyCheck      bool   `json:"proxyCheck,omitempty"`
-	HomeRetryAt     int64  `json:"homeRetryAt,omitempty"`
-	HomeRetryReason string `json:"homeRetryReason,omitempty"`
-	SIDChanged      bool   `json:"sidChanged,omitempty"`
-	InboxReadyAt    int64  `json:"inboxReadyAt,omitempty"`
-	HomeAt          int64  `json:"homeAt,omitempty"`
-	AuthReadyAt     int64  `json:"authReadyAt,omitempty"`
-	SendingAt       int64  `json:"sendingAt,omitempty"`
-	FinishedAt      int64  `json:"finishedAt,omitempty"`
+	DispatchPending bool               `json:"dispatchPending,omitempty"`
+	Sent            bool               `json:"sent"`
+	ObservedAt      int64              `json:"observedAt,omitempty"`
+	StartedAt       int64              `json:"startedAt"`
+	ProxyCheck      bool               `json:"proxyCheck,omitempty"`
+	ProxyChecks     []ProxyCheckTiming `json:"proxyChecks,omitempty"`
+	HomeRetryAt     int64              `json:"homeRetryAt,omitempty"`
+	HomeRetryReason string             `json:"homeRetryReason,omitempty"`
+	SIDChanged      bool               `json:"sidChanged,omitempty"`
+	InboxReadyAt    int64              `json:"inboxReadyAt,omitempty"`
+	HomeAt          int64              `json:"homeAt,omitempty"`
+	AuthReadyAt     int64              `json:"authReadyAt,omitempty"`
+	SendingAt       int64              `json:"sendingAt,omitempty"`
+	FinishedAt      int64              `json:"finishedAt,omitempty"`
+}
+
+// Each check measures the proxy handshake only, excluding the Muse home GET.
+// Store the library label, never the rendered username or SID.
+type ProxyCheckTiming struct {
+	Name       string `json:"name,omitempty"`
+	StartedAt  int64  `json:"startedAt"`
+	FinishedAt int64  `json:"finishedAt,omitempty"`
+	SIDChanged bool   `json:"sidChanged,omitempty"`
+	ErrorCode  string `json:"errorCode,omitempty"`
 }
 
 type startPlan struct {
@@ -101,7 +112,7 @@ func (s *Service) runStartup(ctx context.Context, session account.AuthSession, p
 			p.Startup.InboxReadyAt = now
 		case "home_retry", "home_sid_retry", "home_eof_sid_retry":
 			p.Startup.HomeRetryAt = now
-			p.Startup.SIDChanged = step != "home_retry"
+			p.Startup.SIDChanged = p.Startup.SIDChanged || step != "home_retry"
 			p.Startup.HomeRetryReason = "timeout"
 			if step == "home_eof_sid_retry" {
 				p.Startup.HomeRetryReason = "eof"
@@ -160,8 +171,19 @@ func (s *Service) runStartup(ctx context.Context, session account.AuthSession, p
 	}
 	var preflightErr error
 	if p.Startup.ProxyCheck {
-		s.progress(admin, record)("proxy_check")
+		reg.ProxyCheck = func(e museregister.ProxyCheckEvent) error {
+			unlock := s.sessionLock(id)
+			defer unlock()
+			if err := prep.Err(); err != nil {
+				return err
+			}
+			now := s.now()
+			code := s.traceProxyCheck(admin, record, e)
+			p.markProxyCheck(e, code, now)
+			return s.saveSession(prep, session, p)
+		}
 		preflightErr = plan.registrar.PreflightHome(prep, reg, plan.backups, switched)
+		reg.ProxyCheck = nil
 	} else {
 		s.progress(admin, record)("connecting")
 	}
@@ -236,4 +258,34 @@ func (s *Service) runStartup(ctx context.Context, session account.AuthSession, p
 	s.activateSession(session, p, inbox)
 	inbox = nil
 	return nil
+}
+
+func (s *Service) traceProxyCheck(admin uint64, record string, e museregister.ProxyCheckEvent) string {
+	event := account.MuseRecordEvent{ToProxy: e.Name}
+	if e.Cause != nil {
+		failure := classifyStartFailure(e.Cause, false)
+		event.Reason, event.Phases = failure.code, failure.phases
+	}
+	s.trace(admin, record, e.Step, account.MuseRecordUpdate{Event: event})
+	return event.Reason
+}
+
+func (p *sessionPayload) markProxyCheck(e museregister.ProxyCheckEvent, code string, now time.Time) {
+	timing := p.Startup
+	switch e.Step {
+	case "proxy_check", "proxy_sid_retry":
+		changed := e.Step == "proxy_sid_retry"
+		if n := len(p.Events); n > 0 {
+			previous := p.Events[n-1].State
+			changed = changed || previous == "home_eof_sid_retry" || previous == "home_sid_retry"
+		}
+		timing.SIDChanged = timing.SIDChanged || changed
+		timing.ProxyChecks = append(timing.ProxyChecks, ProxyCheckTiming{StartedAt: now.UnixMilli(), Name: e.Name, SIDChanged: changed})
+	case "proxy_unavailable", "proxy_ready":
+		if n := len(timing.ProxyChecks); n > 0 {
+			attempt := &timing.ProxyChecks[n-1]
+			attempt.FinishedAt, attempt.ErrorCode = now.UnixMilli(), code
+		}
+	}
+	p.Events = append(p.Events, sessionEvent{At: now, State: e.Step, Reason: code})
 }
