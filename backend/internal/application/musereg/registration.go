@@ -338,26 +338,16 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 		return SessionView{}, err
 	}
 	started = true
-	s.mu.Lock()
-	s.active[sessionID] = struct{}{}
-	if payload.Status == "auto_waiting" {
-		s.providers[sessionID] = emailProv
-	}
-	s.mu.Unlock()
 	step := "waiting"
 	if payload.Status == "awaiting_login" {
 		step = payload.Status
 	}
 	s.trace(adminID, sessionID, step, accountdomain.MuseRecordUpdate{ExpiresAt: session.ExpiresAt})
-	if payload.Status == "auto_waiting" {
-		s.startAutoWorker(sessionID, adminID, emailProv)
-	} else {
-		_ = emailProv.Close()
-	}
+	s.activateSession(session, payload, emailProv)
 	return s.view(session, payload), nil
 }
 
-func (s *Service) confirmRegistration(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload, registrar *museregister.Registrar, input loginInput) (SessionView, error) {
+func (s *Service) confirmRegistration(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload, registrar *museregister.Registrar, input sessionCommand) (SessionView, error) {
 	progress := s.batchProgress(session.AdminID, payload.RecordID)
 	payload.Reg.Progress = progress.step
 	payload.Reg.ProxySIDRotated = func(proxy museregister.TaskProxy, reason string) {
@@ -369,13 +359,10 @@ func (s *Service) confirmRegistration(ctx context.Context, session accountdomain
 	}
 	var result *museregister.RegistrationResult
 	var err error
-	switch {
-	case payload.LoginApproved && payload.Reg.Existing && input.metaID == "":
-		result, err = registrar.FinishLogin(ctx, payload.Reg, discardProviderLog)
-	case payload.LoginApproved:
+	if payload.LoginApproved {
 		result, err = input.finish(ctx, registrar, payload.Reg)
-	default:
-		result, err = registrar.ConfirmAndComplete(ctx, payload.Reg, input.code, payload.Profile, payload.InviteCodes, discardProviderLog)
+	} else {
+		result, err = registrar.ConfirmAndComplete(ctx, payload.Reg, input.value, payload.Profile, payload.InviteCodes, discardProviderLog)
 	}
 	progress.flush()
 	if err != nil {

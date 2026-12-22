@@ -145,17 +145,21 @@ func TestMachineRejectsInvalidCommands(t *testing.T) {
 		if spec.final && (p.validTransition() || len(p.actions()) != 0) {
 			t.Fatal(status)
 		}
-		if p.allows("cancel") != slices.Contains(spec.next, "cancelled") {
-			t.Fatal(status)
+		for _, action := range p.actions() {
+			p.Status = p.commandTarget(action)
+			if !p.validTransition() {
+				t.Fatal(status, action, p.Status)
+			}
+			p.Status = status
 		}
-		for _, next := range spec.next {
+		for _, next := range spec.results {
 			if _, ok := phases[next]; !ok {
 				t.Fatal(status, next)
 			}
 		}
 	}
 	p := sessionPayload{Kind: "rebind", Status: "awaiting_otp", persistedStatus: "awaiting_otp"}
-	if p.allows("resend") || !p.allows("submit_otp") {
+	if p.commandTarget(resendCode) != "" || p.commandTarget(submitCode) != "confirming" {
 		t.Fatal(p.actions())
 	}
 	for _, next := range []string{"done", "awaiting_login", "resending", "invalid"} {

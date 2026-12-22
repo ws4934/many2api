@@ -140,17 +140,7 @@ func (s *Service) StartLogin(ctx context.Context, adminID uint64, input LoginInp
 		_ = emailProv.Close()
 		return SessionView{}, ErrNewSessionStorage
 	}
-	s.mu.Lock()
-	s.active[sessionID] = struct{}{}
-	s.mu.Unlock()
-	if auto {
-		s.mu.Lock()
-		s.providers[sessionID] = emailProv
-		s.mu.Unlock()
-		s.startAutoWorker(sessionID, adminID, emailProv)
-	} else {
-		_ = emailProv.Close()
-	}
+	s.activateSession(session, payload, emailProv)
 	return s.view(session, payload), nil
 }
 
@@ -169,7 +159,7 @@ func sameLoginIdentity(vm, frl string, result *museregister.RegistrationResult) 
 	return matched || (vm == "" && frl == "")
 }
 
-func (s *Service) confirmLogin(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload, registrar *museregister.Registrar, input loginInput) (SessionView, error) {
+func (s *Service) confirmLogin(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload, registrar *museregister.Registrar, input sessionCommand) (SessionView, error) {
 
 	expected, state, stateErr := s.accounts.GetCredentialState(ctx, payload.AccountID)
 	currentEmail := strings.TrimSpace(state["bound_email"])

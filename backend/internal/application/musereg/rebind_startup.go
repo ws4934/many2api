@@ -68,7 +68,7 @@ func (s *Service) dispatchRebind(ctx context.Context, plan *rebindStart) (Sessio
 	oldEmail, newEmailIn := payload.RebindOldEmail, payload.Reg.Email
 	started := false
 	defer func() {
-		if !started || !emailProv.SupportsAutoOTP() {
+		if !started {
 			_ = emailProv.Close()
 		}
 	}()
@@ -225,15 +225,6 @@ func (s *Service) dispatchRebind(ctx context.Context, plan *rebindStart) (Sessio
 	}
 	started = true
 	s.trace(adminID, payload.RecordID, "rebind_waiting", accountdomain.MuseRecordUpdate{ExpiresAt: session.ExpiresAt})
-	s.mu.Lock()
-	delete(s.cancels, sessionID)
-	s.active[sessionID] = struct{}{}
-	if emailProv.SupportsAutoOTP() {
-		s.providers[sessionID] = emailProv
-	}
-	s.mu.Unlock()
-	if emailProv.SupportsAutoOTP() {
-		s.startAutoWorker(sessionID, adminID, emailProv)
-	}
+	s.activateSession(session, payload, emailProv)
 	return s.view(session, payload), nil
 }

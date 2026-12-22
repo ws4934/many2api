@@ -460,7 +460,7 @@ func TestManualHandoffAfterMailboxFailure(t *testing.T) {
 			if err != nil || report.Totals.Total != 0 {
 				t.Fatal("manual handoff was counted as a failure")
 			}
-			if _, err := s.completeSession(ctx, id, 1, "000000", true); !errors.Is(err, ErrSessionDone) {
+			if _, err := s.executeCommand(ctx, id, 1, sessionCommand{action: submitCode, value: "000000", automatic: true}); !errors.Is(err, ErrSessionDone) {
 				t.Fatal("stale worker won")
 			}
 			if _, err := s.SubmitOTP(ctx, id, 2, "000000"); !errors.Is(err, ErrSessionForbidden) {

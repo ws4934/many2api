@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 	"github.com/chenyme/grok2api/backend/internal/repository"
 )
+
+var errStaleCheckpoint = fmt.Errorf("%w: 任务状态已更新", ErrSessionStorage)
 
 // Keep the immutable owner, ID and deadline inside the authenticated data as
 // well as in the storage index. An intact ciphertext must not be transferable
@@ -136,6 +139,9 @@ func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSes
 		err = s.sessions.Update(ctx, session)
 	}
 	if err != nil {
+		if errors.Is(err, repository.ErrConflict) {
+			return errStaleCheckpoint
+		}
 		if errors.Is(err, repository.ErrNotFound) {
 			return ErrSessionNotFound
 		}

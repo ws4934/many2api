@@ -165,40 +165,44 @@ func (s *Service) resumeMailbox(ctx context.Context, session account.AuthSession
 			return
 		}
 		if entry.Email != p.Reg.Email || entry.UsedFor != p.Reservation || entry.State(s.now()) != emailpool.Reserved {
-			s.endPolling(session.ID, session.AdminID, "pool_conflict")
+			s.endPolling(session.ID, session.AdminID, p.revision, "pool_conflict")
 			return
 		}
 		credential, err = s.mailboxCredential(entry, cfg)
 		if err != nil {
-			s.endPolling(session.ID, session.AdminID, "mailbox_unavailable")
+			s.endPolling(session.ID, session.AdminID, p.revision, "mailbox_unavailable")
 			return
 		}
 	}
 	if remaining <= 0 {
-		s.endPolling(session.ID, session.AdminID, "otp_timeout")
+		s.endPolling(session.ID, session.AdminID, p.revision, "otp_timeout")
 		return
 	}
 	prov, err := emailprovider.New(s.providerConfig(cfg, p.EmailProvider, credential))
 	if err != nil {
-		s.endPolling(session.ID, session.AdminID, "mailbox_unavailable")
+		s.endPolling(session.ID, session.AdminID, p.revision, "mailbox_unavailable")
 		return
 	}
+	// Preparation may race cancellation, another recovery, or a resend.
+	unlock := s.sessionLock(session.ID)
+	defer unlock()
 	s.mu.Lock()
-	if s.cancels[session.ID] != nil {
-		s.mu.Unlock()
+	running := s.cancels[session.ID] != nil
+	s.mu.Unlock()
+	if running {
 		_ = prov.Close()
 		return
 	}
-	s.providers[session.ID] = prov
-	s.active[session.ID] = struct{}{}
-	s.mu.Unlock()
+	_, latest, err := s.loadSession(ctx, session.ID, session.AdminID)
+	if err != nil || latest.Status != "auto_waiting" || latest.revision != p.revision {
+		_ = prov.Close()
+		return
+	}
 	s.progress(session.AdminID, p.RecordID)("resumed")
-	s.startAutoWorker(session.ID, session.AdminID, prov)
+	s.activateSession(session, p, prov)
 }
 
 func (s *Service) continueRebind(id string, adminID uint64) {
-	unlock := s.sessionLock(id)
-	defer unlock()
 	s.mu.Lock()
 	ctx, cancel := context.WithTimeout(s.workerContext(), 2*time.Minute)
 	s.mu.Unlock()

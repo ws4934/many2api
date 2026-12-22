@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
@@ -66,71 +65,6 @@ func (s *Service) releaseStart() {
 	s.starting--
 }
 
-// SubmitOTP confirms the OTP and completes registration synchronously.
-func (s *Service) SubmitOTP(ctx context.Context, sessionID string, adminID uint64, code string) (SessionView, error) {
-	session, payload, err := s.loadSession(ctx, sessionID, adminID)
-	if err != nil {
-		return SessionView{}, err
-	}
-	if !payload.allows("submit_otp") {
-		return s.view(session, payload), ErrSessionDone
-	}
-	if strings.TrimSpace(code) == "" {
-		return s.view(session, payload), InputError("缺少验证码")
-	}
-	return s.completeSession(ctx, sessionID, adminID, strings.TrimSpace(code), false)
-}
-
-func (s *Service) completeSession(ctx context.Context, sessionID string, adminID uint64, code string, automatic bool) (SessionView, error) {
-	_, registrar := s.snapshot()
-	unlock := s.sessionLock(sessionID)
-	defer unlock()
-	session, payload, err := s.loadSession(ctx, sessionID, adminID)
-	if err != nil {
-		return SessionView{}, err
-	}
-	if !payload.allows("submit_otp") || (automatic && payload.Status != "auto_waiting") {
-		return s.view(session, payload), ErrSessionDone
-	}
-	// One budget covers the whole confirmation, including all page requests.
-	// Terminal writes use their own bounded context in finishSession.
-	ctx, cancel := context.WithTimeout(ctx, min(confirmationBudget, session.ExpiresAt.Sub(s.now())))
-	defer cancel()
-	payload.Status = "confirming"
-	payload.ErrorCode = ""
-	if err := s.saveSession(ctx, session, payload); err != nil {
-		return SessionView{}, err
-	}
-	if payload.RecordID != "" {
-		var change accountdomain.MuseRecordUpdate
-		if automatic {
-			change.Earlier = []accountdomain.MuseRecordEvent{{Step: "code_received", At: s.now()}}
-		}
-		step := "confirming"
-		if payload.Kind == "rebind" {
-			step = "rebind_confirming"
-			payload.Reg.Progress = s.progress(adminID, payload.RecordID)
-		}
-		s.trace(adminID, payload.RecordID, step, change)
-	}
-	switch payload.Kind {
-	case "login":
-		if payload.LoginApproved && payload.AccountID == 0 {
-			return s.confirmRegistration(ctx, session, payload, registrar, loginInput{code: code})
-		}
-		return s.confirmLogin(ctx, session, payload, registrar, loginInput{code: code})
-	case "rebind":
-		return s.confirmRebind(ctx, session, payload, registrar, code)
-	case "register":
-		if payload.LoginApproved && payload.AccountID != 0 {
-			return s.confirmLogin(ctx, session, payload, registrar, loginInput{code: code})
-		}
-		return s.confirmRegistration(ctx, session, payload, registrar, loginInput{code: code})
-	default:
-		return SessionView{}, ErrSessionStorage
-	}
-}
-
 // Pool logins share access checks and history with registrations. The
 // separate account-management dialog refreshes an existing account only.
 func (p *sessionPayload) trackedAccess() bool {
@@ -173,73 +107,6 @@ func (s *Service) Get(ctx context.Context, sessionID string, adminID uint64) (Se
 	session, payload, err := s.loadSession(ctx, sessionID, adminID)
 	if err != nil {
 		return SessionView{}, err
-	}
-	return s.view(session, payload), nil
-}
-
-func (s *Service) Cancel(ctx context.Context, sessionID string, adminID uint64) (SessionView, error) {
-	unlock := s.sessionLock(sessionID)
-	defer unlock()
-	session, payload, err := s.loadSession(ctx, sessionID, adminID)
-	if err != nil {
-		return SessionView{}, err
-	}
-	if !terminal(payload.Status) && !payload.allows("cancel") {
-		return s.view(session, payload), ErrSessionDone
-	}
-	if !terminal(payload.Status) {
-		payload.Status = "cancelled"
-		return s.finishSession(ctx, session, payload)
-	}
-	s.cleanupSessionRuntime(sessionID)
-	return s.view(session, payload), nil
-}
-
-// ResendOTP sends the OTP again for a manual session (or before auto timeout).
-func (s *Service) ResendOTP(ctx context.Context, sessionID string, adminID uint64) (SessionView, error) {
-	_, registrar := s.snapshot()
-	unlock := s.sessionLock(sessionID)
-	defer unlock()
-	session, payload, err := s.loadSession(ctx, sessionID, adminID)
-	if err != nil {
-		return SessionView{}, err
-	}
-	if !payload.allows("submit_otp") {
-		return s.view(session, payload), ErrSessionDone
-	}
-	if !payload.allows("resend") {
-		return s.view(session, payload), InputError("换绑会话不支持重发验证码，请重新发起换绑")
-	}
-	previous := payload.Status
-	payload.Status = "resending"
-	if err := s.saveSession(ctx, session, payload); err != nil {
-		return SessionView{}, err
-	}
-	payload.Status = previous
-	s.progress(adminID, payload.RecordID)("resending")
-	if dispatch, err := registrar.ResendOTP(ctx, payload.Reg, discardProviderLog); err != nil {
-		problem := classifyProviderFailure(err, "muse_resend_failed")
-		payload.ErrorCode, payload.Upstream = "muse_resend_failed", problem.upstream
-		s.progress(adminID, payload.RecordID)("resend_failed")
-	} else {
-		if payload.Startup != nil {
-			payload.Startup.DispatchPending = dispatch.DispatchPending
-			payload.Startup.Sent = !dispatch.DispatchPending
-		}
-		s.progress(adminID, payload.RecordID)(dispatch.DispatchStep())
-		payload.ErrorCode, payload.Upstream = "", nil
-		if payload.Kind == "register" && !payload.LoginApproved && payload.existingAddress() {
-			payload.awaitLogin()
-		}
-	}
-	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if err := s.saveSession(saveCtx, session, payload); err != nil {
-		return SessionView{}, err
-	}
-	if payload.Status == "awaiting_login" {
-		s.stopPolling(sessionID, nil)
-		s.progress(adminID, payload.RecordID)(payload.Status)
 	}
 	return s.view(session, payload), nil
 }

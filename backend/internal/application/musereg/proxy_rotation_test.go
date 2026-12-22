@@ -281,7 +281,7 @@ func TestOTPDeadlineStartsAfterDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.resumeMailbox(ctx, session, payload)
-	s.endPolling(session.ID, 1, "otp_timeout")
+	s.endPolling(session.ID, 1, payload.revision, "otp_timeout")
 	view, err := s.Get(ctx, session.ID, 1)
 	if err != nil || view.State != "cancelled" {
 		t.Fatal("cancelled session was resurrected")

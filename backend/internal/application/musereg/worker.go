@@ -10,22 +10,35 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
 )
 
-func (s *Service) startAutoWorker(sessionID string, adminID uint64, emailProv emailprovider.Provider) {
+// Hand the inbox to a single worker only after the waiting phase commits.
+// Switching from startup to polling is one runtime operation: recovery must
+// never see a provider without its cancel function, or vice versa.
+func (s *Service) activateSession(session account.AuthSession, p *sessionPayload, emailProv emailprovider.Provider) {
+	sessionID, adminID := session.ID, session.AdminID
 	s.mu.Lock()
+	s.active[sessionID] = struct{}{}
+	if p.Status != "auto_waiting" {
+		delete(s.cancels, sessionID)
+		s.mu.Unlock()
+		_ = emailProv.Close()
+		return
+	}
 	ctx, cancel := context.WithCancel(s.workerContext())
+	s.providers[sessionID] = emailProv
 	s.cancels[sessionID] = cancel
 	s.mu.Unlock()
+	revision := p.revision
 	go func() {
 		defer s.stopPolling(sessionID, emailProv)
 		session, payload, err := s.loadSession(ctx, sessionID, adminID)
-		if err != nil || payload.Status != "auto_waiting" {
+		if err != nil || payload.Status != "auto_waiting" || payload.revision != revision {
 			return
 		}
 		// A restart must neither extend nor shorten the original polling window.
 		now := s.now()
 		remaining := min(payload.Deadline.Sub(now), session.ExpiresAt.Sub(now))
 		if remaining <= 0 {
-			s.endPolling(sessionID, adminID, "otp_timeout")
+			s.endPolling(sessionID, adminID, revision, "otp_timeout")
 			return
 		}
 		waitCtx, stop := context.WithTimeout(ctx, remaining)
@@ -42,14 +55,14 @@ func (s *Service) startAutoWorker(sessionID string, adminID uint64, emailProv em
 				} else if err != nil && !errors.Is(err, context.DeadlineExceeded) && s.now().Before(payload.Deadline) {
 					reason = "mailbox_unavailable"
 				}
-				s.endPolling(sessionID, adminID, reason)
+				s.endPolling(sessionID, adminID, revision, reason)
 			}
 			return
 		}
 		// Never write the snapshot captured before waiting: cancellation
 		// and a terminal result must win over a late worker.
 		if ctx.Err() == nil {
-			if _, err := s.completeSession(ctx, sessionID, adminID, code, true); err != nil && !errors.Is(err, ErrSessionDone) {
+			if _, err := s.executeCommand(ctx, sessionID, adminID, sessionCommand{action: submitCode, value: code, automatic: true, revision: payload.revision}); err != nil && !errors.Is(err, ErrSessionDone) {
 				s.logger.Error("muse_registration_state_update_failed")
 			}
 		}
@@ -58,7 +71,7 @@ func (s *Service) startAutoWorker(sessionID string, adminID uint64, emailProv em
 
 // Only mailbox failures after confirmed delivery can be handed off. Never
 // retry a confirmation or turn an ownership conflict into a manual session.
-func (s *Service) endPolling(sessionID string, adminID uint64, code string) {
+func (s *Service) endPolling(sessionID string, adminID, revision uint64, code string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	unlock := s.sessionLock(sessionID)
@@ -67,7 +80,7 @@ func (s *Service) endPolling(sessionID string, adminID uint64, code string) {
 	if err != nil {
 		return
 	}
-	if payload.Status != "auto_waiting" {
+	if payload.Status != "auto_waiting" || payload.revision != revision {
 		return
 	}
 	if code == "otp_timeout" || code == "authorization_failed" || code == "mailbox_unavailable" {

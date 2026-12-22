@@ -239,15 +239,7 @@ func (s *Service) runStartup(ctx context.Context, session account.AuthSession, p
 		step = p.Status
 	}
 	s.trace(admin, record, step, account.MuseRecordUpdate{ExpiresAt: session.ExpiresAt})
-	s.mu.Lock()
-	delete(s.cancels, id)
-	if p.Status == "auto_waiting" {
-		s.providers[id] = inbox
-	}
-	s.mu.Unlock()
-	if p.Status == "auto_waiting" {
-		s.startAutoWorker(id, admin, inbox)
-		inbox = nil
-	}
+	s.activateSession(session, p, inbox)
+	inbox = nil
 	return nil
 }

@@ -203,7 +203,7 @@ func TestManualHandoffSurvivesRecoveryWithoutExtendingSession(t *testing.T) {
 			if _, err := other.Cancel(ctx, session.ID, session.AdminID); err != nil {
 				t.Fatal(err)
 			}
-			s.endPolling(session.ID, session.AdminID, "otp_timeout")
+			s.endPolling(session.ID, session.AdminID, p.revision, "otp_timeout")
 			v, err = s.Get(ctx, session.ID, session.AdminID)
 			if err != nil || v.State != "cancelled" || v.ManualFallback {
 				t.Fatal("cancelled session revived", err)

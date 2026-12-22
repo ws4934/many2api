@@ -6,79 +6,124 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 )
 
-// A phase describes work, not product access. "done" can mean waitlisted.
-// Commands use the same graph as checkpoints, including after a restart.
+// Each phase owns two kinds of exits: commands taken before an external
+// effect, and results produced by a worker. Only commands appear in the UI.
 type phase struct {
-	next    []string
-	actions []string
-	final   bool
+	commands []commandEdge
+	results  []string
+	final    bool
 }
 
-var phases = map[string]phase{
-	"starting":                   {next: []string{"sending_otp", "awaiting_otp", "auto_waiting", "awaiting_login", "failed", "blocked", "cancelled"}, actions: []string{"cancel"}},
-	"sending_otp":                {next: []string{"awaiting_otp", "auto_waiting", "awaiting_login", "failed", "blocked"}},
-	"awaiting_login":             {next: []string{"auto_waiting", "awaiting_otp", "confirming", "cancelled"}, actions: []string{"approve_login", "cancel"}},
-	"awaiting_account_selection": {next: []string{"confirming", "cancelled"}, actions: []string{"select_account", "cancel"}},
-	"auto_waiting":               {next: []string{"confirming", "resending", "awaiting_otp", "failed", "cancelled"}, actions: []string{"submit_otp", "resend", "cancel"}},
-	"awaiting_otp":               {next: []string{"confirming", "resending", "cancelled"}, actions: []string{"submit_otp", "resend", "cancel"}},
-	"resending":                  {next: []string{"auto_waiting", "awaiting_otp", "awaiting_login", "failed"}},
-	"confirming":                 {next: []string{"awaiting_login", "awaiting_account_selection", "rebind_pending", "done", "blocked", "failed"}},
-	"rebind_pending":             {next: []string{"rebind_starting", "failed", "cancelled"}, actions: []string{"cancel"}},
-	"rebind_starting":            {next: []string{"done", "failed"}},
-	"done":                       {final: true},
-	"blocked":                    {final: true},
-	"failed":                     {final: true},
-	"cancelled":                  {final: true},
-}
+type commandEdge struct{ action, target string }
+
+const (
+	submitCode    = "submit_otp"
+	resendCode    = "resend"
+	approveLogin  = "approve_login"
+	selectAccount = "select_account"
+	cancelTask    = "cancel"
+)
+
+var (
+	cancelEdge = commandEdge{cancelTask, "cancelled"}
+	codeEdges  = []commandEdge{{submitCode, "confirming"}, {resendCode, "resending"}, cancelEdge}
+	phases     = map[string]phase{
+		"starting":                   {commands: []commandEdge{cancelEdge}, results: []string{"sending_otp", "failed", "blocked"}},
+		"sending_otp":                {results: []string{"awaiting_otp", "auto_waiting", "awaiting_login", "failed", "blocked"}},
+		"awaiting_login":             {commands: []commandEdge{{approveLogin, ""}, cancelEdge}},
+		"awaiting_account_selection": {commands: []commandEdge{{selectAccount, "confirming"}, cancelEdge}},
+		"auto_waiting":               {commands: codeEdges, results: []string{"awaiting_otp", "failed"}},
+		"awaiting_otp":               {commands: codeEdges},
+		"resending":                  {results: []string{"auto_waiting", "awaiting_otp", "awaiting_login", "failed"}},
+		"confirming":                 {results: []string{"awaiting_login", "awaiting_account_selection", "rebind_pending", "done", "blocked", "failed"}},
+		"rebind_pending":             {commands: []commandEdge{cancelEdge}, results: []string{"rebind_starting", "failed"}},
+		"rebind_starting":            {results: []string{"done", "failed"}},
+		"done":                       {final: true},
+		"blocked":                    {final: true},
+		"failed":                     {final: true},
+		"cancelled":                  {final: true},
+	}
+)
 
 func terminal(status string) bool { return phases[status].final }
 
-func (p *sessionPayload) allows(action string) bool {
-	if !slices.Contains(phases[p.Status].actions, action) {
-		return false
+// Consent after a verified OTP continues the same session; earlier consent
+// only opens the appropriate prompt. Neither branch sends a second code.
+func (e commandEdge) destination(p *sessionPayload) string {
+	switch e.action {
+	case approveLogin:
+		if p.Kind != "register" || p.Reg == nil {
+			return ""
+		}
+		if p.Reg.Existing {
+			return "confirming"
+		}
+		if p.ManualFallback || p.EmailProvider == "manual" {
+			return "awaiting_otp"
+		}
+		return "auto_waiting"
+	case selectAccount:
+		if (p.Kind != "register" && p.Kind != "login") || p.Reg == nil || len(p.Reg.MetaAccounts) == 0 {
+			return ""
+		}
+	case submitCode:
+		if p.Kind != "login" && p.Kind != "register" && p.Kind != "rebind" {
+			return ""
+		}
+	case resendCode:
+		if p.Kind != "register" && p.Kind != "login" {
+			return ""
+		}
 	}
-	switch action {
-	case "approve_login":
-		return p.Kind == "register" && !p.LoginApproved
-	case "select_account":
-		return (p.Kind == "register" || p.Kind == "login") && len(p.Reg.MetaAccounts) > 0
-	case "resend":
-		return p.Kind != "rebind"
+	return e.target
+}
+
+func (p *sessionPayload) commandTarget(action string) string {
+	if action == approveLogin && p.LoginApproved {
+		return ""
 	}
-	return true
+	for _, edge := range phases[p.Status].commands {
+		if edge.action == action {
+			return edge.destination(p)
+		}
+	}
+	return ""
 }
 
 func (p *sessionPayload) actions() []string {
-	actions := []string{}
-	for _, action := range phases[p.Status].actions {
-		if p.allows(action) {
-			actions = append(actions, action)
+	commands := phases[p.Status].commands
+	actions := make([]string, 0, len(commands))
+	for _, edge := range commands {
+		if p.commandTarget(edge.action) != "" {
+			actions = append(actions, edge.action)
 		}
 	}
 	return actions
 }
 
-// The source phase is the last successful checkpoint. Revision CAS in the
-// store also fences concurrent commands which loaded the same source phase.
+// The persisted phase and revision are the last successful checkpoint.
+// Recheck every write, including internal work and restart recovery.
 func (p *sessionPayload) validTransition() bool {
 	from, ok := phases[p.persistedStatus]
-	if !ok || from.final {
+	if !ok || from.final || p.Status == "" {
 		return false
 	}
-	// In-phase writes record progress without issuing another command.
 	if p.persistedStatus == p.Status {
 		return true
+	} // progress only
+	for _, edge := range from.commands {
+		if edge.destination(p) == p.Status {
+			return edge.action != approveLogin || p.LoginApproved
+		}
 	}
-	if !slices.Contains(from.next, p.Status) {
+	if !slices.Contains(from.results, p.Status) {
 		return false
 	}
 	switch p.Status {
 	case "awaiting_login", "rebind_pending", "rebind_starting":
 		return p.Kind == "register" && !p.LoginApproved
 	case "awaiting_account_selection":
-		return p.allows("select_account")
-	case "resending":
-		return p.Kind != "rebind"
+		return p.commandTarget(selectAccount) != ""
 	}
 	return true
 }
