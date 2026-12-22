@@ -32,9 +32,11 @@ type StartupTiming struct {
 	FinishedAt      int64              `json:"finishedAt,omitempty"`
 }
 
-// Each check measures the proxy handshake only, excluding the Muse home GET.
+// Each check includes the exit lookup but excludes the Muse home GET.
 // Store the library label, never the rendered username or SID.
 type ProxyCheckTiming struct {
+	ExitIP     string `json:"exitIp,omitempty"`
+	Country    string `json:"country,omitempty"`
 	Name       string `json:"name,omitempty"`
 	StartedAt  int64  `json:"startedAt"`
 	FinishedAt int64  `json:"finishedAt,omitempty"`
@@ -59,7 +61,7 @@ func (s *Service) queueStartup(ctx context.Context, admin uint64, p *sessionPayl
 	// Only the worker owns the mutable HTTP state while the inbox and
 	// authentication requests run. The checkpoint needs no cookies yet.
 	p.Reg = &museregister.RegistrationState{ID: reg.ID, Email: reg.Email}
-	p.Startup = &StartupTiming{StartedAt: now.UnixMilli(), ProxyCheck: reg.TaskProxy != nil && reg.TaskProxy.EncryptedProxyURL != ""}
+	p.Startup = &StartupTiming{StartedAt: now.UnixMilli(), ProxyCheck: reg.HasProxy()}
 	p.ReleaseBeforeSend = plan.releaseBeforeSend
 	if plan.inbox != nil {
 		p.EmailProvider = plan.inbox.Name()
@@ -128,7 +130,7 @@ func (s *Service) runStartup(ctx context.Context, session account.AuthSession, p
 	}
 	prepareInbox := func() error {
 		if inbox == nil {
-			provider, err := s.loginProvider(prep, plan.cfg, plan.mode, email)
+			provider, err := s.loginProvider(prep, plan.cfg, plan.mode, email, plan.registrar, reg)
 			if err != nil {
 				return &StartFailure{code: "mailbox_unavailable"}
 			}
@@ -261,7 +263,7 @@ func (s *Service) runStartup(ctx context.Context, session account.AuthSession, p
 }
 
 func (s *Service) traceProxyCheck(admin uint64, record string, e museregister.ProxyCheckEvent) string {
-	event := account.MuseRecordEvent{ToProxy: e.Name}
+	event := account.MuseRecordEvent{ToProxy: e.Name, ExitIP: e.ExitIP, Country: e.Country}
 	if e.Cause != nil {
 		failure := classifyStartFailure(e.Cause, false)
 		event.Reason, event.Phases = failure.code, failure.phases
@@ -285,6 +287,7 @@ func (p *sessionPayload) markProxyCheck(e museregister.ProxyCheckEvent, code str
 		if n := len(timing.ProxyChecks); n > 0 {
 			attempt := &timing.ProxyChecks[n-1]
 			attempt.FinishedAt, attempt.ErrorCode = now.UnixMilli(), code
+			attempt.ExitIP, attempt.Country = e.ExitIP, e.Country
 		}
 	}
 	p.Events = append(p.Events, sessionEvent{At: now, State: e.Step, Reason: code})

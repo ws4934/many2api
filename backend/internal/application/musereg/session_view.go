@@ -22,7 +22,7 @@ type sessionEvent struct {
 var eventLabels = map[string]string{
 	"proxy_check":                "正在检测代理出网",
 	"proxy_sid_retry":            "已更换 SID，重新检测代理出网",
-	"proxy_ready":                "代理出网正常，正在打开 Muse 首页",
+	"proxy_ready":                "代理出网正常",
 	"proxy_unavailable":          "代理出网预检未通过",
 	"home_eof_sid_retry":         "Muse 首页连接提前关闭（EOF），已更换 SID",
 	"home_sid_retry":             "Muse 首页超时，已更换 SID",
@@ -99,6 +99,7 @@ var errorMessages = map[string]string{
 	"accountscenter_bootstrap_failed": "账号中心初始化失败，未能读取邮箱绑定",
 	"saved_account_unavailable":       "未能唯一匹配已保存账号，请改用邮箱登录",
 	"muse_proxy_probe_socks_network":  "SOCKS 代理未能连接预检站点，请检查出口网络",
+	"muse_proxy_exit_unknown":         "无法核实代理出口 IP 和国家，已停止请求",
 	"muse_proxy_probe_failed":         "代理出网预检失败，请检查所选代理",
 	"muse_proxy_probe_timeout":        "代理出网预检超时",
 	"muse_proxy_probe_eof":            "代理出网预检时连接提前关闭（EOF）",
@@ -378,7 +379,7 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 		message = missingSetupReceipt
 	}
 	return SessionView{Actions: p.actions(), MetaAccounts: choices, BindingReview: bindingReview, Startup: startup, Upstream: reply, ManualReason: manualReasons[p.ManualReason], ManualFallback: p.ManualFallback && p.Status == "awaiting_otp", RegistrationResult: result, MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
-		SessionID: session.ID, Kind: p.Kind, AccountID: p.AccountID, State: status,
+		SessionID: session.ID, Kind: p.Kind, AccountID: p.AccountID, State: status, EgressNodeID: p.Reg.EgressNodeID,
 		Email: p.Reg.Email, Mailbox: p.Reg.Mailbox, EmailProvider: p.EmailProvider,
 		ExpiresAt: session.ExpiresAt, Logs: logs, Result: p.Result,
 		ErrorCode: code, ErrorMessage: message,

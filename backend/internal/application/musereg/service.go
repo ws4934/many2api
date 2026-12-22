@@ -166,6 +166,7 @@ type ResultView struct {
 }
 
 type SessionView struct {
+	EgressNodeID       uint64                         `json:"egressNodeId,omitempty"`
 	Actions            []string                       `json:"actions"`
 	MetaAccounts       []museregister.MetaAccount     `json:"metaAccounts,omitempty"`
 	BindingReview      bool                           `json:"bindingReview,omitempty"`
@@ -245,14 +246,15 @@ type sessionMutex struct {
 }
 
 type Service struct {
-	registrar *museregister.Registrar
-	pool      repository.EmailPoolRepository
-	profiles  repository.EgressProxyProfileRepository
-	accounts  *accountapp.Service
-	sessions  repository.DeviceSessionRepository
-	cipher    *security.Cipher
-	cfg       Config
-	logger    *slog.Logger
+	newMailbox func(emailprovider.Config) (emailprovider.Provider, error)
+	registrar  *museregister.Registrar
+	pool       repository.EmailPoolRepository
+	profiles   repository.EgressProxyProfileRepository
+	accounts   *accountapp.Service
+	sessions   repository.DeviceSessionRepository
+	cipher     *security.Cipher
+	cfg        Config
+	logger     *slog.Logger
 
 	mu           sync.Mutex
 	locks        map[string]*sessionMutex
@@ -267,7 +269,7 @@ type Service struct {
 
 func NewService(registrar *museregister.Registrar, pool repository.EmailPoolRepository, profiles repository.EgressProxyProfileRepository, accounts *accountapp.Service, sessions repository.DeviceSessionRepository, cipher *security.Cipher, cfg Config) *Service {
 	return &Service{
-		registrar: registrar, pool: pool, profiles: profiles, accounts: accounts, sessions: sessions, cipher: cipher, cfg: normalizedConfig(cfg),
+		registrar: registrar, newMailbox: emailprovider.New, pool: pool, profiles: profiles, accounts: accounts, sessions: sessions, cipher: cipher, cfg: normalizedConfig(cfg),
 		logger: slog.Default(), locks: map[string]*sessionMutex{}, providers: map[string]emailprovider.Provider{},
 		cancels: map[string]context.CancelFunc{}, active: map[string]struct{}{}, batchCancels: map[string]context.CancelFunc{}, now: func() time.Time { return time.Now().UTC() },
 	}

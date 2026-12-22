@@ -45,8 +45,9 @@ type Adapter struct {
 		engine
 		refreshPageLimit()
 	}
-	logger      *slog.Logger
-	cookieStore CookieStore
+	logger       *slog.Logger
+	cookieStore  CookieStore
+	accountProxy func(context.Context, account.Credential) (string, string, error)
 	// sessionURL renews the session cookie and wakeURL starts the cloud VM;
 	// fields for tests.
 	sessionURL, wakeURL, gatewayURL string
@@ -128,9 +129,27 @@ func (a *Adapter) client() client {
 	}
 }
 
+// SetAccountProxy wires the account route lookup once at startup.
+func (a *Adapter) SetAccountProxy(resolve func(context.Context, account.Credential) (encryptedURL, affinity string, err error)) {
+	a.accountProxy = resolve
+}
+
+func (a *Adapter) acquireAccount(ctx context.Context, credential account.Credential) (*infraegress.Lease, error) {
+	if credential.EgressNodeID == 0 && a.accountProxy != nil && credential.ID != 0 {
+		encrypted, affinity, err := a.accountProxy(ctx, credential)
+		if err != nil {
+			return nil, err
+		}
+		if encrypted != "" {
+			return a.egress.AcquireStandalone(ctx, scope, affinity, encrypted)
+		}
+	}
+	return a.egress.AcquireCredential(ctx, scope, credential)
+}
+
 // Hold the account route through bootstrap, submission and download.
 func (a *Adapter) withSession(ctx context.Context, credential account.Credential, fn func(context.Context, session) error) error {
-	lease, err := a.egress.AcquireCredential(ctx, scope, credential)
+	lease, err := a.acquireAccount(ctx, credential)
 	if err != nil {
 		return err
 	}

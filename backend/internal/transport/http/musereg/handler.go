@@ -114,7 +114,16 @@ func (h *Handler) options(c *gin.Context, _ uint64) {
 }
 
 func (h *Handler) omniMailDomains(c *gin.Context, _ uint64) {
-	options, err := h.service.OmniMailDomains(c.Request.Context())
+	var route struct {
+		ProxyProfileID uint64 `form:"proxyProfileId"`
+		AccountID      uint64 `form:"accountId"`
+		EgressNodeID   uint64 `form:"egressNodeId"`
+	}
+	if err := c.ShouldBindQuery(&route); err != nil {
+		response.Error(c, 400, "invalidRequest", "出口参数无效")
+		return
+	}
+	options, err := h.service.OmniMailDomainsFor(c.Request.Context(), route.ProxyProfileID, route.AccountID, route.EgressNodeID)
 	if err != nil {
 		var input museregapp.InputError
 		if errors.As(err, &input) {
@@ -174,7 +183,14 @@ func (h *Handler) checkBinding(c *gin.Context, _ uint64) {
 	if !ok {
 		return
 	}
-	result, err := h.service.CheckBinding(c.Request.Context(), id)
+	var route struct {
+		Node uint64 `form:"egressNodeId"`
+	}
+	if err := c.ShouldBindQuery(&route); err != nil {
+		response.Error(c, 400, "invalidRequest", "出口节点无效")
+		return
+	}
+	result, err := h.service.CheckBindingOnNode(c.Request.Context(), id, route.Node)
 	if err != nil {
 		var problem *museregapp.StartFailure
 		if errors.As(err, &problem) {
@@ -193,14 +209,15 @@ func (h *Handler) syncBinding(c *gin.Context, _ uint64) {
 		return
 	}
 	var req struct {
-		LocalEmail string `json:"localEmail"`
-		NewEmail   string `json:"newEmail"`
+		LocalEmail   string `json:"localEmail"`
+		EgressNodeID uint64 `json:"egressNodeId"`
+		NewEmail     string `json:"newEmail"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.Error(c, 400, "invalidRequest", "请指定要同步的邮箱")
 		return
 	}
-	result, err := h.service.SyncBinding(c.Request.Context(), id, req.LocalEmail, req.NewEmail)
+	result, err := h.service.SyncBindingOnNode(c.Request.Context(), id, req.EgressNodeID, req.LocalEmail, req.NewEmail)
 	if err != nil {
 		h.writeSession(c, 400, museregapp.SessionView{}, err)
 		return

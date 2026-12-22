@@ -418,6 +418,9 @@ func (r *Registrar) acquire(ctx context.Context, reg *RegistrationState) (*infra
 		return nil, errors.New("Muse 注册出口管理器未初始化")
 	}
 	if reg.TaskProxy != nil {
+		if reg.TaskProxy.EncryptedProxyURL == "" && reg.TaskProxy.GroupID != "" && reg.TaskProxy.GroupID != "direct" {
+			return nil, ErrTaskProxy
+		}
 		return r.egress.AcquireStandalone(ctx, scope, reg.EgressAffinity, reg.TaskProxy.EncryptedProxyURL)
 	}
 	if reg.EgressNodeID != 0 {

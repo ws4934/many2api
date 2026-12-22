@@ -467,7 +467,7 @@ func (a *Adapter) keepRotation(ctx context.Context, credential *account.Credenti
 // woken, so the next request does not wait for it.
 func (a *Adapter) renewSession(ctx context.Context, credential account.Credential, identity browserIdentity, jar []cookie) (sessionInfo, []cookie, time.Time, error) {
 	userAgent := identity.userAgent(defaultChromeVersion)
-	lease, err := a.egress.AcquireCredential(infraegress.WithUserAgent(ctx, userAgent), scope, credential)
+	lease, err := a.acquireAccount(infraegress.WithUserAgent(ctx, userAgent), credential)
 	if err != nil {
 		return sessionInfo{}, nil, time.Time{}, err
 	}

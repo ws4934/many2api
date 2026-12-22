@@ -85,6 +85,30 @@ func (s *Service) dispatchRebind(ctx context.Context, plan *rebindStart) (Sessio
 		s.logger.Warn("muse_rebind_start_failed", "task_id", sessionID, "error_code", failure.code, "reason", failure.Error(), "phases", failure.phases)
 		return failure
 	}
+	// A registration follow-up is already on the verified parent route.
+	if payload.RecordID == "" && reg.HasProxy() {
+		payload.Startup = &StartupTiming{StartedAt: s.now().UnixMilli(), ProxyCheck: true}
+		err := registrar.CheckAccountProxy(ctx, reg, func(e museregister.ProxyCheckEvent) error {
+			now := s.now()
+			code := ""
+			if e.Cause != nil {
+				code = classifyStartFailure(e.Cause, false).code
+			}
+			payload.markProxyCheck(e, code, now)
+			if e.Step != "proxy_check" {
+				payload.Startup.FinishedAt = now.UnixMilli()
+			}
+			if !plan.async {
+				return nil
+			}
+			unlock := s.sessionLock(sessionID)
+			defer unlock()
+			return s.saveSession(ctx, session, payload)
+		})
+		if err != nil {
+			return SessionView{}, failStart(err)
+		}
+	}
 	// Generating an address can consume an external mailbox. Verify the
 	// source first. For an explicit address, check availability and inbox
 	// access before making any Accounts Center request.

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
+	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
 )
 
 // A domain address is an explicit single-login request. The public
@@ -29,7 +30,7 @@ func (s *Service) startDomainLogin(ctx context.Context, adminID uint64, in Login
 	return s.Start(ctx, adminID, StartInput{domainLogin: true, RequestID: in.RequestID, AsyncStart: in.AsyncStart, ReviewLogin: true, Email: email, EmailProvider: mode, ProxyProfileID: in.ProxyProfileID, RetryProxySID: in.RetryProxySID})
 }
 
-func (s *Service) loginProvider(ctx context.Context, cfg Config, mode, email string) (emailprovider.Provider, error) {
+func (s *Service) loginProvider(ctx context.Context, cfg Config, mode, email string, registrar *museregister.Registrar, reg *museregister.RegistrationState) (emailprovider.Provider, error) {
 	if mode == "manual" {
 		return &emailprovider.ManualProvider{}, nil
 	}
@@ -45,6 +46,7 @@ func (s *Service) loginProvider(ctx context.Context, cfg Config, mode, email str
 	}
 	mail := s.providerConfig(cfg, "omnimail", "")
 	if mail.OmniMailConfigured() {
+		mail.DialContext = registrar.MailboxDialer(reg)
 		prov := emailprovider.NewOmniMailProvider(mail, kind)
 		if ok, err := prov.SupportsEmail(ctx, email); err == nil && ok {
 			return prov, nil

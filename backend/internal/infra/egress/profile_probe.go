@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/netip"
@@ -33,8 +34,19 @@ func (m *Manager) ProbeProxyProfile(ctx context.Context, profile domain.ProxyPro
 func checkProfile(ctx context.Context, client requestClient, proxyURL string) (result domain.ProfileProbe) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	result, _ = probeExit(ctx, client, proxyURL, profileProbeHost)
+	return
+}
+
+// The library test and a task use the same endpoint and validation. Keep the
+// transport error only for callers that classify a failed tunnel.
+func probeExit(ctx context.Context, client requestClient, proxyURL, host string) (result domain.ProfileProbe, err error) {
 	start := time.Now()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+profileProbeHost+"/", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/", nil)
+	if err != nil {
+		result.ErrorCode = "configuration"
+		return
+	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", DefaultUserAgent)
 	req, trace := TraceConnection(req, proxyURL)
@@ -52,23 +64,23 @@ func checkProfile(ctx context.Context, client requestClient, proxyURL string) (r
 	result.HTTPStatus = resp.StatusCode
 	if resp.StatusCode != http.StatusOK {
 		result.ErrorCode = "http"
-		return
+		return result, errors.New("出口检测服务响应异常")
 	}
 	trace.ReadingBody()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, (8<<10)+1))
 	if err != nil {
 		result.ErrorCode = cmp.Or(ConnectionErrorCode(err), "read")
 		return
 	}
 	var info struct{ IP, Country string }
-	if json.Unmarshal(data, &info) != nil {
+	if len(data) > 8<<10 || json.Unmarshal(data, &info) != nil {
 		result.ErrorCode = "invalid_response"
-		return
+		return result, errors.New("出口检测服务未返回有效 IP")
 	}
 	ip, err := netip.ParseAddr(info.IP)
 	if err != nil || ip.Zone() != "" {
 		result.ErrorCode = "invalid_response"
-		return
+		return result, errors.New("出口检测服务未返回有效 IP")
 	}
 	result.ExitIP = ip.String()
 	if cc := strings.ToUpper(info.Country); len(cc) == 2 && cc[0] >= 'A' && cc[0] <= 'Z' && cc[1] >= 'A' && cc[1] <= 'Z' {

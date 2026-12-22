@@ -305,6 +305,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (_ *Applic
 	museRegistrar := newMuseRegistrar(cfg)
 	museRegistrationService := museregapp.NewService(museRegistrar, emailPoolRepo, egressRepo, accountService, relational.NewMuseTaskStore(database), cipher, museRegistrationConfig(cfg))
 	museRegistrationService.SetLogger(logger)
+	museAdapter.SetAccountProxy(museRegistrationService.AccountProxy)
 	if err := accountService.RebuildBuildBotFlagIndex(ctx); err != nil {
 		return nil, fmt.Errorf("重建 Build 风控路由索引: %w", err)
 	}

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"strconv"
 	"strings"
 	"time"
 
@@ -25,11 +24,36 @@ type OmniMailDomainOptions struct {
 // Discover domains only when editing an OmniMail address. Gmail registration
 // and manual verification must not depend on the OmniMail service.
 func (s *Service) OmniMailDomains(ctx context.Context) (OmniMailDomainOptions, error) {
-	cfg, _ := s.snapshot()
+	return s.OmniMailDomainsFor(ctx, 0, 0, 0)
+}
+
+func (s *Service) OmniMailDomainsFor(ctx context.Context, profileID, accountID, nodeID uint64) (OmniMailDomainOptions, error) {
+	cfg, registrar := s.snapshot()
 	mail := s.providerConfig(cfg, "omnimail", "")
 	if !mail.OmniMailConfigured() {
 		return OmniMailDomainOptions{}, InputError("请先在 Muse 设置中配置 OmniMail")
 	}
+	if profileID != 0 && (accountID != 0 || nodeID != 0) {
+		return OmniMailDomainOptions{}, InputError("不能同时指定任务代理和账号出口")
+	}
+	reg := &museregister.RegistrationState{RebindAccountID: accountID, EgressNodeID: nodeID, EgressAffinity: "muse_domains"}
+	if profileID != 0 {
+		route, err := s.taskProxy(ctx, profileID)
+		if err != nil {
+			return OmniMailDomainOptions{}, err
+		}
+		reg.TaskProxy = &route
+	} else if accountID != 0 {
+		c, state, err := s.accounts.GetCredentialState(ctx, accountID)
+		if err != nil || c.Provider != accountdomain.ProviderMuse {
+			return OmniMailDomainOptions{}, InputError("无法读取 Muse 账号出口")
+		}
+		reg.EgressNodeID = cmp.Or(nodeID, c.EgressNodeID)
+		if err = s.applyLoginRoute(ctx, reg, state); err != nil {
+			return OmniMailDomainOptions{}, err
+		}
+	}
+	mail.DialContext = registrar.MailboxDialer(reg)
 	provider := emailprovider.NewOmniMailProvider(mail, "domain")
 	defer provider.Close()
 	domains, err := provider.ActiveDomains(ctx)
@@ -108,15 +132,10 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 		return SessionView{}, invalid("rebind_same_email")
 	}
 
-	emailProv, err := emailprovider.New(mail)
-	if err != nil {
-		return SessionView{}, &StartFailure{code: "rebind_prepare_mailbox"}
-	}
 	lang := cmp.Or(strings.TrimSpace(input.Lang), state["muse_login_lang"], cfg.DefaultLang)
 	region := cmp.Or(strings.TrimSpace(input.Region), state["muse_login_region"], cfg.DefaultRegion)
 	reg, err := registrar.NewRebindState(credential, s.cipher, frlToken, metaCookiesJSON, state["browser"], lang, region, input.EgressNodeID, sessionID)
 	if err != nil {
-		_ = emailProv.Close()
 		return SessionView{}, &StartFailure{code: "rebind_no_session"}
 	}
 	if taskProxy != nil {
@@ -127,8 +146,12 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 		}
 	}
 	if err := s.applyLoginRoute(ctx, reg, state); err != nil {
-		_ = emailProv.Close()
 		return SessionView{}, err
+	}
+	mail.DialContext = registrar.MailboxDialer(reg)
+	emailProv, err := s.newMailbox(mail)
+	if err != nil {
+		return SessionView{}, &StartFailure{code: "rebind_prepare_mailbox"}
 	}
 	// A registration follow-up already has a durable parent worker. Only
 	// standalone starts need their own early task and cancellation handle.
@@ -138,7 +161,7 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 			AdminID: adminID, Kind: sessionKind, Interval: 2 * time.Second, NextPollAt: now.Add(2 * time.Second),
 			ExpiresAt: now.Add(cfg.SessionTTL).Truncate(time.Microsecond)},
 		payload: &sessionPayload{Kind: "rebind", RecordID: input.recordID, AccountID: input.AccountID, RebindOldEmail: oldEmail,
-			Reg: &museregister.RegistrationState{ID: sessionID, Email: newEmailIn}, Status: "starting", EmailProvider: emailProv.Name(), CreatedAt: now},
+			Reg: &museregister.RegistrationState{ID: sessionID, Email: newEmailIn, EgressNodeID: reg.EgressNodeID}, Status: "starting", EmailProvider: emailProv.Name(), CreatedAt: now},
 		cfg: cfg, registrar: registrar, reg: reg, inbox: emailProv, expected: snapshotCredential(credential),
 		keepOld: input.keepOld(), country: cmp.Or(strings.TrimSpace(input.Country), region), mailbox: input.Mailbox,
 		async: input.AsyncStart && input.recordID == "",
@@ -239,14 +262,18 @@ type BindingCheck struct {
 	Emails         []museregister.EmailBinding `json:"emails"`
 }
 
-func (s *Service) readBinding(ctx context.Context, c accountdomain.Credential, state map[string]string) (*museregister.RegistrationState, []museregister.EmailBinding, error) {
+func (s *Service) readBinding(ctx context.Context, c accountdomain.Credential, state map[string]string, original *museregister.RegistrationState) (*museregister.RegistrationState, []museregister.EmailBinding, error) {
 	cfg, registrar := s.snapshot()
 	reg, err := registrar.NewRebindState(c, s.cipher, state["frl_access_token"], state["meta_cookies"], state["browser"],
 		cmp.Or(state["muse_login_lang"], cfg.DefaultLang), cmp.Or(state["muse_login_region"], cfg.DefaultRegion), c.EgressNodeID, uuid.NewString())
 	if err != nil {
 		return nil, nil, InputError(errorMessages["rebind_no_session"])
 	}
-	if err := s.applyLoginRoute(ctx, reg, state); err != nil {
+	if original != nil && (original.TaskProxy != nil || original.EgressNodeID != 0) {
+		// The credentials are fresh, but recovery must keep the task's
+		// chosen network path, even if the account has another default.
+		reg.TaskProxy, reg.EgressNodeID, reg.EgressAffinity = original.TaskProxy, original.EgressNodeID, original.EgressAffinity
+	} else if err := s.applyLoginRoute(ctx, reg, state); err != nil {
 		return nil, nil, err
 	}
 	emails, err := registrar.CheckBindings(ctx, reg)
@@ -257,6 +284,10 @@ func (s *Service) readBinding(ctx context.Context, c accountdomain.Credential, s
 }
 
 func (s *Service) CheckBinding(ctx context.Context, id uint64) (BindingCheck, error) {
+	return s.CheckBindingOnNode(ctx, id, 0)
+}
+
+func (s *Service) CheckBindingOnNode(ctx context.Context, id, nodeID uint64) (BindingCheck, error) {
 	ctx, cancel := context.WithTimeout(ctx, confirmationBudget)
 	defer cancel()
 	c, state, err := s.accounts.GetCredentialState(ctx, id)
@@ -269,7 +300,7 @@ func (s *Service) CheckBinding(ctx context.Context, id uint64) (BindingCheck, er
 	if c.Provider != accountdomain.ProviderMuse {
 		return BindingCheck{}, InputError("只能核对 Muse 账号")
 	}
-	_, emails, err := s.readBinding(ctx, c, state)
+	_, emails, err := s.readBinding(ctx, c, state, &museregister.RegistrationState{EgressNodeID: nodeID})
 	if err != nil {
 		return BindingCheck{}, err
 	}
@@ -285,6 +316,10 @@ func (s *Service) CheckBinding(ctx context.Context, id uint64) (BindingCheck, er
 // SyncBinding is a local repair, never an upstream add, verification or
 // deletion. A stale dialog or an incomplete remote list cannot change state.
 func (s *Service) SyncBinding(ctx context.Context, id uint64, oldEmail, newEmail string) (BindingCheck, error) {
+	return s.SyncBindingOnNode(ctx, id, 0, oldEmail, newEmail)
+}
+
+func (s *Service) SyncBindingOnNode(ctx context.Context, id, nodeID uint64, oldEmail, newEmail string) (BindingCheck, error) {
 	ctx, cancel := context.WithTimeout(ctx, confirmationBudget)
 	defer cancel()
 	oldEmail, newEmail = strings.TrimSpace(oldEmail), strings.TrimSpace(newEmail)
@@ -295,7 +330,7 @@ func (s *Service) SyncBinding(ctx context.Context, id uint64, oldEmail, newEmail
 	if err != nil || c.Provider != accountdomain.ProviderMuse || !strings.EqualFold(cmp.Or(state["bound_email"], c.Email), oldEmail) {
 		return BindingCheck{}, InputError(errorMessages["account_state_failed"])
 	}
-	reg, emails, err := s.readBinding(ctx, c, state)
+	reg, emails, err := s.readBinding(ctx, c, state, &museregister.RegistrationState{EgressNodeID: nodeID})
 	if err != nil {
 		return BindingCheck{}, err
 	}
@@ -339,56 +374,4 @@ func (s *Service) saveBinding(ctx context.Context, expected accountdomain.Creden
 	}
 	commit.ExpiresAt = expires
 	return s.accounts.CommitMuseBinding(ctx, expected, commit, state, jar)
-}
-
-// Retain only the route reference and affinity with the encrypted login,
-// never copy proxy credentials or rotation permissions into the account.
-func rememberLoginRoute(state map[string]string, reg *museregister.RegistrationState) {
-	state["muse_login_lang"] = reg.Lang
-	state["muse_login_region"] = reg.Region
-	delete(state, "muse_login_proxy")
-	delete(state, "muse_login_affinity")
-	if reg.TaskProxy != nil && reg.TaskProxy.GroupID != "" {
-		state["muse_login_proxy"] = reg.TaskProxy.GroupID
-		state["muse_login_affinity"] = reg.EgressAffinity
-	}
-}
-
-func (s *Service) applyLoginRoute(ctx context.Context, reg *museregister.RegistrationState, state map[string]string) error {
-	if reg.TaskProxy == nil && reg.EgressNodeID != 0 {
-		return nil
-	}
-	group, affinity := state["muse_login_proxy"], state["muse_login_affinity"]
-	if group == "" {
-		if routes, ok := s.sessions.(interface {
-			CurrentMuseLoginRoute(context.Context, uint64) (string, string, error)
-		}); ok {
-			var err error
-			group, affinity, err = routes.CurrentMuseLoginRoute(ctx, reg.RebindAccountID)
-			if err != nil {
-				return InputError("无法读取登录出口")
-			}
-		}
-	}
-	if group == "" || affinity == "" {
-		return nil
-	}
-	if group == "direct" && reg.TaskProxy == nil {
-		reg.TaskProxy = &museregister.TaskProxy{GroupID: "direct"}
-	}
-	if reg.TaskProxy == nil {
-		id, err := strconv.ParseUint(group, 10, 64)
-		if err != nil || id == 0 {
-			return InputError("登录代理编号无效")
-		}
-		route, err := s.taskProxy(ctx, id)
-		if err != nil {
-			return err
-		}
-		reg.TaskProxy = &route
-	}
-	if reg.TaskProxy.GroupID == group {
-		reg.EgressAffinity = affinity
-	}
-	return nil
 }

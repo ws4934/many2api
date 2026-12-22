@@ -9,7 +9,6 @@ import (
 	accountapp "github.com/chenyme/grok2api/backend/internal/application/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
-	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
 	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
@@ -222,7 +221,7 @@ func (s *Service) restoreAccountCommit(ctx context.Context, id string, p *sessio
 
 func (s *Service) resumeMailbox(ctx context.Context, session account.AuthSession, p *sessionPayload) {
 	remaining := p.Deadline.Sub(s.now())
-	cfg, _ := s.snapshot()
+	cfg, registrar := s.snapshot()
 	credential := ""
 	if p.EmailProvider == emailpool.KindGmail {
 		entry, err := s.pool.GetPoolEntry(ctx, p.PoolID)
@@ -243,7 +242,9 @@ func (s *Service) resumeMailbox(ctx context.Context, session account.AuthSession
 		s.endPolling(session.ID, session.AdminID, p.revision, "otp_timeout")
 		return
 	}
-	prov, err := emailprovider.New(s.providerConfig(cfg, p.EmailProvider, credential))
+	mail := s.providerConfig(cfg, p.EmailProvider, credential)
+	mail.DialContext = registrar.MailboxDialer(p.Reg)
+	prov, err := s.newMailbox(mail)
 	if err != nil {
 		s.endPolling(session.ID, session.AdminID, p.revision, "mailbox_unavailable")
 		return

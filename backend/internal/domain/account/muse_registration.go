@@ -112,6 +112,8 @@ type MuseRegistrationReceipt struct {
 }
 
 type MuseRecordEvent struct {
+	ExitIP    string                   `json:"exitIp,omitempty"`
+	Country   string                   `json:"country,omitempty"`
 	FromProxy string                   `json:"fromProxy,omitempty"`
 	ToProxy   string                   `json:"toProxy,omitempty"`
 	Phases    []egress.ConnectionPhase `json:"phases,omitempty"`

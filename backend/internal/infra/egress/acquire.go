@@ -36,6 +36,11 @@ func (m *Manager) Acquire(ctx context.Context, scope domain.Scope, affinity stri
 // AcquireStandalone uses only the task's saved proxy, or a direct connection
 // when empty. It never consults node bindings, pools, or fallback policies.
 func (m *Manager) AcquireStandalone(ctx context.Context, scope domain.Scope, affinity, encryptedProxyURL string) (*Lease, error) {
+	// A saved task affinity must not be replaced by the caller's account
+	// identity when a background refresh reuses the route.
+	if affinity != "" && scope == domain.Scope(accountdomain.ProviderMuse) {
+		ctx = WithAccountIdentity(ctx, string(scope)+"_"+affinity)
+	}
 	route := domain.Node{Name: "direct", Scope: scope, EncryptedProxyURL: encryptedProxyURL}
 	if encryptedProxyURL != "" {
 		route.Name = "task-proxy"
@@ -252,6 +257,9 @@ func (m *Manager) leaseForNodeWithOptions(ctx context.Context, scope domain.Scop
 	proxyURL, err = application.NormalizeProxyURL(proxyURL)
 	if err != nil {
 		return nil, false, err
+	}
+	if selected.EncryptedProxyURL != "" && proxyURL == "" {
+		return nil, true, errors.New("所选出口代理地址为空，已停止请求")
 	}
 	sticky := strings.Contains(proxyURL, application.ProxyAccountPlaceholder)
 	proxyPool := selected.ProxyPool || sticky

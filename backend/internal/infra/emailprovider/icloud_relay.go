@@ -34,7 +34,11 @@ func NewICloudRelayProvider(cfg Config) (Provider, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, errors.New("iCloud 中转链接必须是完整的 http(s):// 地址（包含 token）")
 	}
-	return &ICloudRelayProvider{relayURL: raw, client: &http.Client{Timeout: 25 * time.Second}}, nil
+	client := &http.Client{Timeout: 25 * time.Second}
+	if cfg.DialContext != nil {
+		client.Transport = &http.Transport{DialContext: cfg.DialContext}
+	}
+	return &ICloudRelayProvider{relayURL: raw, client: client}, nil
 }
 
 func (p *ICloudRelayProvider) Name() string          { return "icloud_relay" }

@@ -1172,6 +1172,22 @@ func TestAcquireCredentialDoesNotFallbackWhenBoundNodeIsUnavailable(t *testing.T
 	}
 }
 
+func TestMuseBoundNodeRejectsDirectFallback(t *testing.T) {
+	scope := domain.Scope(accountdomain.ProviderMuse)
+	scopes := domain.ExtensionScopes()
+	domain.SetExtensionScopes([]domain.Scope{scope})
+	t.Cleanup(func() { domain.SetExtensionScopes(scopes) })
+	cfg := domain.DefaultOperationsConfig()
+	cfg.Fallbacks[scope] = domain.FallbackConfig{Mode: domain.FallbackModeDirect}
+	manager := NewManager(fallbackEgressRepository{
+		egressRepositoryTestStub: egressRepositoryTestStub{nodes: []domain.Node{{ID: 5, Scope: scope, Enabled: false}}},
+		config:                   cfg,
+	}, nil)
+	if lease, err := manager.AcquireCredential(t.Context(), scope, accountdomain.Credential{ID: 42, Provider: accountdomain.ProviderMuse, EgressNodeID: 5}); err == nil || lease != nil {
+		t.Fatal("a disabled node must not fall back to direct")
+	}
+}
+
 func TestAcquireCredentialUsesConfiguredFixedFallbackWhenBoundNodeIsUnavailable(t *testing.T) {
 	cipher, err := security.NewCipher("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 	if err != nil {

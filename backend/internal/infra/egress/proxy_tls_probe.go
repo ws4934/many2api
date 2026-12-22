@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"net"
+	"net/http"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/egress"
 )
@@ -19,26 +20,38 @@ type ProxyTLSProbe struct {
 	RootCAs *x509.CertPool
 }
 
-// Check stops at verified TLS: a proxy that only accepts TCP or replies
-// CONNECT 200 then closes is not usable. No HTTP, cookies or IP lookup.
-func (p ProxyTLSProbe) Check(ctx context.Context, lease *Lease) ([]egress.ConnectionPhase, error) {
+// Check uses only the selected lease's dialer. No ambient proxies, cookies,
+// redirects or account headers. A successful CONNECT alone is not an exit IP.
+func (p ProxyTLSProbe) Check(ctx context.Context, lease *Lease) (egress.ProfileProbe, error) {
 	if lease == nil || lease.ProxyURL == "" {
-		return nil, errors.New("预检缺少代理")
+		return egress.ProfileProbe{}, errors.New("预检缺少代理")
 	}
 	dial, err := browserProxyDialer(lease.ProxyURL)
 	if err != nil || dial == nil {
-		return nil, errors.New("预检代理配置无效")
+		return egress.ProfileProbe{}, errors.New("预检代理配置无效")
 	}
-	host := cmp.Or(p.Host, profileProbeHost)
-	ctx, trace := traceConnectionContext(ctx, lease.ProxyURL, true)
-	conn, err := dial(ctx, "tcp", net.JoinHostPort(host, "443"))
-	if err == nil {
-		defer conn.Close()
-		secure := tls.Client(conn, &tls.Config{ServerName: host, RootCAs: p.RootCAs, MinVersion: tls.VersionTLS12})
-		err = secure.HandshakeContext(ctx)
+	transport := &http.Transport{
+		TLSClientConfig:   &tls.Config{RootCAs: p.RootCAs, MinVersion: tls.VersionTLS12},
+		DisableKeepAlives: true,
+		// net/http detaches a dial from its request so it can serve later
+		// requests. This one-shot probe must stop at the task deadline.
+		DialContext: func(dialCtx context.Context, network, address string) (net.Conn, error) {
+			bounded, cancel := context.WithCancel(dialCtx)
+			defer cancel()
+			stop := context.AfterFunc(ctx, cancel)
+			defer stop()
+			return dial(bounded, network, address)
+		},
 	}
+	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer client.CloseIdleConnections()
+	result, err := probeExit(ctx, client, lease.ProxyURL, cmp.Or(p.Host, profileProbeHost))
 	if ctx.Err() != nil {
-		err = ctx.Err()
+		return result, ctx.Err()
 	}
-	return trace.Finish(), err
+	if err == nil && result.Country == "" {
+		result.ErrorCode = "invalid_response"
+		err = errors.New("出口检测服务未返回国家代码")
+	}
+	return result, err
 }

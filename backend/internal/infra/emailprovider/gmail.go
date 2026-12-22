@@ -22,17 +22,18 @@ import (
 // OAuth2 refresh token (client_id----client_secret----refresh_token) or a
 // short-lived access token.
 type GmailProvider struct {
-	strict       bool
-	closed       bool
-	clientID     string
-	clientSecret string
-	refreshToken string
-	accessToken  string
-	expiresAt    time.Time
-	mu           sync.Mutex
-	client       *http.Client
-	apiBase      string
-	tokenURL     string
+	ownsTransport bool
+	strict        bool
+	closed        bool
+	clientID      string
+	clientSecret  string
+	refreshToken  string
+	accessToken   string
+	expiresAt     time.Time
+	mu            sync.Mutex
+	client        *http.Client
+	apiBase       string
+	tokenURL      string
 }
 
 func NewGmailProvider(cfg Config) (Provider, error) {
@@ -40,7 +41,11 @@ func NewGmailProvider(cfg Config) (Provider, error) {
 	if cred == "" {
 		return nil, errors.New("Gmail 需要 OAuth 凭据：email----client_id----client_secret----refresh_token 或 access token")
 	}
-	p := &GmailProvider{strict: cfg.MuseOTP, client: &http.Client{Timeout: 30 * time.Second, Transport: http.DefaultTransport}, apiBase: "https://gmail.googleapis.com", tokenURL: "https://oauth2.googleapis.com/token"}
+	transport := http.DefaultTransport
+	if cfg.DialContext != nil {
+		transport = &http.Transport{DialContext: cfg.DialContext}
+	}
+	p := &GmailProvider{ownsTransport: cfg.DialContext != nil, strict: cfg.MuseOTP, client: &http.Client{Timeout: 30 * time.Second, Transport: transport}, apiBase: "https://gmail.googleapis.com", tokenURL: "https://oauth2.googleapis.com/token"}
 	parts := strings.Split(cred, "----")
 	switch len(parts) {
 	case 3:
@@ -64,7 +69,9 @@ func NewGmailProvider(cfg Config) (Provider, error) {
 func (g *GmailProvider) Name() string          { return "gmail" }
 func (g *GmailProvider) SupportsAutoOTP() bool { return true }
 func (g *GmailProvider) Close() error {
-	// The shared transport is owned by the process, not by a mailbox.
+	if g.ownsTransport {
+		g.client.CloseIdleConnections()
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.closed = true

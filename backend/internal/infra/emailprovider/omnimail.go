@@ -42,12 +42,16 @@ type OmniMailProvider struct {
 }
 
 func NewOmniMailProvider(cfg Config, mode string) *OmniMailProvider {
-	client, err := tlsclient.NewHttpClient(tlsclient.NewNoopLogger(),
+	opts := []tlsclient.HttpClientOption{
 		tlsclient.WithTimeoutSeconds(30),
 		// A 307/308 could forward the login body to a different origin.
 		tlsclient.WithNotFollowRedirects(),
 		tlsclient.WithClientProfile(profiles.Chrome_133),
-	)
+	}
+	if cfg.DialContext != nil {
+		opts = append(opts, tlsclient.WithDialContext(cfg.DialContext))
+	}
+	client, err := tlsclient.NewHttpClient(tlsclient.NewNoopLogger(), opts...)
 	if err != nil {
 		client = nil
 	}

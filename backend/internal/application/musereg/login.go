@@ -63,6 +63,19 @@ func (s *Service) startAccountLogin(ctx context.Context, adminID uint64, input L
 	} else {
 		reg = registrar.NewLoginState(credential.ID, state["browser"], lang, region, egressNodeID, sessionID)
 	}
+	if input.ProxyProfileID != 0 {
+		if input.EgressNodeID != 0 {
+			return SessionView{}, InputError("不能同时指定任务代理和出口节点")
+		}
+		route, err := s.taskProxy(ctx, input.ProxyProfileID)
+		if err != nil {
+			return SessionView{}, err
+		}
+		reg.TaskProxy = &route
+	}
+	if err := s.applyLoginRoute(ctx, reg, state); err != nil {
+		return SessionView{}, err
+	}
 	if input.AsyncStart {
 		if mode != "" && mode != "manual" && mode != "auto" && mode != "omnimail" && mode != "icloud" {
 			return SessionView{}, InputError("不支持的登录验证码渠道")
@@ -72,7 +85,12 @@ func (s *Service) startAccountLogin(ctx context.Context, adminID uint64, input L
 		payload := &sessionPayload{ExpectedCredential: &snapshot, Kind: "login", AccountID: input.AccountID, Reg: reg, Status: "starting", CreatedAt: s.now()}
 		return s.queueStartup(ctx, adminID, payload, startPlan{cfg: cfg, registrar: registrar, mode: mode, login: true, taskType: "login"})
 	}
-	emailProv, err := s.loginProvider(ctx, cfg, mode, email)
+	if reg.HasProxy() {
+		if err := registrar.PreflightHome(ctx, reg, nil, nil); err != nil {
+			return SessionView{}, classifyStartFailure(err, false)
+		}
+	}
+	emailProv, err := s.loginProvider(ctx, cfg, mode, email, registrar, reg)
 	if err != nil {
 		return SessionView{}, err
 	}

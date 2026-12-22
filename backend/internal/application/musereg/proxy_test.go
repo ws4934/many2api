@@ -17,6 +17,7 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/egress"
 	infraegress "github.com/chenyme/grok2api/backend/internal/infra/egress"
+	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
 	"github.com/chenyme/grok2api/backend/internal/infra/persistence/relational"
 	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
 )
@@ -59,7 +60,16 @@ func newMuseTestService(t *testing.T, site string, guardRegistrationRoute bool) 
 	}
 	registrar := museregister.NewRegistrar(infraegress.NewManager(repo, cipher), museregister.RegisterConfig{ProxyProbe: localTLSProbe(), SiteURL: site, BootstrapURL: site + "/bootstrap", AccountsCenterURL: site + "/ac"})
 	accounts := accountapp.NewService(relational.NewAccountRepository(db), nil, nil, nil, nil, cipher, nil)
-	return NewService(registrar, relational.NewEmailPoolRepository(db), repo, accounts, relational.NewMuseTaskStore(db), cipher, Config{})
+	s := NewService(registrar, relational.NewEmailPoolRepository(db), repo, accounts, relational.NewMuseTaskStore(db), cipher, Config{})
+	// Existing Gmail fixtures are in-memory RoundTrippers, not network
+	// destinations. Separate route tests exercise a real loopback mailbox.
+	s.newMailbox = func(cfg emailprovider.Config) (emailprovider.Provider, error) {
+		if cfg.Provider == "gmail" {
+			cfg.DialContext = nil
+		}
+		return emailprovider.New(cfg)
+	}
+	return s
 }
 
 func addTestProxy(t *testing.T, s *Service, name, address string) egress.ProxyProfile {

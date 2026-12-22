@@ -1,6 +1,7 @@
 package musereg
 
 import (
+	"bufio"
 	"crypto/tls"
 	"crypto/x509"
 	"io"
@@ -49,9 +50,14 @@ func serveProbe(t *testing.T, w http.ResponseWriter, r *http.Request) bool {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
 	_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n")
-	if err := tls.Server(conn, cfg).Handshake(); err != nil {
-		t.Error(err)
+	peer := tls.Server(conn, cfg)
+	defer peer.Close()
+	req, err := http.ReadRequest(bufio.NewReader(peer))
+	if err != nil || req.Host != "127.0.0.1" || req.Method != "GET" {
+		t.Error("unexpected probe", err)
+		return true
 	}
+	_, _ = io.WriteString(peer, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"+`{"ip":"203.0.113.9","country":"SG"}`)
 	return true
 }
 
@@ -193,6 +199,9 @@ func TestProxyGateBeforeHome(t *testing.T) {
 				t.Fatal("timeout misclassified", tm.ProxyChecks)
 			}
 			for i, check := range tm.ProxyChecks {
+				if check.ErrorCode == "" && (check.ExitIP != "203.0.113.9" || check.Country != "SG") {
+					t.Fatalf("missing measured exit: %+v", check)
+				}
 				if check.Name != "dynamic" || check.SIDChanged != (i > 0) || check.FinishedAt < check.StartedAt || (i > 0 && check.StartedAt < tm.ProxyChecks[i-1].FinishedAt) || (check.ErrorCode != "") != (i < len(tc.faults)) {
 					t.Fatal("incorrect per-probe timing", tm)
 				}
@@ -205,6 +214,9 @@ func TestProxyGateBeforeHome(t *testing.T) {
 			for _, ev := range row.Timeline {
 				if strings.HasPrefix(ev.Step, "proxy_") || ev.Step == "home" {
 					sequence = append(sequence, ev.Step)
+					if ev.Step == "proxy_ready" && (ev.ExitIP != "203.0.113.9" || ev.Country != "SG") {
+						t.Fatal("record missing exit", ev)
+					}
 					if ev.Step == "proxy_unavailable" && (len(ev.Phases) == 0 || ev.Reason == "" || ev.ToProxy != "dynamic") {
 						t.Fatal("missing probe diagnostic", ev)
 					}

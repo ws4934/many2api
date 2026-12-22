@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -20,7 +21,7 @@ func TestProxyTLSProbeSOCKS(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(tlsFixture.Certificate())
 	for _, tc := range []struct{ name, code, phase string }{
-		{"ok", "", "tls"}, {"rejected", "socks_auth", "socks"},
+		{"ok", "", "body"}, {"rejected", "socks_auth", "socks"},
 		{"closed-tunnel", "eof", "tls"}, {"untrusted", "tls_failed", "tls"},
 		{"unreachable", "socks_failed", "socks"}, {"policy", "socks_failed", "socks"},
 	} {
@@ -90,9 +91,13 @@ func TestProxyTLSProbeSOCKS(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				if n, err := peer.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
-					t.Error("probe must close without an HTTP request", n, err)
+				req, err := http.ReadRequest(bufio.NewReader(peer))
+				if err != nil || req.Method != "GET" || req.Host != "example.com" || req.Header.Get("Cookie") != "" || req.Header.Get("Authorization") != "" || req.Header.Get("Proxy-Authorization") != "" {
+					t.Error("unexpected exit request", err)
+					return
 				}
+				_, _ = io.WriteString(peer, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"+`{"ip":"2001:db8::11","country":"jp"}`)
+				_ = peer.Close()
 			}()
 			probe := ProxyTLSProbe{Host: "example.com", RootCAs: roots}
 			if tc.name == "untrusted" {
@@ -104,7 +109,11 @@ func TestProxyTLSProbeSOCKS(t *testing.T) {
 			if tc.name == "unreachable" || tc.name == "policy" {
 				scheme = "socks5"
 			}
-			phases, err := probe.Check(ctx, &Lease{ProxyURL: scheme + "://route-test:fixture@" + listener.Addr().String()})
+			result, err := probe.Check(ctx, &Lease{ProxyURL: scheme + "://route-test:fixture@" + listener.Addr().String()})
+			phases := result.Phases
+			if err == nil && (result.ExitIP != "2001:db8::11" || result.Country != "JP") {
+				t.Error("wrong exit", result)
+			}
 			if IsSOCKSNetworkFailure(err) != (tc.name == "unreachable") {
 				t.Error("unexpected SOCKS recovery decision")
 			}
@@ -136,7 +145,8 @@ func TestProxyTLSProbeRejectsDirectAndStopsOnDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	phases, err := p.Check(ctx, &Lease{ProxyURL: server.URL})
+	result, err := p.Check(ctx, &Lease{ProxyURL: server.URL})
+	phases := result.Phases
 	if !errors.Is(err, context.DeadlineExceeded) || len(phases) == 0 || phases[len(phases)-1].Stage != "tunnel" || time.Since(start) > 750*time.Millisecond {
 		t.Fatal("unbounded CONNECT", phases, ConnectionErrorCode(err))
 	}

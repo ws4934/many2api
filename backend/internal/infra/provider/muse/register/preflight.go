@@ -11,22 +11,27 @@ import (
 )
 
 const (
-	proxyProbeTimeout  = 4 * time.Second
+	proxyProbeTimeout  = 6 * time.Second
 	maxProbeSIDChanges = 2
 )
 
-// A probe never carries an HTTP response or a rendered proxy credential.
+// Only validated exit metadata crosses the task boundary.
 type ProxyCheckEvent struct {
-	Step  string
-	Name  string
-	Cause error
+	Step            string
+	Name            string
+	Cause           error
+	ExitIP, Country string
 }
 
-func (reg *RegistrationState) reportProbe(step string, cause error) error {
+func (reg *RegistrationState) reportProbe(step string, cause error, result egress.ProfileProbe) error {
 	if reg.ProxyCheck == nil {
 		return nil
 	}
-	return reg.ProxyCheck(ProxyCheckEvent{Step: step, Name: reg.TaskProxy.GroupName, Cause: cause})
+	name := ""
+	if reg.TaskProxy != nil {
+		name = reg.TaskProxy.GroupName
+	}
+	return reg.ProxyCheck(ProxyCheckEvent{Step: step, Name: name, Cause: cause, ExitIP: result.ExitIP, Country: result.Country})
 }
 
 type probeRecovery uint8
@@ -73,7 +78,7 @@ func probeFailure(err error, phases []egress.ConnectionPhase) (*ConnectionFailur
 }
 
 func (r *Registrar) checkProxy(ctx context.Context, reg *RegistrationState, step string) (probeRecovery, error) {
-	if err := reg.reportProbe(step, nil); err != nil {
+	if err := reg.reportProbe(step, nil, egress.ProfileProbe{}); err != nil {
 		return stopProbe, err
 	}
 	budget := proxyProbeTimeout
@@ -85,22 +90,35 @@ func (r *Registrar) checkProxy(ctx context.Context, reg *RegistrationState, step
 	// Resolve the actual task lease, not the proxy library's test identity.
 	ua := r.identity(reg).userAgent(r.chromeVersion())
 	lease, err := r.acquire(infraegress.WithUserAgent(check, ua), reg)
-	var phases []egress.ConnectionPhase
+	var result egress.ProfileProbe
 	if err == nil {
-		phases, err = r.cfg.ProxyProbe.Check(check, lease)
+		result, err = r.cfg.ProxyProbe.Check(check, lease)
 		lease.Release()
 	}
 	if ctx.Err() != nil {
 		return stopProbe, ctx.Err()
 	}
 	if err == nil {
-		return stopProbe, reg.reportProbe("proxy_ready", nil)
+		return stopProbe, reg.reportProbe("proxy_ready", nil, result)
 	}
-	failure, retry := probeFailure(err, phases)
-	if err := reg.reportProbe("proxy_unavailable", failure); err != nil {
+	failure, retry := probeFailure(err, result.Phases)
+	if result.ErrorCode == "invalid_response" || result.ErrorCode == "http" {
+		failure.error = regErr(http.StatusBadGateway, "muse_proxy_exit_unknown", "无法核实代理出口 IP 和国家，已停止请求", false)
+		retry = stopProbe
+	}
+	if err := reg.reportProbe("proxy_unavailable", failure, egress.ProfileProbe{}); err != nil {
 		return stopProbe, err
 	}
 	return retry, failure
+}
+
+// CheckAccountProxy checks a fixed account operation without navigating
+// to the login page, replaying a request or changing the account route.
+func (r *Registrar) CheckAccountProxy(ctx context.Context, reg *RegistrationState, report func(ProxyCheckEvent) error) error {
+	reg.ProxyCheck = report
+	defer func() { reg.ProxyCheck = nil }()
+	_, err := r.checkProxy(ctx, reg, "proxy_check")
+	return err
 }
 
 // Only a new, uncommitted route may change. A successful check is scoped
@@ -110,7 +128,7 @@ func (reg *RegistrationState) freshRoute() bool {
 }
 
 func (reg *RegistrationState) canRetryProbe() bool {
-	return reg.canRotateSID() || (reg.RetryProxySID && reg.TaskProxy.Sticky)
+	return reg.canRotateSID() || (reg.RetryProxySID && reg.TaskProxy != nil && reg.TaskProxy.Sticky)
 }
 
 // PreflightHome gates the one initial home GET on a verified proxy tunnel.
@@ -119,7 +137,7 @@ func (r *Registrar) PreflightHome(ctx context.Context, reg *RegistrationState, b
 	if reg.homeReady {
 		return nil
 	}
-	proxied := reg.TaskProxy != nil && reg.TaskProxy.EncryptedProxyURL != ""
+	proxied := reg.HasProxy()
 	step := ""
 	if proxied {
 		step = "proxy_check"

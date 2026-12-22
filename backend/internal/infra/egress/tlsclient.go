@@ -109,6 +109,16 @@ func browserProxyDialer(proxyURL string) (func(context.Context, string, string) 
 	return traceProxyDial(dial), nil
 }
 
+// DialProxy opens a separate connection for a task's auxiliary clients,
+// never using the system dialer as a fallback for an absent/invalid route.
+func (l *Lease) DialProxy(ctx context.Context, network, address string) (net.Conn, error) {
+	dial, err := browserProxyDialer(l.ProxyURL)
+	if err != nil || dial == nil {
+		return nil, fmt.Errorf("所选代理不可用")
+	}
+	return dial(ctx, network, address)
+}
+
 // ProxyConnectError reports a tunnel refusal, not an HTTP response from
 // the destination. Never retain the proxy's untrusted reason phrase.
 type ProxyConnectError struct {

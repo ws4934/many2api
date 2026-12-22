@@ -87,7 +87,7 @@ func (s *Service) reconcileBinding(ctx context.Context, session account.AuthSess
 	// A verified receipt needs only the local write. Otherwise rebuild a
 	// read-only session from the current account, not an expired OTP session.
 	if !p.hasBindingProof() {
-		fresh, emails, err := s.readBinding(ctx, c, state)
+		fresh, emails, err := s.readBinding(ctx, c, state, reg)
 		if err != nil || !matchesBinding(emails, acs.OldEmail, acs.NewEmail, acs.KeepOld) {
 			if err != nil {
 				p.failProvider(err, "accountscenter_incomplete")

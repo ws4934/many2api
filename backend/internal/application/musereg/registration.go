@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -122,6 +123,38 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 		return SessionView{}, err
 	}
 	var reg *museregister.RegistrationState
+	var expected *credentialSnapshot
+	var accountNode uint64
+	var affinity string
+	if entry.AccountID != 0 {
+		account, state, err := s.accounts.GetCredentialState(ctx, entry.AccountID)
+		if err != nil || account.Provider != accountdomain.ProviderMuse || !strings.EqualFold(account.Email, entry.Email) ||
+			!strings.EqualFold(cmp.Or(state["bound_email"], account.Email), entry.Email) {
+			_ = s.settle(usedFor, initialState, 0, entry.LastError)
+			return SessionView{}, InputError(errorMessages["account_state_failed"])
+		}
+		snapshot := snapshotCredential(account)
+		expected = &snapshot
+		input.IdentityKey = state["browser"]
+		// Resolve the account default before creating the record so that
+		// the initial label, the worker and all later steps agree.
+		if input.ReviewLogin && proxy.GroupID == "direct" {
+			accountNode = account.EgressNodeID
+			if accountNode != 0 {
+				proxy.GroupID = "node:" + strconv.FormatUint(accountNode, 10)
+				proxy.GroupName = "账号出口 #" + strconv.FormatUint(accountNode, 10)
+			} else {
+				saved, key, err := s.savedLoginProxy(ctx, account.ID, state)
+				if err != nil {
+					_ = s.settle(usedFor, initialState, 0, entry.LastError)
+					return SessionView{}, err
+				}
+				if saved != nil {
+					proxy, affinity = *saved, key
+				}
+			}
+		}
+	}
 	if taskType != "" {
 		if err := s.openRecords(ctx, adminID, proxy, []*batchItem{{SessionID: sessionID, Email: entry.Email}}, false, s.now().Add(cfg.SessionTTL+preflightTTLBuffer)); err != nil {
 			_ = s.settle(usedFor, initialState, 0, entry.LastError)
@@ -165,18 +198,6 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 		s.attachReceipt(&change, upstream)
 		s.trace(adminID, sessionID, step, change)
 	}()
-	var expected *credentialSnapshot
-	if entry.AccountID != 0 {
-		account, state, err := s.accounts.GetCredentialState(ctx, entry.AccountID)
-		if err != nil || account.Provider != accountdomain.ProviderMuse || !strings.EqualFold(account.Email, entry.Email) ||
-			!strings.EqualFold(cmp.Or(state["bound_email"], account.Email), entry.Email) {
-			reason = "account_state_failed"
-			return SessionView{}, InputError(errorMessages[reason])
-		}
-		snapshot := snapshotCredential(account)
-		expected = &snapshot
-		input.IdentityKey = state["browser"]
-	}
 	lang := strings.TrimSpace(input.Lang)
 	if lang == "" {
 		lang = cfg.DefaultLang
@@ -186,6 +207,12 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 		region = cfg.DefaultRegion
 	}
 	reg = registrar.NewRegistration(sessionID, input.IdentityKey, lang, region, proxy)
+	if accountNode != 0 {
+		reg.TaskProxy = nil
+		reg.RebindAccountID, reg.EgressNodeID = entry.AccountID, accountNode
+	} else if affinity != "" {
+		reg.EgressAffinity = affinity
+	}
 	// An explicit backup list also covers dynamic backups after a fixed
 	// primary. Neither this nor the login-only opt-in extends beyond the probe.
 	reg.RetryProxySID = len(backups) > 0 || (input.ReviewLogin && input.RetryProxySID)
@@ -219,7 +246,9 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 			return SessionView{}, InputError("邮箱凭据不可用，请重新导入")
 		}
 		email := entry.Email
-		emailProv, err = emailprovider.New(s.providerConfig(cfg, kind, credential))
+		mail := s.providerConfig(cfg, kind, credential)
+		mail.DialContext = registrar.MailboxDialer(reg)
+		emailProv, err = s.newMailbox(mail)
 		if err != nil {
 			failure, reason = emailpool.Invalid, "invalid_credentials"
 			return SessionView{}, InputError("邮箱凭据无效，请在邮箱池中重新配置")
@@ -270,7 +299,7 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 	}
 	// Like the asynchronous worker, verify each proxy candidate before
 	// the home navigation, and do not read the inbox until both pass.
-	if proxy.EncryptedProxyURL != "" {
+	if reg.HasProxy() {
 		attempted = true
 		reg.ProxyCheck = func(e museregister.ProxyCheckEvent) error {
 			if ctx.Err() != nil {
@@ -295,7 +324,7 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 	}
 	if input.domainLogin {
 		// Existing address only: Prepare on OmniMail would create/claim a mailbox.
-		emailProv, err = s.loginProvider(ctx, cfg, kind, entry.Email)
+		emailProv, err = s.loginProvider(ctx, cfg, kind, entry.Email, registrar, reg)
 		if err != nil {
 			progress.flush()
 			return SessionView{}, err

@@ -4,6 +4,7 @@ package emailprovider
 import (
 	"context"
 	"errors"
+	"net"
 	"net/mail"
 	"regexp"
 	"strings"
@@ -47,6 +48,8 @@ type AliasPool interface {
 }
 
 type Config struct {
+	// Selected task transport, independent of the server's default route.
+	DialContext func(context.Context, string, string) (net.Conn, error)
 	// Provider is the public selection key. Resolve it once into source and delivery.
 	Provider         string
 	OmniMailBaseURL  string

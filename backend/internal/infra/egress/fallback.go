@@ -8,6 +8,7 @@ import (
 	"time"
 
 	application "github.com/chenyme/grok2api/backend/internal/application/egress"
+	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 	domain "github.com/chenyme/grok2api/backend/internal/domain/egress"
 	"github.com/chenyme/grok2api/backend/internal/pkg/flight"
 )
@@ -16,6 +17,11 @@ import (
 // is disabled. A fixed fallback is never silently replaced with direct traffic
 // when it is invalid or unavailable.
 func (m *Manager) acquireUnavailableFallback(ctx context.Context, scope domain.Scope, affinity string, allowDirect bool, encryptedCredentialCookies string, managedClearance bool, primaryErr error) (*Lease, bool, error) {
+	// A Muse account pinned to a node must not silently leave it,
+	// including when a global direct fallback was configured.
+	if scope == domain.Scope(accountdomain.ProviderMuse) && EgressNodeFromContext(ctx) != 0 {
+		return nil, true, primaryErr
+	}
 	lease, configured, applied, err := m.acquireFallback(ctx, scope, affinity, allowDirect, encryptedCredentialCookies, managedClearance, primaryErr)
 	if err != nil {
 		return nil, configured, err

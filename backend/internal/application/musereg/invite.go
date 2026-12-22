@@ -29,6 +29,9 @@ func (s *Service) accountInviteState(ctx context.Context, accountID uint64) (*mu
 	if err != nil {
 		return nil, "", err
 	}
+	if err := s.applyLoginRoute(ctx, reg, state); err != nil {
+		return nil, "", err
+	}
 	return reg, email, nil
 }
 
