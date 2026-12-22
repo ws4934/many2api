@@ -30,7 +30,7 @@ export function MetaAccountChoice({ session, busy, onSelect, onCancel, cancelLab
             ))}
           </div>
           <Button type="button" size="sm" disabled={busy} onClick={() => onSelect(account.id)}>
-            {t("museRegister.metaContinue")}{busy && accounts.length === 1 ? <Spinner /> : <ArrowRight />}
+            {t(accounts.length === 1 ? "museRegister.continueLogin" : "museRegister.metaContinue")}{busy && accounts.length === 1 ? <Spinner /> : <ArrowRight />}
           </Button>
         </div>
       ))}

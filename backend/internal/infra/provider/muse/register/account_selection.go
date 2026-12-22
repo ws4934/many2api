@@ -23,11 +23,13 @@ func metaAccounts(data map[string]any) []MetaAccount {
 	seen := make(map[string]bool)
 	for _, item := range asList(data["accounts"]) {
 		a := asMap(item)
-		id, ok := a["account_id"].(string)
-		if !ok || strings.TrimSpace(id) == "" || a["account_status"] != "active" {
+		if a["account_status"] != "active" {
 			continue
 		}
-		if seen[id] {
+		// A malformed active candidate must not make another candidate
+		// look like the only choice.
+		id, ok := a["account_id"].(string)
+		if !ok || strings.TrimSpace(id) == "" || seen[id] {
 			return nil
 		}
 		seen[id] = true
@@ -53,8 +55,8 @@ func (reg *RegistrationState) CanSelectMetaAccount(id string) bool {
 	return false
 }
 
-// SelectAccount continues an already verified challenge. Never replay a code,
-// submit registration, or infer a selection from the number of candidates.
+// SelectAccount consumes an already verified challenge once. The caller
+// decides whether the login has consent to use a single eligible account.
 func (r *Registrar) SelectAccount(ctx context.Context, reg *RegistrationState, id string) (*RegistrationResult, error) {
 	if !reg.CanSelectMetaAccount(id) {
 		return nil, regErr(http.StatusBadRequest, "muse_account_select_failed", "无效的账号选择", false)

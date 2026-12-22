@@ -269,7 +269,7 @@ func TestGmailReviewWithLoginDispatch(t *testing.T) {
 	for _, tc := range []struct {
 		name, confirmation, want string
 	}{
-		{"selection", selectionReply, "awaiting_account_selection"},
+		{"selection", multipleSelectionReply, "awaiting_account_selection"},
 		{"not registered", `{"registration_state":"completion_required","has_muse_account":false}`, "failed"},
 		{"waitlist", `{"auth_meta_session":{"frl_access_token":"fixture","frl_account_id":"id"}}`, "done"},
 	} {
@@ -334,7 +334,7 @@ func TestGmailReviewWithLoginDispatch(t *testing.T) {
 			}
 			switch tc.name {
 			case "selection":
-				if len(v.MetaAccounts) != 1 || !slices.Contains(v.Actions, "select_account") {
+				if len(v.MetaAccounts) != 2 || !slices.Contains(v.Actions, "select_account") {
 					t.Fatal("missing selection")
 				}
 				if _, err := s.Cancel(ctx, v.SessionID, 1); err != nil {

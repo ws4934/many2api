@@ -3,6 +3,7 @@ package musereg
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -97,23 +98,33 @@ func (s *Service) confirmAccess(ctx context.Context, session account.AuthSession
 func (s *Service) checkAccess(ctx context.Context, session account.AuthSession, p *sessionPayload, r *museregister.Registrar, cmd sessionCommand, login bool) (*museregister.RegistrationResult, error) {
 	progress := s.batchProgress(session.AdminID, p.RecordID)
 	defer progress.flush()
-	p.Reg.Progress = progress.step
+	p.Reg.Progress = func(step string) {
+		if login && eventLabels[step] != "" {
+			p.Events = append(p.Events, sessionEvent{State: step, At: s.now()})
+		}
+		progress.step(step)
+	}
 	p.Reg.ProxySIDRotated = func(proxy museregister.TaskProxy, reason string) {
 		progress.flush()
 		s.trace(session.AdminID, p.RecordID, "proxy_sid_rotated", account.MuseRecordUpdate{
 			GroupID: proxy.GroupID, GroupName: proxy.GroupName, Attempted: true, Event: account.MuseRecordEvent{Reason: reason},
 		})
 	}
-	if login {
-		p.Reg.Progress = func(step string) {
-			if step == "access_unavailable" || step == "session_ready" {
-				p.Events = append(p.Events, sessionEvent{State: step, At: s.now()})
-			}
-			progress.step(step)
-		}
-		return cmd.finish(ctx, r, p.Reg)
+	if !login {
+		return r.ConfirmAndComplete(ctx, p.Reg, cmd.value, p.Profile, p.InviteCodes, discardProviderLog)
 	}
-	return r.ConfirmAndComplete(ctx, p.Reg, cmd.value, p.Profile, p.InviteCodes, discardProviderLog)
+
+	result, err := cmd.finish(ctx, r, p.Reg)
+	// Only an approved login can continue the just-confirmed challenge.
+	// Stay in the same exclusive command: no second OTP or UI prompt,
+	// and a repeated selection challenge cannot trigger another request.
+	var challenge *museregister.RegistrationError
+	if cmd.action == submitCode && len(p.Reg.MetaAccounts) == 1 && errors.As(err, &challenge) &&
+		challenge.Code == "muse_account_selection_required" {
+		p.Reg.Progress("auto_selecting_account")
+		return r.SelectAccount(ctx, p.Reg, p.Reg.MetaAccounts[0].ID)
+	}
+	return result, err
 }
 
 // An OTP can reveal an existing account or a choice of identities. Persist

@@ -51,6 +51,7 @@ var eventLabels = map[string]string{
 	"account_selection_required": "Muse 要求选择账号，原会话已结束",
 	"awaiting_account_selection": "验证码已确认，等待选择 Meta 账号",
 	"selecting_account":          "正在使用所选 Meta 账号登录",
+	"auto_selecting_account":     "验证码已确认，自动使用唯一可用的 Meta 账号登录",
 	"login_approved":             "已选择登录并检查权限",
 	"manual_required":            "自动收码未完成，等待手动输入",
 	"resending":                  "重发验证码",

@@ -87,12 +87,8 @@ func TestLoginLandingAccess(t *testing.T) {
 				t.Fatal(err)
 			}
 			v = waitStart(t, s, v.SessionID, func(v SessionView) bool { return terminal(v.State) || v.State == "awaiting_account_selection" })
-			if v.State != "awaiting_account_selection" {
-				t.Fatal(v.State, v.ErrorCode)
-			}
-			v, err = s.SelectAccount(ctx, v.SessionID, 1, "0")
-			if err != nil {
-				t.Fatal(err)
+			if !terminal(v.State) || len(v.MetaAccounts) != 0 || !strings.Contains(strings.Join(v.Logs, " "), "唯一可用的 Meta 账号") {
+				t.Fatal("expected automatic selection in an approved review", v.State, v.ErrorCode)
 			}
 			row, err := s.Record(ctx, 1, v.SessionID)
 			if err != nil || v.State != "done" || row.Status != tc.result || row.VerificationKind != tc.kind || v.RegistrationResult != tc.result {
@@ -113,7 +109,7 @@ func TestLoginLandingAccess(t *testing.T) {
 				for _, e := range row.Timeline {
 					steps = append(steps, e.Step)
 				}
-				if !strings.Contains(strings.Join(steps, " "), "access_unavailable session_ready") {
+				if !strings.Contains(strings.Join(steps, " "), "auto_selecting_account access_unavailable session_ready") {
 					t.Fatal("missing fallback in history", steps)
 				}
 			}

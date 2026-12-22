@@ -48,7 +48,7 @@ func TestAccessDecisionAndMailbox(t *testing.T) {
 					io.WriteString(w, `{"flow":"login"}`)
 				case "/api/auth/native/confirm-otp", "/api/auth/native/select-account":
 					if mode == "selection" && r.URL.Path == "/api/auth/native/confirm-otp" {
-						io.WriteString(w, selectionReply)
+						io.WriteString(w, multipleSelectionReply)
 						return true
 					}
 					w.Header().Add("Set-Cookie", "hatch_sess=fixture; Domain=.muse.ai; Path=/; HttpOnly; Secure")
@@ -206,7 +206,11 @@ func TestBatchDecisionsArePerChild(t *testing.T) {
 				io.WriteString(w, `{"flow":"login","has_muse_account":true}`)
 			case "/api/auth/native/confirm-otp":
 				confirmed.Add(1)
-				io.WriteString(w, selectionReply)
+				if early {
+					io.WriteString(w, multipleSelectionReply)
+				} else {
+					io.WriteString(w, selectionReply)
+				}
 			case "/api/auth/native/select-account":
 				selected.Add(1)
 				w.Header().Add("Set-Cookie", "hatch_sess=fixture; Domain=.muse.ai; Path=/; HttpOnly; Secure")
