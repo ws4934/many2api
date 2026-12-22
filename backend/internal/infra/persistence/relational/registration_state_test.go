@@ -502,3 +502,53 @@ func TestMuseRecordIsolationAndRetention(t *testing.T) {
 		}
 	})
 }
+
+func TestReconcileGmailRequiresExactUnregisteredLogin(t *testing.T) {
+	db := openTestDatabase(t)
+	ctx := t.Context()
+	store := NewMuseTaskStore(db)
+	now := time.Now().UTC()
+	future := now.Add(time.Hour)
+	for _, name := range []string{"confirmed", "another-task", "active", "bound", "wrong-error", "not-login", "not-finished", "bad-status", "other-kind"} {
+		record := account.MuseRegistrationRecord{ID: name, AdminID: 1, LoginOnly: true, Result: "failed", Status: "failed", ErrorCode: "account_not_found", FinishedAt: &now, UpstreamStatus: 200, Timeline: "[]"}
+		row := emailPoolEntryModel{Email: name + "@gmail.com", Kind: "gmail", Status: "used", Health: "review", UsedFor: "register:" + name, Metadata: "enc:fixture"}
+		switch name {
+		case "another-task":
+			row.UsedFor = "register:later"
+		case "active":
+			row.ReservedUntil = &future
+		case "bound":
+			row.AccountID = 4
+		case "wrong-error":
+			record.ErrorCode = "otp_invalid"
+		case "not-login":
+			record.LoginOnly = false
+		case "not-finished":
+			record.FinishedAt = nil
+		case "bad-status":
+			record.UpstreamStatus = 502
+		case "other-kind":
+			row.Kind = "domain"
+		}
+		if err := store.CreateRecords(ctx, []account.MuseRegistrationRecord{record}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if err := store.ReconcileUnregisteredGmail(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := NewEmailPoolRepository(db).ListEmailPool(ctx, "")
+	if err != nil || len(rows) != 9 {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if (r.Status == "unused") != (r.Email == "confirmed@gmail.com") || r.Metadata != "enc:fixture" {
+			t.Fatal("wrong release:", r.Email)
+		}
+	}
+}

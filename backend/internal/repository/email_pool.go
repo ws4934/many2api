@@ -9,6 +9,7 @@ import (
 
 type EmailPoolQuery struct {
 	Kind, Search, ExactEmail string
+	Filter                   string
 	AvailableOnly            bool
 	ID                       uint64
 	Offset, Limit            int
@@ -17,7 +18,8 @@ type EmailPoolQuery struct {
 // EmailPoolSummary never contains credential material (Metadata stays empty).
 type EmailPoolSummary struct {
 	emailpool.Entry
-	HasCredential bool
+	HasCredential  bool
+	PrimaryBinding bool
 }
 
 // EmailPoolRepository manages mailbox inventory and task-owned reservations.
@@ -35,6 +37,9 @@ type EmailPoolRepository interface {
 	ListEmailPool(ctx context.Context, kind string) ([]emailpool.Entry, error)
 	// ClaimRegistrationEmail reserves an existing credential; id=0 picks the first available entry of this kind.
 	ClaimRegistrationEmail(ctx context.Context, kind string, id uint64, usedFor string) (emailpool.Entry, error)
+	ClaimDomainLogin(ctx context.Context, email, owner string) (emailpool.Entry, error)
+	ClaimSingleGmail(ctx context.Context, email string, poolID, accountID uint64, owner string) (emailpool.Entry, error)
+	ClaimReviewLogin(ctx context.Context, id uint64, usedFor string) (emailpool.Entry, error)
 	ReleaseRegistrationEmail(ctx context.Context, id uint64, usedFor string) error
 	// MarkEmailPoolUsed inserts the entry when missing and marks it used.
 	MarkEmailPoolUsed(ctx context.Context, kind, provider, email, domain, usedFor string) error

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
@@ -54,8 +55,12 @@ func updateMuseRecord(tx *gorm.DB, admin uint64, id string, patch account.MuseRe
 	if row.Result == "" && patch.GroupID != "" && patch.GroupID != row.GroupID {
 		row.GroupID, row.GroupName = patch.GroupID, patch.GroupName
 	}
-	if patch.Attempted || patch.Event.Step == "connecting" || patch.Event.Step == "waiting" || patch.Event.Step == "otp_sent" {
+	if patch.Attempted || patch.Event.Step == "proxy_check" || patch.Event.Step == "connecting" || patch.Event.Step == "waiting" || patch.Event.Step == "otp_sent" {
 		row.Attempted = true
+	}
+	// Existing accounts share the private timeline, not new-registration statistics.
+	if patch.LoginOnly || patch.Event.Step == "awaiting_login" || patch.Event.Step == "login_approved" {
+		row.LoginOnly = true
 	}
 	if patch.AccountID != 0 && row.AccountID != 0 && row.AccountID != patch.AccountID {
 		return repository.ErrConflict
@@ -98,7 +103,7 @@ func updateMuseRecord(tx *gorm.DB, admin uint64, id string, patch account.MuseRe
 	row.LastStep, row.UpdatedAt = patch.Event.Step, patch.Event.At
 	if patch.Result != "" && row.Result == "" {
 		row.Result = patch.Result
-		if row.Attempted {
+		if row.Attempted && !row.LoginOnly {
 			sample := account.MuseRegistrationSample{
 				TaskID: id, GroupID: row.GroupID, GroupName: row.GroupName,
 				Outcome: account.MuseOutcomeForResult(row.Result), FinishedAt: patch.Event.At,
@@ -130,6 +135,24 @@ func updateMuseRecord(tx *gorm.DB, admin uint64, id string, patch account.MuseRe
 		}
 	}
 	return tx.Model(&museRegistrationRecordModel{}).Where("admin_id=? AND id=? AND finished_at IS NULL", admin, id).Updates(&row).Error
+}
+
+// Do not release an address associated with another local Muse account,
+// even if an old pool row no longer carries that account's ID.
+func unboundMailbox(db *gorm.DB) *gorm.DB {
+	return db.Where("account_id=0 AND NOT EXISTS (SELECT 1 FROM provider_accounts a WHERE a.provider='muse' AND LOWER(a.email)=registration_email_pools.email)")
+}
+
+// Reconcile only the exact completed login that still owns the review row.
+// An older failure, a registration attempt, or a live lease is not evidence.
+func (r *MuseTaskStore) ReconcileUnregisteredGmail(ctx context.Context) error {
+	db := r.db.db.WithContext(ctx)
+	owners := db.Model(&museRegistrationRecordModel{}).Select("'register:' || id").
+		Where("finished_at IS NOT NULL AND login_only=true AND batch=false AND account_id=0").
+		Where("result='failed' AND error_code='account_not_found' AND upstream_status=200")
+	return unboundMailbox(db.Model(&emailPoolEntryModel{})).
+		Where("kind='gmail' AND status='used' AND health='review' AND reserved_until IS NULL AND used_for IN (?)", owners).
+		Updates(freeMailbox(time.Now().UTC())).Error
 }
 
 func (r *MuseTaskStore) ExpireRecords(ctx context.Context, now time.Time) error {
@@ -197,6 +220,49 @@ func (r *MuseTaskStore) GetRecord(ctx context.Context, admin uint64, id string) 
 }
 
 func (r *MuseTaskStore) ClearFinishedRecords(ctx context.Context, admin uint64) (int64, error) {
-	result := r.db.db.WithContext(ctx).Where("admin_id=? AND finished_at IS NOT NULL", admin).Delete(&museRegistrationRecordModel{})
-	return result.RowsAffected, result.Error
+	var count int64
+	err := r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Clearing a timeline must not remove the only pending access decision
+		// for an existing mailbox/account binding.
+		owners := tx.Model(&museRegistrationRecordModel{}).Select("'register:' || id").
+			Where("admin_id=? AND finished_at IS NOT NULL AND account_id<>0 AND result IN ?", admin, []string{"waitlist", "age", "face", "checkpoint"})
+		if err := tx.Model(&emailPoolEntryModel{}).Where("account_id<>0 AND last_error='' AND used_for IN (?)", owners).
+			UpdateColumn("last_error", gorm.Expr(poolAccessSQL)).Error; err != nil {
+			return err
+		}
+		result := tx.Where("admin_id=? AND finished_at IS NOT NULL", admin).Delete(&museRegistrationRecordModel{})
+		count = result.RowsAffected
+		return result.Error
+	})
+	return count, err
+}
+
+// CurrentMuseLoginRoute resolves the completed task that issued the current
+// credentials. A later login, account change or retired profile invalidates it.
+func (r *MuseTaskStore) CurrentMuseLoginRoute(ctx context.Context, accountID uint64) (string, string, error) {
+	var result struct{ ID, GroupID, Timeline string }
+	err := r.db.db.WithContext(ctx).Table("muse_registration_records AS r").
+		Select("r.id,r.group_id,r.timeline").
+		Joins("JOIN account_credentials c ON c.account_id=r.account_id AND c.updated_at<=r.finished_at").
+		Joins("JOIN egress_proxy_profiles p ON CAST(p.id AS TEXT)=r.group_id AND p.updated_at<=r.created_at").
+		Where("r.account_id=? AND r.result='success' AND r.finished_at IS NOT NULL", accountID).
+		Order("r.finished_at DESC").Limit(1).Scan(&result).Error
+	if err != nil || result.ID == "" {
+		return "", "", err
+	}
+	var timeline []account.MuseRecordEvent
+	if err := json.Unmarshal([]byte(result.Timeline), &timeline); err != nil {
+		return "", "", err
+	}
+	attempt := 0
+	for _, step := range timeline {
+		if step.Step == "proxy_rotated" || step.Step == "proxy_sid_rotated" {
+			attempt++
+		}
+	}
+	affinity := "muse_register_" + result.ID
+	if attempt > 0 {
+		affinity += "_" + strconv.Itoa(attempt)
+	}
+	return result.GroupID, affinity, nil
 }

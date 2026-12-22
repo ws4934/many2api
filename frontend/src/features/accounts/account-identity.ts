@@ -20,5 +20,6 @@ function isGeneratedName(account: AccountIdentity, name: string): boolean {
   const genericPrefix = `${account.provider}-`;
   if (!name.startsWith(genericPrefix)) return false;
   const id = name.slice(genericPrefix.length);
+  if (account.provider === "muse" && id && id === account.userId?.trim()) return true;
   return /^[a-f0-9]{8}$/i.test(id) || Boolean(account.userId?.trim() && id === account.userId.trim().slice(0, 8));
 }

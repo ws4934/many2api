@@ -58,11 +58,11 @@ type Entry struct {
 // flag for inventory, including rows that predate explicit account bindings.
 func (e Entry) State(now time.Time) string {
 	if e.Status == StatusUsed {
-		if e.AccountID != 0 {
-			return Bound
-		}
 		if e.ReservedUntil != nil && now.Before(*e.ReservedUntil) {
 			return Reserved
+		}
+		if e.AccountID != 0 {
+			return Bound
 		}
 		return Review
 	}

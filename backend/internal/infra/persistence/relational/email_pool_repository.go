@@ -67,6 +67,36 @@ func (r *EmailPoolRepository) QueryEmailPool(ctx context.Context, q repository.E
 	} else if q.Kind != "" {
 		db = db.Where("kind=?", q.Kind)
 	}
+	// Filter before counting and paging. Login choices never enter the
+	// registration-only query used for automatic allocation.
+	now := time.Now().UTC()
+	switch q.Filter {
+	case "available":
+		db = availableMail(db, emailpool.KindGmail, now)
+	case "domain-login":
+		db = db.Where("kind='domain' AND status='used' AND disabled=false AND reserved_until IS NULL").
+			Where(reviewOnlySQL + " OR (account_id<>0 AND health='bound' AND " + primaryMailboxSQL + ")")
+	case "login":
+		db = db.Where("kind='gmail' AND status='used' AND disabled=false AND reserved_until IS NULL").
+			Where("(metadata LIKE ? OR provider='manual')", emailpool.CredentialPrefix+"_%").
+			Where(reviewOnlySQL + " OR (account_id<>0 AND health='bound' AND " + primaryMailboxSQL + ")")
+	case "reviewable", "waitlist", "verification":
+		db = reviewMail(db)
+		if q.Filter == "waitlist" {
+			db = db.Where(poolAccessSQL+" = ?", "waitlist")
+		} else if q.Filter == "verification" {
+			db = db.Where(poolAccessSQL+" IN ?", []string{"age", "face", "checkpoint"})
+		}
+	case "review":
+		db = db.Where("status=? AND (account_id=0 OR "+orphanMailboxSQL+") AND (reserved_until IS NULL OR reserved_until<=?)", emailpool.StatusUsed, now).
+			Where(poolAccessSQL+" NOT IN ?", []string{"waitlist", "age", "face", "checkpoint"})
+	case "bound":
+		db = db.Where("status=? AND account_id<>0 AND NOT "+orphanMailboxSQL, emailpool.StatusUsed)
+	case "reserved":
+		db = db.Where("status=? AND reserved_until>?", emailpool.StatusUsed, now)
+	case "unavailable":
+		db = db.Where("status=? AND (disabled=true OR health=? OR retry_at>? OR metadata NOT LIKE ?)", emailpool.StatusUnused, emailpool.Invalid, now, emailpool.CredentialPrefix+"_%")
+	}
 	if q.ID != 0 {
 		db = db.Where("id=?", q.ID)
 	}
@@ -87,8 +117,11 @@ func (r *EmailPoolRepository) QueryEmailPool(ctx context.Context, q repository.E
 	if q.AvailableOnly {
 		db = db.Select("id,email")
 	} else {
-		db = db.Select(`id,kind,provider,email,domain,status,used_at,used_for,account_id,disabled,health,
-			reserved_until,retry_at,last_verified_at,last_error,created_at,updated_at,
+		db = db.Select(`id,kind,provider,email,domain,status,used_at,used_for,disabled,
+			`+poolOwnerSQL+` AS account_id,
+			CASE WHEN `+orphanMailboxSQL+` THEN 'review' ELSE health END AS health,
+			(account_id<>0 AND `+primaryMailboxSQL+`) AS primary_binding,
+			reserved_until,retry_at,last_verified_at,`+poolAccessSQL+` AS last_error,created_at,updated_at,
 			(substr(metadata,1,?)=? AND length(metadata)>?) AS has_credential`,
 			len(emailpool.CredentialPrefix), emailpool.CredentialPrefix, len(emailpool.CredentialPrefix))
 	}
@@ -139,6 +172,120 @@ func (r *EmailPoolRepository) ClaimRegistrationEmail(ctx context.Context, kind s
 	result := db.Model(&row).Clauses(clause.Returning{}).
 		Where("id = (?) AND status = ? AND disabled=false AND health<>? AND (retry_at IS NULL OR retry_at <= ?)", candidate, emailpool.StatusUnused, emailpool.Invalid, now).
 		Updates(map[string]any{"status": emailpool.StatusUsed, "used_at": now, "used_for": usedFor, "reserved_until": now.Add(preflightTTL), "last_error": "", "health": "", "retry_at": nil, "updated_at": now})
+	if result.Error != nil {
+		return emailpool.Entry{}, result.Error
+	}
+	if result.RowsAffected != 1 {
+		return emailpool.Entry{}, repository.ErrNotFound
+	}
+	return emailpool.Entry(row), nil
+}
+
+// Deleting a local account does not release its address upstream. Treat a
+// dangling mailbox binding as review-only, never as a new registration. Reads
+// leave the row intact; the claim rechecks ownership and detaches atomically.
+const orphanMailboxSQL = `(kind IN ('gmail','domain') AND status='used' AND health='bound'
+	AND account_id<>0 AND reserved_until IS NULL AND NOT EXISTS
+	(SELECT 1 FROM provider_accounts a WHERE a.id=registration_email_pools.account_id))`
+
+const poolOwnerSQL = `CASE WHEN ` + orphanMailboxSQL + ` THEN 0 ELSE account_id END`
+const reviewOnlySQL = `(account_id=0 AND health='review') OR ` + orphanMailboxSQL
+
+// Retained secondary addresses are not the account's login identity.
+const primaryMailboxSQL = `EXISTS (SELECT 1 FROM provider_accounts a
+	WHERE a.id=registration_email_pools.account_id AND a.provider='muse'
+	AND LOWER(a.email)=registration_email_pools.email)`
+
+// A saved binding and a product access decision are independent. Only the
+// registration that owns this binding (same task AND account) is authoritative.
+// Once a review takes ownership, keep its last known decision on the mailbox.
+const poolAccessSQL = `CASE WHEN account_id<>0 AND last_error='' AND used_for LIKE 'register:%'
+	THEN COALESCE((SELECT r.result FROM muse_registration_records r
+		WHERE r.id=substr(registration_email_pools.used_for,10)
+		AND r.account_id=registration_email_pools.account_id
+		AND r.result IN ('waitlist','age','face','checkpoint')), '')
+	ELSE last_error END`
+
+func reviewMail(db *gorm.DB) *gorm.DB {
+	return db.Where("kind=? AND status=? AND reserved_until IS NULL AND disabled=false", emailpool.KindGmail, emailpool.StatusUsed).
+		Where(reviewOnlySQL+" OR (account_id<>0 AND health=? AND "+primaryMailboxSQL+" AND "+poolAccessSQL+" IN ?)",
+			emailpool.Bound, []string{"waitlist", "age", "face", "checkpoint"}).
+		Where("(metadata LIKE ? OR provider='manual')", emailpool.CredentialPrefix+"_%")
+}
+
+// ClaimDomainLogin never creates a mailbox upstream. Reuse a pending
+// rebind target even when the former local account no longer exists.
+func (r *EmailPoolRepository) ClaimDomainLogin(ctx context.Context, email, owner string) (emailpool.Entry, error) {
+	var row emailPoolEntryModel
+	err := r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		_, domain, _ := strings.Cut(email, "@")
+		item := emailPoolEntryModel{Kind: emailpool.KindDomain, Email: email, Domain: domain, Provider: "manual"}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&item).Error; err != nil {
+			return err
+		}
+		var ids []uint64
+		if err := tx.Model(&accountModel{}).Where("provider='muse' AND LOWER(email)=?", email).Limit(2).Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		var accountID uint64
+		if len(ids) > 1 {
+			return repository.ErrConflict
+		}
+		if len(ids) == 1 {
+			accountID = ids[0]
+		}
+		now := time.Now().UTC()
+		return changedOne(tx.Model(&row).Clauses(clause.Returning{}).
+			Where("kind='domain' AND email=? AND disabled=false AND reserved_until IS NULL", email).
+			Where("(status='unused' AND account_id=0) OR (status='used' AND ("+reviewOnlySQL+" OR (health='bound' AND account_id=? AND "+primaryMailboxSQL+")))", accountID).
+			Updates(map[string]any{"status": emailpool.StatusUsed, "health": emailpool.Reserved, "reserved_until": now.Add(preflightTTL), "used_at": now, "used_for": owner, "account_id": accountID, "updated_at": now}))
+	})
+	return emailpool.Entry(row), err
+}
+
+// A manual address supplies no credentials and never replaces existing ones.
+// A saved login must still match both IDs selected by the administrator.
+func (r *EmailPoolRepository) ClaimSingleGmail(ctx context.Context, email string, poolID, accountID uint64, owner string) (emailpool.Entry, error) {
+	var row emailPoolEntryModel
+	err := r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		now := time.Now().UTC()
+		query := tx.Model(&row).Where("kind=? AND disabled=false AND reserved_until IS NULL", emailpool.KindGmail)
+		if email != "" {
+			_, domain, _ := strings.Cut(email, "@")
+			item := emailPoolEntryModel{Kind: emailpool.KindGmail, Email: email, Domain: domain, Provider: "manual", Status: emailpool.StatusUnused}
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&item).Error; err != nil {
+				return err
+			}
+			query = query.Where("email=? AND ((status='unused' AND account_id=0) OR (status='used' AND health IN ('review','bound')))", email)
+		} else {
+			if accountID == 0 || poolID == 0 {
+				return repository.ErrConflict
+			}
+			query = query.Where("id=? AND account_id=? AND status='used' AND health='bound' AND "+primaryMailboxSQL, poolID, accountID)
+		}
+		result := query.Clauses(clause.Returning{}).Updates(map[string]any{
+			"status": emailpool.StatusUsed, "health": emailpool.Reserved, "reserved_until": now.Add(preflightTTL),
+			"account_id": gorm.Expr(poolOwnerSQL), "last_error": gorm.Expr(poolAccessSQL), "used_at": now, "used_for": owner, "updated_at": now,
+		})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return repository.ErrNotFound
+		}
+		return nil
+	})
+	return emailpool.Entry(row), err
+}
+
+// ClaimReviewLogin never makes the address available for automatic registration,
+// even if the process exits before the mailbox preflight finishes.
+func (r *EmailPoolRepository) ClaimReviewLogin(ctx context.Context, id uint64, usedFor string) (emailpool.Entry, error) {
+	now := time.Now().UTC()
+	var row emailPoolEntryModel
+	result := reviewMail(r.db.db.WithContext(ctx).Model(&row)).Clauses(clause.Returning{}).
+		Where("id=?", id).
+		Updates(map[string]any{"account_id": gorm.Expr(poolOwnerSQL), "last_error": gorm.Expr(poolAccessSQL), "used_at": now, "used_for": usedFor, "reserved_until": now.Add(preflightTTL), "health": emailpool.Reserved, "updated_at": now})
 	if result.Error != nil {
 		return emailpool.Entry{}, result.Error
 	}
@@ -231,7 +378,7 @@ func (r *EmailPoolRepository) ReleaseEmailPoolByID(ctx context.Context, id uint6
 		return errors.New("email pool entry id required")
 	}
 	now := time.Now().UTC()
-	result := r.db.db.WithContext(ctx).Model(&emailPoolEntryModel{}).Where("id = ? AND status = ? AND reserved_until IS NULL AND account_id=0", id, emailpool.StatusUsed).
+	result := r.db.db.WithContext(ctx).Model(&emailPoolEntryModel{}).Where("id = ? AND status = ? AND reserved_until IS NULL AND (account_id=0 OR "+orphanMailboxSQL+")", id, emailpool.StatusUsed).
 		Updates(freeMailbox(now))
 	if result.Error != nil {
 		return result.Error
@@ -357,18 +504,36 @@ func (r *EmailPoolRepository) ProtectReservation(ctx context.Context, owner stri
 
 func (r *EmailPoolRepository) ExpireReservations(ctx context.Context, now time.Time) error {
 	db := r.db.db.WithContext(ctx)
-	if err := db.Model(&emailPoolEntryModel{}).Where("reserved_until <= ? AND health <> ?", now, emailpool.Reserved).Updates(freeMailbox(now)).Error; err != nil {
+	if err := db.Model(&emailPoolEntryModel{}).Where("reserved_until <= ? AND account_id=0 AND health <> ?", now, emailpool.Reserved).Updates(freeMailbox(now)).Error; err != nil {
 		return err
 	}
-	return db.Model(&emailPoolEntryModel{}).Where("reserved_until <= ? AND health = ?", now, emailpool.Reserved).Updates(map[string]any{"reserved_until": nil, "health": emailpool.Review, "last_error": "interrupted"}).Error
+	return db.Model(&emailPoolEntryModel{}).Where("reserved_until <= ? AND health = ?", now, emailpool.Reserved).Updates(endReview(now, "interrupted")).Error
+}
+
+// Cancellation, timeout or a failed login says nothing about product access.
+// Keep the binding and the last explicit decision until a new one is verified.
+func endReview(now time.Time, reason string) map[string]any {
+	var outcome any = reason
+	pending := []string{"waitlist", "age", "face", "checkpoint"}
+	if !slices.Contains(pending, reason) {
+		outcome = gorm.Expr("CASE WHEN last_error IN ? THEN last_error ELSE ? END", pending, reason)
+	}
+	return map[string]any{
+		"health":     gorm.Expr("CASE WHEN account_id<>0 THEN 'bound' ELSE 'review' END"),
+		"last_error": outcome, "reserved_until": nil, "updated_at": now,
+	}
 }
 
 func (r *EmailPoolRepository) SettleReservation(ctx context.Context, owner, state string, accountID uint64, reason string) error {
 	now := time.Now().UTC()
 	values := freeMailbox(now)
 	switch state {
-	case emailpool.Bound, emailpool.Review:
-		if state == emailpool.Bound && accountID == 0 {
+	case emailpool.Review:
+		return changedOne(r.db.db.WithContext(ctx).Model(&emailPoolEntryModel{}).
+			Where("used_for=? AND status=? AND reserved_until IS NOT NULL AND (account_id=0 OR health=?)", owner, emailpool.StatusUsed, emailpool.Reserved).
+			Updates(endReview(now, reason)))
+	case emailpool.Bound:
+		if accountID == 0 {
 			return repository.ErrConflict
 		}
 		values = map[string]any{"account_id": accountID, "health": state, "reserved_until": nil, "updated_at": now}
@@ -397,7 +562,7 @@ func (r *EmailPoolRepository) ImportGmail(ctx context.Context, values []emailpoo
 	err := r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		conflict := clause.OnConflict{Columns: []clause.Column{{Name: "kind"}, {Name: "email"}},
 			DoUpdates: clause.AssignmentColumns([]string{"metadata", "provider", "health", "last_error", "retry_at", "updated_at"}),
-			Where:     clause.Where{Exprs: []clause.Expression{gorm.Expr("registration_email_pools.status=? AND registration_email_pools.health=?", emailpool.StatusUnused, emailpool.Invalid)}},
+			Where:     clause.Where{Exprs: []clause.Expression{gorm.Expr("registration_email_pools.status=? AND (registration_email_pools.health=? OR registration_email_pools.provider='manual')", emailpool.StatusUnused, emailpool.Invalid)}},
 		}
 		if replace {
 			conflict.Where = clause.Where{Exprs: []clause.Expression{gorm.Expr("registration_email_pools.status=? AND registration_email_pools.disabled=false", emailpool.StatusUnused)}}

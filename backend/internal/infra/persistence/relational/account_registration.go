@@ -56,9 +56,13 @@ func (r *AccountRepository) CommitMuseBinding(ctx context.Context, expected acco
 		}
 		provider = row.Provider
 		identityKey := accountIdentity(account.Credential{Provider: account.Provider(row.Provider), UserID: row.UserID, TeamID: row.TeamID, Email: email, SourceKey: row.SourceKey})
-		result := tx.Model(&accountModel{}).Where("id = ? AND updated_at = ?", id, row.UpdatedAt).Updates(map[string]any{
+		accountUpdates := map[string]any{
 			"email": email, "identity_key": identityKey, "updated_at": now,
-		})
+		}
+		if row.Name == account.MuseEmailName(row.Email) || (row.UserID != "" && row.Name == "muse-"+row.UserID) {
+			accountUpdates["name"] = account.MuseEmailName(email)
+		}
+		result := tx.Model(&accountModel{}).Where("id = ? AND updated_at = ?", id, row.UpdatedAt).Updates(accountUpdates)
 		if result.Error != nil {
 			return result.Error
 		}
@@ -86,7 +90,25 @@ func (r *AccountRepository) CommitMuseBinding(ctx context.Context, expected acco
 			if strings.EqualFold(oldEmail, email) {
 				return repository.ErrConflict
 			}
-			if owner != "" {
+			if commit.SyncConfirmed {
+				// Recover only an unclaimed address or the target of an
+				// interrupted rebind. Never take over another account or lease.
+				var matches []emailPoolEntryModel
+				if err := tx.Select("id").Where("email=?", normalizePoolEmail(email)).Limit(2).Find(&matches).Error; err != nil {
+					return err
+				}
+				if len(matches) > 1 {
+					return repository.ErrConflict
+				}
+				if len(matches) == 1 {
+					if err := changedOne(tx.Model(&emailPoolEntryModel{}).
+						Where("id=? AND disabled=false AND reserved_until IS NULL", matches[0].ID).
+						Where("account_id=? OR (account_id=0 AND (status='unused' OR (health='review' AND used_for LIKE 'rebind:%')))", id).
+						Updates(map[string]any{"account_id": id, "status": "used", "health": "bound", "last_error": "", "used_at": now})); err != nil {
+						return err
+					}
+				}
+			} else if owner != "" {
 				if err := changedOne(tx.Model(&emailPoolEntryModel{}).Where("used_for=? AND email=? AND reserved_until>? AND account_id=0 AND status='used' AND health='reserved'", owner, normalizePoolEmail(email), now).
 					Updates(map[string]any{"account_id": id, "health": "bound", "reserved_until": nil})); err != nil {
 					return err
@@ -124,6 +146,12 @@ func (r *AccountRepository) CommitMuseBinding(ctx context.Context, expected acco
 // UpdateCredentialSession refreshes the stored session tokens/state of an
 // existing Muse account after re-login, keeping the same account ID and quota rows.
 func (r *AccountRepository) UpdateCredentialSession(ctx context.Context, expected account.Credential, encryptedAccess, encryptedRefresh string, expiresAt time.Time, encryptedState string) error {
+	return r.CommitMuseLogin(ctx, expected, encryptedAccess, encryptedRefresh, expiresAt, encryptedState, nil)
+}
+
+// CommitMuseLogin refreshes an existing account without changing its enabled
+// flag. A pool review must commit the binding, result and credentials together.
+func (r *AccountRepository) CommitMuseLogin(ctx context.Context, expected account.Credential, encryptedAccess, encryptedRefresh string, expiresAt time.Time, encryptedState string, review *account.MuseLoginReview) error {
 	id := expected.ID
 	if id == 0 {
 		return repository.ErrNotFound
@@ -143,10 +171,18 @@ func (r *AccountRepository) UpdateCredentialSession(ctx context.Context, expecte
 			return repository.ErrConflict
 		}
 		provider = row.Provider
-		if err := tx.Model(&accountModel{}).Where("id = ?", id).Updates(map[string]any{
+		updates := map[string]any{
 			"auth_status": "active", "reauth_marked_at": nil, "last_error": "", "failure_count": 0,
 			"cooldown_until": nil, "updated_at": now,
-		}).Error; err != nil {
+		}
+		if row.UserID != "" && row.Name == "muse-"+row.UserID && row.Email != "" {
+			updates["name"] = account.MuseEmailName(row.Email)
+		}
+		if review != nil && row.UserID == "" && review.VMID != "" {
+			expected.UserID = review.VMID
+			updates["user_id"], updates["identity_key"] = review.VMID, accountIdentity(expected)
+		}
+		if err := changedOne(tx.Model(&accountModel{}).Where("id=? AND updated_at=?", id, row.UpdatedAt).Updates(updates)); err != nil {
 			return err
 		}
 		var expiresPtr *time.Time
@@ -172,7 +208,21 @@ func (r *AccountRepository) UpdateCredentialSession(ctx context.Context, expecte
 		if result.RowsAffected != 1 {
 			return repository.ErrConflict
 		}
-		return nil
+		if review == nil {
+			return nil
+		}
+		if review.TaskID == "" || review.AdminID == 0 {
+			return repository.ErrConflict
+		}
+		if err := changedOne(tx.Model(&emailPoolEntryModel{}).
+			Where("kind IN ('gmail','domain') AND email=? AND account_id=? AND used_for=? AND status='used' AND health='reserved' AND reserved_until>?",
+				normalizePoolEmail(expected.Email), id, "register:"+review.TaskID, now).
+			Updates(map[string]any{"health": "bound", "reserved_until": nil, "last_error": ""})); err != nil {
+			return err
+		}
+		return updateMuseRecord(tx, review.AdminID, review.TaskID, account.MuseRecordUpdate{
+			Event: account.MuseRecordEvent{Step: "login_refreshed", At: now}, LoginOnly: true, Result: "success", AccountID: id,
+		})
 	})
 	if err != nil {
 		return err
@@ -221,12 +271,12 @@ func (r *AccountRepository) CommitMuseRegistration(ctx context.Context, value ac
 		}
 		id = result.ID
 		if err := changedOne(tx.Model(&emailPoolEntryModel{}).
-			Where("kind='gmail' AND email=? AND used_for=? AND status='used' AND health='reserved' AND reserved_until>?", normalizePoolEmail(value.Email), owner, time.Now().UTC()).
+			Where("(kind='gmail' OR (kind='domain' AND ?)) AND email=? AND account_id=0 AND used_for=? AND status='used' AND health='reserved' AND reserved_until>?", commit.LoginOnly, normalizePoolEmail(value.Email), owner, time.Now().UTC()).
 			Updates(map[string]any{"account_id": id, "health": "bound", "reserved_until": nil, "last_error": ""})); err != nil || commit.TaskID == "" {
 			return err
 		}
 		return updateMuseRecord(tx, commit.AdminID, commit.TaskID, account.MuseRecordUpdate{
-			Event: account.MuseRecordEvent{Step: "saved", At: commit.At}, AccountID: id, Result: commit.Result, GroupID: commit.GroupID, GroupName: commit.GroupName, Attempted: true,
+			Event: account.MuseRecordEvent{Step: "saved", At: commit.At}, LoginOnly: commit.LoginOnly, AccountID: id, Result: commit.Result, GroupID: commit.GroupID, GroupName: commit.GroupName, Attempted: true,
 		})
 	})
 	if err != nil {

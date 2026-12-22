@@ -1,10 +1,21 @@
 package account
 
 import (
+	"strings"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/egress"
 )
+
+// MuseEmailName keeps the full address in Email even for addresses
+// longer than the account display name column.
+func MuseEmailName(email string) string {
+	name := []rune(strings.TrimSpace(email))
+	if len(name) > 160 {
+		return string(name[:159]) + "…"
+	}
+	return string(name)
+}
 
 type MuseOutcome string
 
@@ -63,6 +74,7 @@ type MuseRegistrationSample struct {
 // MuseRegistrationRecord is private to one admin. The timeline contains
 // only local event codes and times, never provider messages or credentials.
 type MuseRegistrationRecord struct {
+	LoginOnly         bool
 	ID                string
 	AdminID           uint64
 	Batch             bool
@@ -96,6 +108,7 @@ type MuseRecordEvent struct {
 
 // MuseRegistrationCommit identifies the record that must be saved with the account.
 type MuseRegistrationCommit struct {
+	LoginOnly bool
 	AdminID   uint64
 	TaskID    string
 	GroupID   string
@@ -105,9 +118,13 @@ type MuseRegistrationCommit struct {
 }
 
 type MuseRecordUpdate struct {
-	GroupID   string
-	GroupName string
-	Attempted bool
+	// Only a terminal registration owning this reservation may settle it.
+	MailboxID      uint64
+	ReleaseMailbox bool
+	LoginOnly      bool
+	GroupID        string
+	GroupName      string
+	Attempted      bool
 	// Earlier contains only display events immediately preceding Event.
 	// Only Event may change the durable task state.
 	Earlier           []MuseRecordEvent
@@ -122,9 +139,17 @@ type MuseRecordUpdate struct {
 	Finish            bool
 }
 
+// MuseLoginReview binds the credential refresh to its reserved Gmail and task.
+type MuseLoginReview struct {
+	AdminID uint64
+	TaskID  string
+	VMID    string
+}
+
 // MuseBindingCommit is the atomic account and mailbox update following a
 // verified contact change. An empty credential pair preserves a legacy jar.
 type MuseBindingCommit struct {
+	SyncConfirmed                                      bool
 	OldEmail, NewEmail, Owner                          string
 	KeepOld                                            bool
 	EncryptedState, EncryptedPrimary, EncryptedRefresh string

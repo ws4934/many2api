@@ -11,6 +11,11 @@ describe("account identity labels", () => {
     assert.equal(accountDisplayName({ provider: "chatgpt", name: "chatgpt-cbb90abd", email: "gpt@example.test" }), "gpt@example.test");
     assert.equal(accountDisplayName({ provider: "other", name: "other-user-123", userId: "user-123456789", email: "user@example.test" }), "user@example.test");
   });
+  it("shows a Muse email instead of the old full workspace label, preserving custom names", () => {
+    const account = { provider: "muse", userId: "86226501-1731-4d01-844d-222233334444", email: "work@example.org" };
+    assert.equal(accountDisplayName({ ...account, name: "muse-" + account.userId }), account.email);
+    assert.equal(accountDisplayName({ ...account, name: "muse-team" }), "muse-team");
+  });
   it("uses linked email only when this account has none, including identities synchronized later", () => {
     const account = { ...consoleAccount, linkedAccounts: [{ id: "web1", provider: "grok_web", name: "Grok Web cbb90abd", email: "linked@example.test" }] };
     assert.equal(accountDisplayName(account), "linked@example.test");

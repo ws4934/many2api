@@ -1,6 +1,7 @@
 package relational
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -75,8 +76,38 @@ func (r *MuseTaskStore) FinishWithRecord(ctx context.Context, v account.AuthSess
 		if err := updateMuseTask(tx, v); err != nil {
 			return err
 		}
+		if change.MailboxID != 0 {
+			if !v.Finished || !change.Finish || recordID != v.ID {
+				return repository.ErrConflict
+			}
+			if err := settleRegistrationMailbox(tx, v.ID, change); err != nil {
+				return err
+			}
+		}
 		return updateMuseRecord(tx, v.AdminID, recordID, change)
 	})
+}
+
+// Match the exact reservation, not just the email. A late completion
+// cannot take an address away from a newer task or a live account.
+func settleRegistrationMailbox(tx *gorm.DB, id string, change account.MuseRecordUpdate) error {
+	now := time.Now().UTC()
+	claim := tx.Model(&emailPoolEntryModel{}).
+		Where("id=? AND kind IN ('gmail','domain') AND status='used' AND used_for=? AND health='reserved' AND reserved_until IS NOT NULL", change.MailboxID, "register:"+id)
+	if change.ReleaseMailbox {
+		values := freeMailbox(now)
+		switch change.ErrorCode {
+		case "authorization_failed":
+			values["health"], values["last_error"] = "invalid", change.ErrorCode
+		case "mailbox_unavailable":
+			values["health"], values["last_error"], values["retry_at"] = "cooldown", change.ErrorCode, now.Add(2*time.Minute)
+		}
+		result := unboundMailbox(claim.Session(&gorm.Session{})).Updates(values)
+		if result.Error != nil || result.RowsAffected != 0 {
+			return result.Error
+		}
+	}
+	return claim.Updates(endReview(now, cmp.Or(change.ErrorCode, change.Result, "interrupted"))).Error
 }
 
 func updateMuseTask(tx *gorm.DB, v account.AuthSession) error {
