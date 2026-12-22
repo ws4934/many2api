@@ -65,6 +65,8 @@ export type MuseBatchDTO = {
 export type InviteMode = "global" | "custom" | "none";
 type RegistrationTaskOptions = {
   proxyProfileId?: string;
+  autoRotateProxy?: boolean;
+  backupProxyIds?: string[];
   inviteMode?: InviteMode;
   inviteCodes?: string[];
 };
@@ -436,13 +438,13 @@ export type RegistrationRecord = MuseDiagnostic & {
   errorMessage?: string;
   createdAt: string;
   finishedAt?: string;
-  timeline?: { step: string; at: string; reason?: string; phases?: ConnectionPhase[] }[];
+  timeline?: { step: string; at: string; reason?: string; fromProxy?: string; toProxy?: string; phases?: ConnectionPhase[] }[];
 };
 
 const validRecord = hasShape({
   id: isString, email: isString, proxy: isString, batch: isBoolean, target: isOptional(isString), accountId: isOptional(isString),
   status: isOneOf(...recordStates), result: registrationResult, lastStep: isString, ...diagnosticFields, errorMessage: isOptional(isString),
-  createdAt: isString, finishedAt: isOptional(isString), timeline: isOptional(isArrayOf(hasShape({ step: isString, at: isString, reason: isOptional(isString), phases: isOptional(isConnectionPhases) }))),
+  createdAt: isString, finishedAt: isOptional(isString), timeline: isOptional(isArrayOf(hasShape({ step: isString, at: isString, reason: isOptional(isString), fromProxy: isOptional(isString), toProxy: isOptional(isString), phases: isOptional(isConnectionPhases) }))),
 });
 const decodeRecords = createPaginatedDecoder<RegistrationRecord>(validRecord);
 const decodeRecord = createValidatedDecoder<RegistrationRecord>("registration record", validRecord);

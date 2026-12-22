@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const modes = ["register", "rebind", "batch", "pool", "records", "stats"] as const;
 
+export const maxBackupProxies = 5;
 const selectionId = z.string().regex(/^[1-9]\d{0,18}$/);
 const taskId = z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/).nullable().catch(null);
 const inviteMode = z.enum(["global", "none", "custom"]).catch("global");
@@ -17,6 +18,8 @@ const rebindChoices = z.object({
 const view = z.object({
   mode: z.enum(modes).catch("register"),
   proxyProfileId: selectionId.catch(""),
+  autoRotateProxy: z.boolean().catch(false),
+  backupProxyIds: z.array(selectionId).max(maxBackupProxies).catch([]),
   poolId: selectionId.catch("auto"),
   rebindNodeId: selectionId.catch(""),
   rebindAccountId: selectionId.catch(""),
@@ -28,6 +31,9 @@ const view = z.object({
   batchInvite: inviteMode,
   sessionId: taskId,
   batchId: taskId,
+}).transform((data) => {
+  const backupProxyIds = data.proxyProfileId ? [...new Set(data.backupProxyIds)].filter((id) => id !== data.proxyProfileId) : [];
+  return { ...data, backupProxyIds, autoRotateProxy: data.autoRotateProxy && backupProxyIds.length > 0 };
 });
 
 export function parseRegistrationView(raw: string | null) {

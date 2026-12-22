@@ -114,6 +114,10 @@ function RecordDetails({ id }: { id: string }) {
                   event.step.includes("failed") ? "bg-red-500" : !record.finishedAt && "group-last:bg-primary")} />
                 <div className="min-w-0 flex-1">
                   <p className="text-sm leading-5">{t(`${ns}.step.${event.step}`)}</p>
+                  {event.fromProxy && event.toProxy && (
+                    <p className="break-words text-xs leading-5">{event.fromProxy} → {event.toProxy}</p>
+                  )}
+                  {event.step === "proxy_rotated" && <ConnectionPhases phases={event.phases} failed />}
                   {event.reason && <p className="text-xs leading-5 text-muted-foreground">{event.reason}</p>}
                   {record.errorCode && record.finishedAt && index === (record.timeline?.length ?? 0) - 1 && (
                     <code className="block break-all text-xs text-destructive">{record.errorCode}</code>

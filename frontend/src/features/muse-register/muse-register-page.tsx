@@ -24,7 +24,7 @@ import { BatchPanel, SessionDetails } from "./task-progress";
 import { RegistrationRecords } from "./registration-records";
 import { RegistrationStats } from "./registration-stats";
 import { MuseEmailPoolPanel } from "./email-pool";
-import { RegistrationProxy, RebindEgressNode } from "./task-route";
+import { BackupProxies, RegistrationProxy, RebindEgressNode } from "./task-route";
 import { availableGmailQuery, privateMutation, stateLabel } from "./queries";
 import { UpstreamButton } from "./upstream-response";
 import { museFailure, type MuseDiagnostic, cancelMuseBatch, cancelMuseRegistration, getMuseBatch, getMuseRegistration, getMuseRegistrationOptions, useOmniMailDomains, resendMuseRegistrationOTP, startMuseBatch, startMuseRebind, startMuseRegistration, submitMuseRegistrationOTP, type InviteMode, type MuseBatchDTO, type MuseRegistrationSessionDTO } from "@/features/muse-register/muse-register-api";
@@ -94,7 +94,13 @@ export function MuseRegisterPage() {
     ? invites.text.split(/[\n,;]+/).map((code) => code.trim()).filter(Boolean)
     : undefined;
   const [proxyProfileId, setProxyProfileId] = useState(saved.proxyProfileId);
-  const taskOptions = { inviteMode: invites.mode, inviteCodes, proxyProfileId: proxyProfileId || "0" };
+  const [autoRotateProxy, setAutoRotateProxy] = useState(saved.autoRotateProxy);
+  const [backupProxyIds, setBackupProxyIds] = useState(saved.backupProxyIds);
+  const needsBackup = mode !== "rebind" && autoRotateProxy && backupProxyIds.length === 0;
+  const taskOptions = {
+    inviteMode: invites.mode, inviteCodes, proxyProfileId: proxyProfileId || "0",
+    autoRotateProxy, backupProxyIds: autoRotateProxy ? backupProxyIds : undefined,
+  };
   const inviteCount = optionsQuery.data?.inviteCodeCount;
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
@@ -147,7 +153,7 @@ export function MuseRegisterPage() {
   const batch = unavailable(batchQuery.error) ? null : batchQuery.data ?? lastBatch;
 
   const view = serializeRegistrationView({
-    mode, proxyProfileId, poolId, rebindAccountId, rebindNodeId, rebindDraft, followUpDraft, autoRebind, usePool,
+    mode, proxyProfileId, autoRotateProxy, backupProxyIds, poolId, rebindAccountId, rebindNodeId, rebindDraft, followUpDraft, autoRebind, usePool,
     registerInvite: inviteDrafts.register.mode, batchInvite: inviteDrafts.batch.mode,
     sessionId: expired ? null : sessionId,
     batchId: unavailable(batchQuery.error) ? null : batchId,
@@ -262,7 +268,7 @@ export function MuseRegisterPage() {
   }
 
   const handleStart = () => {
-    if (cannotRegister) return;
+    if (cannotRegister || needsBackup) return;
     if (autoRebind && rebind.provider === "manual" && !rebindInput.newEmail) {
       toast.error(t("museRegister.newEmailRequired"));
       return;
@@ -298,6 +304,7 @@ export function MuseRegisterPage() {
   };
 
   const handleStartBatch = () => {
+    if (needsBackup) return;
     if (usePool) {
       batchStartMutation.mutate({ lines: [], usePool: true, ...taskOptions }, { onSettled: batchStartMutation.reset });
       return;
@@ -309,6 +316,10 @@ export function MuseRegisterPage() {
     batchStartMutation.mutate({ lines, ...taskOptions }, { onSettled: batchStartMutation.reset });
   };
 
+  const backupOptions = proxyProfileId && (
+    <BackupProxies primary={proxyProfileId} enabled={autoRotateProxy} onEnabledChange={setAutoRotateProxy}
+      ids={backupProxyIds} onChange={setBackupProxyIds} />
+  );
   const statusError = sessionQuery.error instanceof ApiError && sessionQuery.error.status === 403
     ? t("apiErrors.museRegistrationForbidden")
     : sessionQuery.error instanceof ApiError && sessionQuery.error.status === 401
@@ -392,7 +403,14 @@ export function MuseRegisterPage() {
                 ) : null}
               </>
             ) : null}
-            {(mode === "register" || mode === "batch") && <RegistrationProxy value={proxyProfileId} onChange={setProxyProfileId} />}
+            {(mode === "register" || mode === "batch") && (
+              <RegistrationProxy value={proxyProfileId} onChange={(id) => {
+                if (id === proxyProfileId) return;
+                setProxyProfileId(id);
+                setBackupProxyIds([]);
+                setAutoRotateProxy(false);
+              }} />
+            )}
             {mode === "register" && !busy && (
               <div className="-mt-1 flex items-center gap-2 text-xs text-muted-foreground sm:col-span-2">
                 {registrationPool.isError ? <><span role="alert">{t("museRegister.poolFailed")}</span>
@@ -404,6 +422,7 @@ export function MuseRegisterPage() {
             )}
             {mode === "register" ? (
               <>
+                {backupOptions}
                 <div className="sm:col-span-2 rounded-lg border border-border/70 bg-secondary/15 p-3">
                   <div className="flex items-center gap-3">
                     <Switch id="muse-auto-rebind" checked={autoRebind} onCheckedChange={setAutoRebind} />
@@ -452,9 +471,10 @@ export function MuseRegisterPage() {
                 autoComplete="off" placeholder={t("museRegister.invitePlaceholder")} value={invites.text}
                 onChange={(event) => setInvites({ mode: "custom", text: event.target.value })} />
             )}
+            {mode === "batch" && backupOptions}
           </fieldset>
           <div className="mt-4 flex flex-wrap items-center gap-2">
-            <Button onClick={mode === "batch" ? handleStartBatch : mode === "rebind" ? handleStartRebind : handleStart} disabled={busy || invalidDomain || inviteCodes?.length === 0 || (mode === "register" && cannotRegister)}>
+            <Button onClick={mode === "batch" ? handleStartBatch : mode === "rebind" ? handleStartRebind : handleStart} disabled={busy || invalidDomain || needsBackup || inviteCodes?.length === 0 || (mode === "register" && cannotRegister)}>
               {starting ? <Spinner /> : <Send />}
               {mode === "batch" ? t("museRegister.startBatch") : mode === "rebind" ? t("museRegister.startRebind") : t("museRegister.start")}
             </Button>

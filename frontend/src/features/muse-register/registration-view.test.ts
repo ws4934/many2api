@@ -7,7 +7,7 @@ test("restore selections and task references without persisting form secrets", (
   const marker = "sensitive-test-data";
   const draft = { provider: "omnimail" as const, country: "SG", domain: "example.org", deleteOld: true, email: marker, mailbox: marker };
   const input = {
-    mode: "batch" as const, proxyProfileId: "9", poolId: "7", rebindNodeId: "10", rebindAccountId: "19",
+    mode: "batch" as const, proxyProfileId: "9", autoRotateProxy: true, backupProxyIds: ["3", "4"], poolId: "7", rebindNodeId: "10", rebindAccountId: "19",
     followUpDraft: draft, rebindDraft: { ...draft, domain: "" }, autoRebind: true, usePool: true,
     registerInvite: "none" as const, batchInvite: "custom" as const, sessionId: "session-1", batchId: "batch-2",
     otp: marker, batchLines: marker, inviteCodes: [marker], url: marker, firstName: marker, dateOfBirth: marker,
@@ -17,6 +17,8 @@ test("restore selections and task references without persisting form secrets", (
   const saved = parseRegistrationView(serialized);
   assert.equal(saved.mode, "batch");
   assert.equal(saved.proxyProfileId, "9");
+  assert.equal(saved.autoRotateProxy, true);
+  assert.deepEqual(saved.backupProxyIds, ["3", "4"]);
   assert.equal(saved.sessionId, "session-1");
   assert.equal(saved.batchId, "batch-2");
   assert.equal(saved.poolId, "7");
@@ -27,10 +29,24 @@ test("restore selections and task references without persisting form secrets", (
 test("invalid storage and untrusted ids cannot start an operation or change the request path", () => {
   const defaults = parseRegistrationView(null);
   assert.equal(defaults.autoRebind, false);
+  assert.equal(defaults.autoRotateProxy, false);
   assert.equal(defaults.poolId, "auto");
   assert.equal(defaults.mode, "register");
   assert.equal(defaults.registerInvite, "global");
   for (const raw of ["{", "null", "[]", '{"mode":"invalid","sessionId":"..","batchId":"a/b","poolId":0}']) {
     assert.deepEqual(parseRegistrationView(raw), defaults);
   }
+});
+
+test("direct and legacy selections cannot opt into unrelated proxy profiles", () => {
+  const direct = parseRegistrationView(JSON.stringify({ autoRotateProxy: true, backupProxyIds: ["3"] }));
+  assert.equal(direct.autoRotateProxy, false);
+  assert.deepEqual(direct.backupProxyIds, []);
+  const legacy = parseRegistrationView(JSON.stringify({ proxyProfileId: "9", autoRotateProxy: true }));
+  assert.equal(legacy.autoRotateProxy, false);
+  const cleaned = parseRegistrationView(JSON.stringify({ proxyProfileId: "9", autoRotateProxy: true, backupProxyIds: ["9", "4", "4", "6"] }));
+  assert.deepEqual(cleaned.backupProxyIds, ["4", "6"]);
+  const malformed = parseRegistrationView(JSON.stringify({ proxyProfileId: "9", autoRotateProxy: true, backupProxyIds: ["../secret"] }));
+  assert.equal(malformed.autoRotateProxy, false);
+  assert.deepEqual(malformed.backupProxyIds, []);
 });

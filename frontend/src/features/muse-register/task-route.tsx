@@ -1,11 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
+import { X } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { EgressProxyProfiles, ProxyProfilePicker } from "@/features/settings/egress-proxy-profiles";
 import { listEgressNodes } from "@/features/settings/settings-api";
+import { maxBackupProxies } from "./registration-view";
 
 export function RegistrationProxy({ value, onChange }: { value: string; onChange: (id: string) => void }) {
   const { t } = useTranslation();
@@ -28,6 +31,56 @@ export function RegistrationProxy({ value, onChange }: { value: string; onChange
             setLibrary(null);
           }
         }} />}
+    </div>
+  );
+}
+
+export function BackupProxies({ primary, enabled, onEnabledChange, ids, onChange }: {
+  primary: string; enabled: boolean; onEnabledChange: (value: boolean) => void;
+  ids: string[]; onChange: (ids: string[]) => void;
+}) {
+  const { t } = useTranslation();
+  const [creating, setCreating] = useState<number | null>(null);
+  const select = (index: number, id: string) => {
+    if (id && (id === primary || ids.includes(id))) return;
+    const next = [...ids];
+    if (id) next[index] = id;
+    else next.splice(index, 1);
+    onChange(next);
+  };
+  return (
+    <div className="grid min-w-0 gap-3 rounded-lg border border-border/70 bg-secondary/15 p-3 sm:col-span-2 sm:grid-cols-2">
+      <div>
+        <div className="flex items-center gap-3">
+          <Switch id="muse-backup-enabled" checked={enabled} onCheckedChange={onEnabledChange} />
+          <Label htmlFor="muse-backup-enabled">{t("museRegister.autoRotateProxy")}</Label>
+        </div>
+        {enabled && <p className="mt-1.5 text-xs leading-5 text-muted-foreground">{t("museRegister.autoRotateProxyHelp")}</p>}
+      </div>
+      {enabled && (
+        <div className="min-w-0 space-y-2">
+          {ids.map((id, i) => (
+            <div key={id} className="flex items-center gap-2">
+              <span className="text-xs tabular-nums text-muted-foreground">{i + 1}</span>
+              <div className="min-w-0 flex-1">
+                <ProxyProfilePicker id={`muse-backup-${id}`} usage="task" value={id}
+                  emptyLabel={t("museRegister.removeBackup")} disabledIds={[primary, ...ids.filter((v) => v !== id)]}
+                  onChange={(next) => select(i, next)} onCreate={() => setCreating(i)} />
+              </div>
+              <Button type="button" size="icon" variant="ghost" className="size-7" aria-label={t("museRegister.removeBackup") + " " + (i + 1)}
+                onClick={() => select(i, "")}><X /></Button>
+            </div>
+          ))}
+          {ids.length < maxBackupProxies && (
+            <ProxyProfilePicker id="muse-add-backup" usage="task" value="" disabledIds={[primary, ...ids]}
+              emptyLabel={t(ids.length ? "museRegister.addBackup" : "museRegister.selectBackup")}
+              onChange={(next) => select(ids.length, next)} onCreate={() => setCreating(ids.length)} />
+          )}
+        </div>
+      )}
+      {creating !== null && <EgressProxyProfiles open startCreating
+        onOpenChange={(open) => { if (!open) setCreating(null); }}
+        onCreated={(profile) => { select(creating, profile.id); setCreating(null); }} />}
     </div>
   );
 }

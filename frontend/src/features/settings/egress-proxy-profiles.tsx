@@ -234,6 +234,7 @@ function ProbeResult({ result }: { result: ProfileProbe }) {
 }
 
 type ProxyProfilePickerProps = {
+  disabledIds?: readonly string[];
   id: string;
   emptyLabel: string;
   usage: "node" | "task";
@@ -242,7 +243,7 @@ type ProxyProfilePickerProps = {
   onCreate: () => void;
 };
 
-export function ProxyProfilePicker({ id, emptyLabel, usage, value, onChange, onCreate }: ProxyProfilePickerProps) {
+export function ProxyProfilePicker({ id, emptyLabel, usage, value, onChange, onCreate, disabledIds }: ProxyProfilePickerProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -295,7 +296,7 @@ export function ProxyProfilePicker({ id, emptyLabel, usage, value, onChange, onC
           {profiles.isPending ? <div className="flex min-h-16 items-center justify-center"><Spinner /></div> : null}
           {profiles.isError ? <p className="p-3 text-center text-xs text-destructive">{profiles.error.message}</p> : null}
           {!profiles.isPending && !profiles.isError && profiles.data?.items.length === 0 ? <p className="p-3 text-center text-xs text-muted-foreground">{t("egressProxyProfiles.noMatches")}</p> : null}
-          {profiles.data?.items.map((profile) => <button key={profile.id} type="button" role="option" aria-selected={value === profile.id} className={cn("flex min-h-11 w-full items-center gap-2 rounded-md px-2 text-left hover:bg-accent", value === profile.id && "bg-accent/60")} onClick={() => choose(profile.id)}>
+          {profiles.data?.items.map((profile) => <button key={profile.id} type="button" role="option" disabled={disabledIds?.includes(profile.id)} aria-selected={value === profile.id} className={cn("flex disabled:opacity-40 disabled:cursor-not-allowed min-h-11 w-full items-center gap-2 rounded-md px-2 text-left hover:bg-accent", value === profile.id && "bg-accent/60")} onClick={() => choose(profile.id)}>
             <Check className={cn("size-3.5 shrink-0", value !== profile.id && "invisible")} />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-xs font-medium">{profile.name}</span>
