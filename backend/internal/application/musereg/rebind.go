@@ -137,148 +137,23 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 		_ = emailProv.Close()
 		return SessionView{}, err
 	}
-	progress := s.batchProgress(adminID, input.recordID)
-	reg.Progress = progress.step
-	failStart := func(err error) error {
-		_ = emailProv.Close()
-		failure := classifyProviderFailure(err, "muse_rebind_failed")
-		s.logger.Warn("muse_rebind_start_failed", "task_id", sessionID, "error_code", failure.code, "reason", failure.Error(), "phases", failure.phases)
-		return failure
-	}
-	// Generating an address can consume an external mailbox. Verify the
-	// source first. For an explicit address, check availability and inbox
-	// access before making any Accounts Center request.
-	var ready *museregister.RebindPreparation
-	if newEmailIn == "" {
-		ready, err = registrar.PrepareRebind(ctx, reg, oldEmail, discardProviderLog)
-		progress.flush()
-		if err != nil {
-			return SessionView{}, failStart(err)
-		}
-	}
-	prepared, err := emailProv.Prepare(ctx, newEmailIn, input.Mailbox, "rebind:"+sessionID)
-	if err != nil {
-		_ = emailProv.Close()
-		if errors.Is(err, emailprovider.ErrDomainUnavailable) {
-			return SessionView{}, invalid("rebind_domain_unavailable")
-		}
-		if errors.Is(err, emailprovider.ErrNoActiveDomains) {
-			return SessionView{}, invalid("rebind_no_domains")
-		}
-		if providerName == "omnimail" && newEmailIn == "" {
-			return SessionView{}, invalid("rebind_create_mailbox")
-		}
-		return SessionView{}, &StartFailure{code: "rebind_prepare_mailbox"}
-	}
-	owner := ""
-	if s.pool != nil {
-		owner = "rebind:" + sessionID
-		if !emailProv.SupportsAutoOTP() {
-			reserved, err := s.pool.ReserveIfPooled(ctx, prepared.Email, owner)
-			if err != nil {
-				_ = emailProv.Close()
-				if errors.Is(err, repository.ErrConflict) {
-					return SessionView{}, invalid("rebind_target_occupied")
-				}
-				return SessionView{}, &StartFailure{code: "muse_reservation_failed"}
-			}
-			if !reserved {
-				owner = ""
-			}
-		}
-	}
-	started := false
-	defer func() {
-		if started || owner == "" {
-			return
-		}
-		if reg.OTPSendAttempted {
-			_ = s.settle(owner, emailpool.Review, 0, "delivery_uncertain")
-		} else {
-			_ = s.settle(owner, emailpool.Available, 0, "")
-		}
-	}()
-	if strings.EqualFold(prepared.Email, oldEmail) {
-		_ = emailProv.Close()
-		return SessionView{}, invalid("rebind_same_email")
-	}
-	var baseline map[string]struct{}
-	var since time.Time
-	if emailProv.SupportsAutoOTP() {
-		since = time.Now().Add(-5 * time.Second)
-		baseline, err = emailProv.Baseline(ctx, prepared.Email, prepared.Mailbox)
-		if err != nil {
-			_ = emailProv.Close()
-			return SessionView{}, &StartFailure{code: "rebind_read_mailbox"}
-		}
-	}
-	if input.recordID != "" {
-		target, err := s.cipher.Encrypt(prepared.Email)
-		if err != nil {
-			_ = emailProv.Close()
-			return SessionView{}, err
-		}
-		s.trace(adminID, input.recordID, "target_ready", accountdomain.MuseRecordUpdate{EncryptedTarget: target})
-	}
-	reg.Mailbox = prepared.Mailbox
-	reg.Email = prepared.Email
-	reg.EmailProvider = emailProv.Name()
-	country := strings.TrimSpace(input.Country)
-	if country == "" {
-		country = region
-	}
-	payload := &sessionPayload{
-		RecordID: input.recordID, Reservation: owner, Baseline: baseline, Since: since,
-		Kind: "rebind", AccountID: input.AccountID, RebindOldEmail: oldEmail,
-		Reg: reg, Status: "starting", EmailProvider: emailProv.Name(),
-		CreatedAt: s.now(),
-	}
-	if owner != "" {
-		if err := s.pool.ProtectReservation(ctx, owner, s.now().Add(cfg.SessionTTL+preflightTTLBuffer)); err != nil {
-			_ = emailProv.Close()
-			return SessionView{}, &StartFailure{code: "muse_reservation_failed"}
-		}
-	}
-	if ready != nil {
-		err = ready.Send(ctx, prepared.Email, country)
-	} else {
-		err = registrar.StartRebind(ctx, reg, oldEmail, prepared.Email, country, discardProviderLog)
-	}
-	progress.flush()
-	if err != nil {
-		return SessionView{}, failStart(err)
-	}
-	reg.ACS.KeepOld = input.keepOld()
-	expected := snapshotCredential(credential)
-	payload.ExpectedCredential = &expected
-	payload.Status = "awaiting_otp"
-	if emailProv.SupportsAutoOTP() {
-		payload.Status = "auto_waiting"
-	}
+	// A registration follow-up already has a durable parent worker. Only
+	// standalone starts need their own early task and cancellation handle.
 	now := s.now()
-	session := accountdomain.AuthSession{TaskType: "rebind",
-		ID: sessionID, Provider: accountdomain.ProviderMuse, AdminID: adminID, Kind: sessionKind,
-		Interval: 2 * time.Second, NextPollAt: now.Add(2 * time.Second), ExpiresAt: now.Add(cfg.SessionTTL).Truncate(time.Microsecond),
+	plan := &rebindStart{
+		session: accountdomain.AuthSession{TaskType: "rebind", ID: sessionID, Provider: accountdomain.ProviderMuse,
+			AdminID: adminID, Kind: sessionKind, Interval: 2 * time.Second, NextPollAt: now.Add(2 * time.Second),
+			ExpiresAt: now.Add(cfg.SessionTTL).Truncate(time.Microsecond)},
+		payload: &sessionPayload{Kind: "rebind", RecordID: input.recordID, AccountID: input.AccountID, RebindOldEmail: oldEmail,
+			Reg: &museregister.RegistrationState{ID: sessionID, Email: newEmailIn}, Status: "starting", EmailProvider: emailProv.Name(), CreatedAt: now},
+		cfg: cfg, registrar: registrar, reg: reg, inbox: emailProv, expected: snapshotCredential(credential),
+		keepOld: input.keepOld(), country: cmp.Or(strings.TrimSpace(input.Country), region), mailbox: input.Mailbox,
+		async: input.AsyncStart && input.recordID == "",
 	}
-	payload.Deadline = now.Add(min(cfg.OTPTimeout, cfg.SessionTTL))
-	if err := s.createSession(ctx, session, payload); err != nil {
-		_ = emailProv.Close()
-		return SessionView{}, err
+	if plan.async {
+		return s.queueRebind(ctx, plan)
 	}
-	started = true
-	s.trace(adminID, input.recordID, "rebind_waiting", accountdomain.MuseRecordUpdate{ExpiresAt: session.ExpiresAt})
-	s.mu.Lock()
-	s.active[sessionID] = struct{}{}
-	s.mu.Unlock()
-	if emailProv.SupportsAutoOTP() {
-		s.mu.Lock()
-		s.providers[sessionID] = emailProv
-		s.mu.Unlock()
-		s.startAutoWorker(sessionID, adminID, emailProv)
-	} else {
-		_ = emailProv.Close()
-	}
-	return s.view(session, payload), nil
+	return s.dispatchRebind(ctx, plan)
 }
 
 func (input RebindInput) keepOld() bool {

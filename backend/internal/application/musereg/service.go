@@ -122,6 +122,7 @@ type InviteRedeemView struct {
 }
 
 type RebindInput struct {
+	AsyncStart           bool  `json:"asyncStart,omitempty"`
 	DeleteOld            *bool `json:"deleteOld,omitempty"`
 	LegacyDeleteOld      *bool `json:"delete_old,omitempty"`
 	recordID             string

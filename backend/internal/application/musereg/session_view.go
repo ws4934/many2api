@@ -205,6 +205,9 @@ func (p *sessionPayload) stripPrivateData() {
 
 func (p *sessionPayload) recordEvent() {
 	state := p.Status
+	if state == "starting" && p.Kind == "rebind" {
+		state = "rebind_starting"
+	}
 	if state == "done" && p.RegistrationResult != "" && p.RegistrationResult != "success" {
 		state = p.RegistrationResult
 	}
