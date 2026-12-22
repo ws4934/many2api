@@ -5,9 +5,10 @@ import { Spinner } from "@/components/ui/spinner";
 import type { MuseRegistrationSessionDTO } from "./muse-register-api";
 import { UpstreamButton } from "./upstream-response";
 
-export function MetaAccountChoice({ session, busy, onSelect, onCancel }: {
-  session: MuseRegistrationSessionDTO;
+export function MetaAccountChoice({ session, busy, onSelect, onCancel, cancelLabel }: {
+  session: Pick<MuseRegistrationSessionDTO, "metaAccounts" | "email" | "upstream">;
   busy: boolean;
+  cancelLabel?: string;
   onSelect: (id: string) => void;
   onCancel: () => void;
 }) {
@@ -35,7 +36,7 @@ export function MetaAccountChoice({ session, busy, onSelect, onCancel }: {
       ))}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <UpstreamButton diagnostic={session} />
-        <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={busy}>{t("common.cancel")}</Button>
+        <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={busy}>{cancelLabel ?? t("common.cancel")}</Button>
       </div>
     </section>
   );

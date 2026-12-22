@@ -30,6 +30,8 @@ const view = z.object({
   registerInvite: inviteMode,
   batchInvite: inviteMode,
   sessionId: taskId,
+  loginSessionId: taskId.optional(),
+  rebindSessionId: taskId.optional(),
   batchId: taskId,
 }).transform((data) => {
   const backupProxyIds = data.proxyProfileId ? [...new Set(data.backupProxyIds)].filter((id) => id !== data.proxyProfileId) : [];
@@ -49,4 +51,15 @@ export function parseRegistrationView(raw: string | null) {
 
 export function serializeRegistrationView(input: z.input<typeof view>) {
   return JSON.stringify(view.parse(input));
+}
+
+// Older preferences had one task reference shared by all tabs.
+export function restoreTaskIds(saved: ReturnType<typeof parseRegistrationView>) {
+  const legacy = saved.loginSessionId === undefined && saved.rebindSessionId === undefined;
+  const slot = legacy && (saved.mode === "login" || saved.mode === "rebind") ? saved.mode : "register";
+  return {
+    register: slot === "register" ? saved.sessionId : null,
+    login: slot === "login" ? saved.sessionId : saved.loginSessionId ?? null,
+    rebind: slot === "rebind" ? saved.sessionId : saved.rebindSessionId ?? null,
+  };
 }

@@ -1,3 +1,4 @@
+import { canAct } from "./task-actions";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LogIn, MailCheck, Send, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -60,6 +61,7 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck }: {
   useEffect(() => {
     if (done) {
       void queryClient.invalidateQueries({ queryKey: ["accounts"] });
+      void queryClient.invalidateQueries({ queryKey: ["muse-email-pool"] });
     }
   }, [done, queryClient]);
 
@@ -144,7 +146,7 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck }: {
               </div>
               {session.startup && <StartupProgress timing={session.startup} />}
               {pendingAccess && <p role="status" className="text-xs text-amber-700 dark:text-amber-400">{t("museRegister.boundPending")}</p>}
-              {session.state === "awaiting_account_selection" && (
+              {canAct(session, "select_account") && (
                 <MetaAccountChoice session={session} busy={busy}
                   onSelect={(metaAccountId) => otpMutation.mutate({ metaAccountId }, { onSettled: otpMutation.reset })}
                   onCancel={() => cancelMutation.mutate()} />
@@ -153,11 +155,11 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck }: {
                 <p className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />{t("accounts.muse.loginAutoWaiting")}</p>
               ) : null}
               {session.manualFallback && <p role="status" className="text-xs text-muted-foreground">{session.manualReason && session.manualReason + " · "}{t("museRegister.manualFallback")}</p>}
-              {session.state === "awaiting_otp" ? (
+              {session.state === "awaiting_otp" && canAct(session, "submit_otp") ? (
                 <div className="flex flex-wrap gap-2">
                   <Input className="min-w-28 flex-1" autoComplete="off" aria-label={t("museRegister.otpLabel")} disabled={busy} value={otp} onChange={(event) => setOtp(event.target.value.replace(/[^0-9]/g, "").slice(0, 8))} placeholder={t("museRegister.otpPlaceholder")} onKeyDown={(event) => { if (!busy && event.key === "Enter" && otp.trim()) otpMutation.mutate(otp.trim(), { onSettled: otpMutation.reset }); }} />
                   <Button onClick={() => otpMutation.mutate(otp.trim(), { onSettled: otpMutation.reset })} disabled={busy || !otp.trim()}>{otpMutation.isPending ? <Spinner /> : <Send />}{t("museRegister.submitOtp")}</Button>
-                  <Button variant="outline" onClick={() => resendMutation.mutate()} disabled={busy}>{t("museRegister.resend")}</Button>
+                  <Button variant="outline" onClick={() => resendMutation.mutate()} disabled={busy || !canAct(session, "resend")}>{t("museRegister.resend")}</Button>
                 </div>
               ) : null}
               {session.errorMessage ? <><p className="text-xs text-destructive">{session.errorMessage}</p><UpstreamButton diagnostic={session} /></> : null}
@@ -171,7 +173,7 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck }: {
           ) : null}
         </div>
         <DialogFooter>
-          {active && session?.state !== "awaiting_account_selection" ? <Button variant="outline" onClick={() => cancelMutation.mutate()} disabled={busy || session?.state === "sending_otp" || session?.state === "confirming"}><XCircle />{t("museRegister.cancel")}</Button> : null}
+          {active && session && !canAct(session, "select_account") && canAct(session, "cancel") ? <Button variant="outline" onClick={() => cancelMutation.mutate()} disabled={busy}><XCircle />{t("museRegister.cancel")}</Button> : null}
           <Button variant="outline" onClick={onClose}>{t("common.close")}</Button>
           {done && onCheck && session.result?.accountId === Number(accountId) && <Button onClick={onCheck}>
             <MailCheck />{t("accounts.muse.checkBinding")}

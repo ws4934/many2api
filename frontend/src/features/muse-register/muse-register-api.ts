@@ -39,7 +39,12 @@ export function museFailure(error: unknown): MuseDiagnostic | undefined {
   }
 }
 
-export type MuseBatchItemDTO = MuseDiagnostic & {
+type TaskPrompt = MuseDiagnostic & {
+  actions?: string[];
+  metaAccounts?: { id: string; profiles: { name: string; platform: string }[] }[];
+};
+
+export type MuseBatchItemDTO = TaskPrompt & {
   manualReason?: string;
   registrationResult?: RegistrationResult;
   index: number;
@@ -56,6 +61,8 @@ export type MuseBatchDTO = {
   state: string;
   total: number;
   completed: number;
+  waitingAccess?: number;
+  cancelled?: number;
   succeeded: number;
   failed: number;
   createdAt: string;
@@ -121,8 +128,7 @@ export type StartupTiming = {
   sent: boolean;
 };
 
-export type MuseRegistrationSessionDTO = MuseDiagnostic & {
-  metaAccounts?: { id: string; profiles: { name: string; platform: string }[] }[];
+export type MuseRegistrationSessionDTO = TaskPrompt & {
   bindingReview?: boolean;
   startup?: StartupTiming;
   manualReason?: string;
@@ -217,10 +223,15 @@ const resultValidator = hasShape({
   boundEmail: isOptional(isString),
 });
 
-const decodeSession = createObjectDecoder<MuseRegistrationSessionDTO>("muse registration session", {
+const promptFields = {
+  actions: isOptional(isArrayOf(isString)),
   metaAccounts: isOptional(isArrayOf(hasShape({
     id: isString, profiles: isArrayOf(hasShape({ name: isString, platform: isString })),
   }))),
+};
+
+const decodeSession = createObjectDecoder<MuseRegistrationSessionDTO>("muse registration session", {
+  ...promptFields,
   bindingReview: isOptional(isBoolean),
   startup: isOptional(hasShape({
     dispatchPending: isOptional(isBoolean),
@@ -244,11 +255,13 @@ const decodeSession = createObjectDecoder<MuseRegistrationSessionDTO>("muse regi
 });
 
 const batchItemValidator = hasShape({
+  ...promptFields,
   registrationResult, index: isNumber, email: isString, provider: isString, state: isString,
   sessionId: isOptional(isString), result: isOptional(resultValidator),
   ...diagnosticFields, manualReason: isOptional(isString), errorMessage: isOptional(isString),
 });
 const decodeBatch = createObjectDecoder<MuseBatchDTO>("muse batch", {
+  waitingAccess: isOptional(isNumber), cancelled: isOptional(isNumber),
   id: isString, state: isString, total: isNumber, completed: isNumber, succeeded: isNumber, failed: isNumber,
   createdAt: isString, updatedAt: isString, items: isArrayOf(batchItemValidator),
 });

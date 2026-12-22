@@ -1,3 +1,4 @@
+import { canAct } from "./task-actions";
 import { useMutation } from "@tanstack/react-query";
 import { MetaAccountChoice } from "./meta-account-choice";
 import { StartupProgress } from "./startup-progress";
@@ -14,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
-import { submitMuseRegistrationOTP, type MuseBatchDTO, type MuseRegistrationSessionDTO } from "@/features/muse-register/muse-register-api";
+import { cancelMuseRegistration, continueMuseRegistrationLogin, selectMuseAccount, submitMuseRegistrationOTP, type MuseBatchItemDTO, type MuseBatchDTO, type MuseRegistrationSessionDTO } from "@/features/muse-register/muse-register-api";
 
 export function BatchPanel({ batch, error, fetching, cancelling, onCancel, onRefresh }: {
   batch: MuseBatchDTO | null; error: string; fetching: boolean; cancelling: boolean; onRefresh?: () => void; onCancel: () => void;
@@ -29,7 +30,12 @@ export function BatchPanel({ batch, error, fetching, cancelling, onCancel, onRef
       {!batch && onRefresh && <Button variant="outline" size="sm" onClick={onCancel} disabled={cancelling}>{t("museRegister.cancel")}</Button>}
     </div>
   );
-  if (!batch) return warning || null;
+  if (!batch) return (
+    <section className="min-w-0 rounded-xl border border-border/70 bg-card p-4">
+      <h2 className="mb-3 flex items-center gap-2 text-sm font-medium"><RefreshCw className="size-4" />{t("museRegister.batchStatus")}</h2>
+      {warning || <p className="py-10 text-center text-sm text-muted-foreground">{t(fetching ? "common.loading" : "museRegister.empty")}</p>}
+    </section>
+  );
   const running = batch.state === "running";
   return (
     <section className="min-w-0 rounded-xl border border-border/70 bg-card p-4">
@@ -38,10 +44,13 @@ export function BatchPanel({ batch, error, fetching, cancelling, onCancel, onRef
         <RefreshCw className="h-4 w-4 text-primary" />
         <h2 className="text-sm font-medium">{t("museRegister.batchStatus")}</h2>
         <Badge variant={batch.state === "failed" ? "destructive" : batch.state === "done" ? "default" : batch.state === "cancelled" ? "outline" : "secondary"}>{stateLabel(batch.state, t)}</Badge>
-        <span className="text-xs text-muted-foreground">{t("museRegister.batchProgress", { completed: batch.completed, total: batch.total, succeeded: batch.succeeded, failed: batch.failed })}</span>
         {fetching && running ? <Spinner className="ml-auto" /> : null}
-        {running ? <Button variant="outline" size="sm" className="ml-auto" onClick={onCancel} disabled={cancelling}><XCircle />{t("museRegister.cancel")}</Button> : null}
+        {running ? <Button variant="outline" size="sm" className="ml-auto" onClick={onCancel} disabled={cancelling}><XCircle />{t("museRegister.cancelBatch")}</Button> : null}
       </div>
+      <p className="mb-3 text-xs leading-5 text-muted-foreground">{t("museRegister.batchProgress", {
+        completed: batch.completed, total: batch.total, succeeded: batch.succeeded, failed: batch.failed,
+        waiting: batch.waitingAccess ?? 0, cancelled: batch.cancelled ?? 0,
+      })}</p>
       <div className="space-y-2">
         {batch.items.map((item) => (
           <div key={`${item.index}-${item.email}`} className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-border/60 bg-secondary/15 px-3 py-2 text-xs">
@@ -53,14 +62,61 @@ export function BatchPanel({ batch, error, fetching, cancelling, onCancel, onRef
             </Badge>
             {item.result?.accountId ? <span className="text-muted-foreground">#{item.result.accountId}</span> : null}
             {item.manualReason && <span className="text-xs text-muted-foreground">{item.manualReason}</span>}
-            {running && item.state === "awaiting_otp" && item.sessionId && (
+            {running && item.state === "awaiting_otp" && item.sessionId && item.actions?.includes("submit_otp") && (
               <BatchManualCode key={item.sessionId} sessionId={item.sessionId} disabled={cancelling} onRefresh={onRefresh} />
+            )}
+            {running && item.sessionId && (item.actions?.includes("approve_login") || item.actions?.includes("select_account")) && (
+              <BatchDecision key={item.sessionId + item.state} item={item} sessionId={item.sessionId} disabled={cancelling} onRefresh={onRefresh} />
             )}
             {item.errorMessage ? <><span className="w-full break-words text-destructive sm:w-auto">{item.errorMessage}</span><UpstreamButton diagnostic={item} /></> : null}
           </div>
         ))}
       </div>
     </section>
+  );
+}
+
+function LoginDecision({ submitting, onLogin, onCancel, batch }: {
+  submitting: boolean; onLogin: () => void; onCancel: () => void; batch?: boolean;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="space-y-2 rounded-lg border border-primary/25 bg-primary/5 p-3 text-sm">
+      <p role="status" className="font-medium">{t("museRegister.existingPrompt")}</p>
+      <p className="leading-6 text-muted-foreground">{t("museRegister.existingHelp")}</p>
+      <div className="flex flex-wrap gap-2 pt-1">
+        <Button size="sm" disabled={submitting} onClick={onLogin}>{submitting && <Spinner />}{t("museRegister.continueLogin")}</Button>
+        <Button size="sm" variant="outline" disabled={submitting} onClick={onCancel}>{t(batch ? "museRegister.skipItem" : "common.cancel")}</Button>
+      </div>
+    </div>
+  );
+}
+
+function BatchDecision({ item, sessionId, disabled, onRefresh }: {
+  item: MuseBatchItemDTO; sessionId: string; disabled: boolean; onRefresh?: () => void;
+}) {
+  const { t } = useTranslation();
+  const choice = useMutation({
+    ...privateMutation,
+    mutationFn: (action: "login" | "skip" | { account: string }) => {
+      if (action === "skip") return cancelMuseRegistration(sessionId);
+      if (action === "login") return continueMuseRegistrationLogin(sessionId);
+      return selectMuseAccount(sessionId, false, action.account);
+    },
+    onError: (err: Error) => toast.error(err.message),
+    onSettled: () => onRefresh?.(),
+  });
+  const busy = disabled || choice.isPending || choice.isSuccess;
+  const skip = () => choice.mutate("skip");
+  return (
+    <div className="basis-full space-y-2">
+      <p className="text-xs text-muted-foreground" role="status">{t("museRegister.batchDecision")}</p>
+      {item.actions?.includes("select_account") ? (
+        <MetaAccountChoice session={item} cancelLabel={t("museRegister.skipItem")} busy={busy} onSelect={(account) => choice.mutate({ account })} onCancel={skip} />
+      ) : (
+        <LoginDecision batch submitting={busy} onLogin={() => choice.mutate("login")} onCancel={skip} />
+      )}
+    </div>
   );
 }
 
@@ -121,8 +177,9 @@ function InfoRow({ label, value, mono }: { label: string; value: string; mono?: 
   );
 }
 
-export function SessionDetails({ session, submitting, pending, onLogin, onSelectAccount, onCancel, onRebind, onSubmit, onResend, onPrepareRegistration }: {
+export function SessionDetails({ onOpenChild, bindingBusy, session, submitting, pending, onLogin, onSelectAccount, onCancel, onRebind, onSubmit, onResend, onPrepareRegistration }: {
   onPrepareRegistration?: () => void;
+  onOpenChild?: () => void; bindingBusy: boolean;
   session: MuseRegistrationSessionDTO; submitting: boolean; pending: boolean;
   onSelectAccount: (id: string) => void;
   onLogin: () => void; onCancel: () => void; onRebind: (id: number) => void;
@@ -159,20 +216,13 @@ export function SessionDetails({ session, submitting, pending, onLogin, onSelect
           </div>
         </div>
       )}
-      {session.state === "awaiting_account_selection" && (
+      {canAct(session, "select_account") && (
         <MetaAccountChoice session={session} busy={submitting} onSelect={onSelectAccount} onCancel={onCancel} />
       )}
-      {session.state === "awaiting_login" && (
-        <div className="space-y-2 rounded-lg border border-primary/25 bg-primary/5 p-3 text-sm">
-          <p role="status" className="font-medium">{t("museRegister.existingPrompt")}</p>
-          <p className="leading-6 text-muted-foreground">{t("museRegister.existingHelp")}</p>
-          <div className="flex flex-wrap gap-2 pt-1">
-            <Button size="sm" disabled={submitting} onClick={onLogin}>{submitting && <Spinner />}{t("museRegister.continueLogin")}</Button>
-            <Button size="sm" variant="outline" disabled={submitting} onClick={onCancel}>{t("common.cancel")}</Button>
-          </div>
-        </div>
+      {canAct(session, "approve_login") && (
+        <LoginDecision submitting={submitting} onLogin={onLogin} onCancel={onCancel} />
       )}
-      {(session.state === "awaiting_otp" || session.state === "auto_waiting") ? (
+      {canAct(session, "submit_otp") ? (
         <div className="rounded-lg border border-border/70 bg-secondary/25 p-3">
           {session.manualFallback && <p role="status" className="mb-2 text-xs text-muted-foreground">{session.manualReason && session.manualReason + " · "}{t("museRegister.manualFallback")}</p>}
           {session.state === "auto_waiting" ? (
@@ -189,7 +239,7 @@ export function SessionDetails({ session, submitting, pending, onLogin, onSelect
               busy={submitting}
               pending={pending}
               onSubmit={onSubmit}
-              onResend={session.kind === "rebind" ? undefined : onResend}
+              onResend={canAct(session, "resend") ? onResend : undefined}
             />
           )}
         </div>
@@ -249,8 +299,9 @@ export function SessionDetails({ session, submitting, pending, onLogin, onSelect
             </div>
           ) : null}
           <div className="flex flex-wrap gap-2 pt-1">
+            {onOpenChild && <Button size="sm" onClick={onOpenChild}>{t("museRegister.openRebind")}</Button>}
             {rebindId && Number.isSafeInteger(rebindId) && (
-              <Button size="sm" onClick={() => onRebind(rebindId)}>{t("museRegister.modeRebind")}</Button>
+              <Button size="sm" disabled={bindingBusy} onClick={() => onRebind(rebindId)}>{t("museRegister.modeRebind")}</Button>
             )}
             {rebindId && <CheckBindingButton accountId={String(rebindId)} />}
             <Button asChild variant="outline" size="sm"><Link to="/accounts?provider=muse">{t("museRegister.viewAccounts")}</Link></Button>

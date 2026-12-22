@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { parseRegistrationView, serializeRegistrationView } from "./registration-view.ts";
+import { restoreTaskIds, parseRegistrationView, serializeRegistrationView } from "./registration-view.ts";
 
 test("restore selections and task references without persisting form secrets", () => {
   const marker = "sensitive-test-data";
@@ -78,4 +78,13 @@ test("restore the domain login tab and task without persisting the login address
   assert(!stored.includes(value.loginEmail));
   assert.equal(parseRegistrationView(stored).mode, "login");
   assert.equal(parseRegistrationView(stored).sessionId, "login-1");
+});
+
+test("task slots remain separate across tab changes and legacy login migration", () => {
+  const legacy = parseRegistrationView('{"mode":"login","sessionId":"old"}');
+  assert.deepEqual(restoreTaskIds(legacy), { register: null, login: "old", rebind: null });
+  for (const mode of ["register", "login", "rebind", "pool", "batch", "records", "stats"] as const) {
+    const raw = serializeRegistrationView({ ...legacy, mode, sessionId: "A", loginSessionId: "B", rebindSessionId: "C" });
+    assert.deepEqual(restoreTaskIds(parseRegistrationView(raw)), { register: "A", login: "B", rebind: "C" });
+  }
 });
