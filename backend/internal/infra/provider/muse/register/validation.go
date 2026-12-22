@@ -12,26 +12,59 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 )
 
+// A decision and its receipt must come from one document.
+type accessDocument struct {
+	destination string
+	status      map[string]any
+	receipt     *UpstreamResponse
+	missing     bool
+}
+
+func decodeAccessDocument(resp *http.Response, body []byte) accessDocument {
+	text := accessText(string(body))
+	dest, status, raw := accessObject(text)
+	reply := accessReceipt(resp, body, raw)
+	if resp.Request.URL.Path == "/" {
+		reply.Source = "GET /"
+	}
+	missing := reply.Format == "empty" || (text != "" && raw == "" && !accessSignal.MatchString(text))
+	return accessDocument{destination: dest, status: status, receipt: reply, missing: missing}
+}
+
+func (r *Registrar) fetchAccess(ctx context.Context, reg *RegistrationState) (accessDocument, error) {
+	resp, body, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/access", "html_same", nil, nil)
+	if err != nil {
+		return accessDocument{}, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return accessDocument{}, regErr(http.StatusBadGateway, "muse_access_failed", "无法读取产品访问状态", false).withResponse(resp, body)
+	}
+	return decodeAccessDocument(resp, body), nil
+}
+
 // A failed refresh must not leave an earlier PRODUCT or waitlist decision
 // available to the terminal record.
-func (r *Registrar) checkRegistrationAccess(ctx context.Context, reg *RegistrationState, afterTerms bool) error {
+func (reg *RegistrationState) resetAccess() {
 	reg.Outcome, reg.Checkpoint, reg.AccessResponse = account.MuseFail, "", nil
-	resp, body, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/access", "html_same", nil, nil)
+}
+
+func (r *Registrar) checkRegistrationAccess(ctx context.Context, reg *RegistrationState, afterTerms bool) error {
+	reg.resetAccess()
+	page, err := r.fetchAccess(ctx, reg)
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode != http.StatusOK {
-		return regErr(http.StatusBadGateway, "muse_access_failed", "无法读取产品访问状态", false).withResponse(resp, body)
-	}
-	dest, status, raw := parseAccessSnapshot(string(body))
-	reply := accessReceipt(resp, body, raw)
+	return page.apply(reg, afterTerms)
+}
+
+func (page accessDocument) apply(reg *RegistrationState, afterTerms bool) error {
+	status, reply := page.status, page.receipt
 	reg.AccessResponse = reply
-	original := dest
-	dest = strings.ToLower(strings.TrimSpace(dest))
+	dest := strings.ToLower(strings.TrimSpace(page.destination))
 	if !validAccessSnapshot(dest, status) {
 		return regErr(http.StatusBadGateway, "muse_access_failed", "无法确认产品访问状态", false).withReceipt(reply)
 	}
-	reply.Verification = accessVerification(original, status)
+	reply.Verification = accessVerification(page.destination, status)
 	outcome := accessOutcome(dest, status)
 	// Login never submits the terms. A returned waiting state can therefore
 	// coexist with isTosAccepted=false and even hasHatchAccess=true. In the

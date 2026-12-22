@@ -2,7 +2,11 @@ package register
 
 import (
 	"encoding/json"
+	"regexp"
+	"slices"
 	"strings"
+
+	"golang.org/x/net/html"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 )
@@ -37,6 +41,47 @@ func pagePayload(html string) string {
 	}
 	// Legacy pages can contain one unframed, escaped object.
 	return rscText(html)
+}
+
+// Include self-contained JSON alongside Next frames. Each decision still
+// has to be a complete object, and conflicting decisions invalidate the page.
+func accessPayload(page string) string {
+	stream := page
+	if strings.Contains(page, "self.__next_f.push(") {
+		stream = pagePayload(page)
+	} else if !resolvedDestRe.MatchString(page) {
+		return rscText(page)
+	}
+	if !strings.Contains(page, "application/json") || !accessSignal.MatchString(page) {
+		return stream
+	}
+	tokens := html.NewTokenizer(strings.NewReader(page))
+	var sources []string
+	if stream != page {
+		sources = append(sources, stream)
+	}
+	for token := tokens.Next(); token != html.ErrorToken; token = tokens.Next() {
+		if token != html.StartTagToken {
+			continue
+		}
+		tag := tokens.Token()
+		if tag.Data != "script" || !slices.Contains(tag.Attr, html.Attribute{Key: "type", Val: "application/json"}) || tokens.Next() != html.TextToken {
+			continue
+		}
+		text := tokens.Text()
+		if !accessSignal.Match(text) {
+			continue
+		}
+		var envelope map[string]any
+		if json.Unmarshal(text, &envelope) != nil || !validResponse(envelope) {
+			return ""
+		}
+		sources = append(sources, string(text))
+	}
+	if len(sources) == 0 {
+		return stream
+	}
+	return strings.Join(sources, "\n")
 }
 
 // extractJSONObject returns text[start:] up to the matching closing brace,
@@ -82,18 +127,29 @@ func parseAccessStatus(html string) (string, map[string]any) {
 	return dest, status
 }
 
-// Keep the exact object that supplied the decision. A second status object
-// on a different component of the page is not evidence for this account.
-func parseAccessSnapshot(html string) (string, map[string]any, string) {
-	text := string(unframeJSON([]byte(html)))
+// A missing decision is distinct from a malformed or conflicting one.
+// Do not use the workspace to reinterpret a partial permission response.
+var accessSignal = regexp.MustCompile(`"(?:resolvedDestination|hasHatchAccess|waitlistStatus|isGeoGated|isTosAccepted|isAgeGated|isFaceVerificationRequired|checkpointType|ccvStatus|hasCompletedActivation)"\s*:`)
+
+func accessText(page string) string {
+	text := string(unframeJSON([]byte(page)))
 	if strings.HasPrefix(text, "{") && !strings.HasPrefix(text, `{\"`) {
 		var envelope map[string]any
 		if json.Unmarshal([]byte(text), &envelope) != nil || !validResponse(envelope) {
-			return "", nil, ""
+			return ""
 		}
-	} else if strings.Contains(text, "self.__next_f.push(") || !resolvedDestRe.MatchString(text) {
-		text = pagePayload(html)
+		return text
 	}
+	return accessPayload(text)
+}
+
+func parseAccessSnapshot(page string) (string, map[string]any, string) {
+	return accessObject(accessText(page))
+}
+
+// Keep the exact object that supplied the decision. A second status object
+// on a different component of the page is not evidence for this account.
+func accessObject(text string) (string, map[string]any, string) {
 	// Never use the first of several contradictory decisions, or pair a
 	// destination with an unrelated status elsewhere on the page.
 	var raw string

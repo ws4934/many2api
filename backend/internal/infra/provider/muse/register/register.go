@@ -1084,32 +1084,41 @@ func intField(m map[string]any, key string) int {
 }
 
 func (r *Registrar) bootstrapSession(ctx context.Context, reg *RegistrationState, log func(string)) error {
+	_, _, err := r.bootstrapLanding(ctx, reg, log)
+	return err
+}
+
+// Return the final document to login callers. A successful redirect can
+// already have delivered the only access decision for this navigation.
+func (r *Registrar) bootstrapLanding(ctx context.Context, reg *RegistrationState, log func(string)) (*http.Response, []byte, error) {
 	if reg.FrlAccessToken == "" {
-		return regErr(http.StatusBadRequest, "muse_missing_frl", "缺少 frl_access_token", false)
+		return nil, nil, regErr(http.StatusBadRequest, "muse_missing_frl", "缺少 frl_access_token", false)
 	}
 	form := url.Values{"frl_access_token": {reg.FrlAccessToken}}.Encode()
 	resp, body, err := r.do(ctx, reg, http.MethodPost, r.bootstrapURL, "bootstrap", []byte(form), nil)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	// As in the reference client, do not redirect the token-bearing POST.
 	// Open its Location as a fresh GET, including for 307 and 308.
 	if pageRedirect(resp.StatusCode) && resp.Header.Get("Location") != "" {
 		next, err := resp.Location()
 		if err != nil || ambiguousLocation(resp) {
-			return startHTTPError(resp, body, "muse_bootstrap_redirect")
+			return nil, nil, startHTTPError(resp, body, "muse_bootstrap_redirect")
 		}
 		resp, body, err = r.do(ctx, reg, http.MethodGet, next.String(), "html_cross", nil, map[string]string{"Referer": r.siteURL + "/"})
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return regErr(resp.StatusCode, "muse_bootstrap_failed", "上游请求未成功", false).withResponse(resp, body)
+		return nil, nil, regErr(resp.StatusCode, "muse_bootstrap_failed", "上游请求未成功", false).withResponse(resp, body)
 	}
 	reg.DisclosureText, reg.DisclosureVersion = parseDisclosure(string(body))
-	log("bootstrap OK")
-	return nil
+	if log != nil {
+		log("bootstrap OK")
+	}
+	return resp, body, nil
 }
 
 func (r *Registrar) acceptTOS(ctx context.Context, reg *RegistrationState, log func(string)) error {

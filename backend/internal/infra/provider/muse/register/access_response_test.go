@@ -74,6 +74,8 @@ func TestRSCFragmentsStayWithinAResponse(t *testing.T) {
 	for _, body := range []string{
 		page(`a:{"resolvedDestination":"main_app"}`, `b:{"status":{"hasHatchAccess":true}}`),
 		page("a:"+admittedSnapshot+"\n", `b:{"resolvedDestination":"waitlist","status":{"hasHatchAccess":false}}`),
+		page("a:"+admittedSnapshot) + `<script type="application/json">{"resolvedDestination":"waitlist","status":{"hasHatchAccess":false}}</script>`,
+		page("a:{}") + `<script type="application/json">{"success":false,"access":` + admittedSnapshot + `}</script>`,
 	} {
 		if validAccessSnapshot(parseAccessStatus(body)) {
 			t.Error("cannot merge or guess between two components")

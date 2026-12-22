@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -239,19 +240,38 @@ func (reg *RegistrationState) captureLogin(confirmData map[string]any) *Registra
 	return nil
 }
 
+// Only a Muse GET landing on the home or access page can supply the
+// login decision. Callback pages and incomplete shells still need /access.
+func (r *Registrar) loginAccessPage(ctx context.Context, reg *RegistrationState, log func(string)) (accessDocument, error) {
+	if reg.SavedLoginID == "" {
+		resp, body, err := r.bootstrapLanding(ctx, reg, log)
+		if err != nil {
+			return accessDocument{}, err
+		}
+		site, err := url.Parse(r.siteURL)
+		final := resp.Request.URL
+		if err == nil && resp.Request.Method == http.MethodGet && samePageOrigin(site, final) &&
+			(final.Path == "/" || final.Path == "/access") {
+			page := decodeAccessDocument(resp, body)
+			if !page.missing {
+				return page, nil
+			}
+		}
+	}
+	return r.fetchAccess(ctx, reg)
+}
+
 // FinishLogin resumes a verified OTP without submitting it a second time.
 func (r *Registrar) FinishLogin(ctx context.Context, reg *RegistrationState, log func(string)) (*RegistrationResult, error) {
 	if !reg.Existing || reg.FrlAccessToken == "" {
 		return nil, regErr(http.StatusConflict, "muse_login_no_frl", "缺少已验证的登录会话", false)
 	}
-	if reg.SavedLoginID == "" {
-		if err := r.bootstrapSession(ctx, reg, log); err != nil {
-			return nil, err
-		}
+	reg.resetAccess()
+	page, err := r.loginAccessPage(ctx, reg, log)
+	if err == nil {
+		err = page.apply(reg, true)
 	}
-	// A refreshed cookie is not enough: confirm product access and the
-	// assigned workspace, without accepting terms or waking a VM on login.
-	if err := r.checkRegistrationAccess(ctx, reg, true); err != nil || reg.Outcome != accountdomain.MuseProduct {
+	if err != nil || reg.Outcome != accountdomain.MuseProduct {
 		var cause *RegistrationError
 		if err != nil && (!errors.As(err, &cause) || cause.Code != "muse_access_failed") {
 			return nil, err

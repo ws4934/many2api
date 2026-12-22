@@ -191,7 +191,8 @@ func (p *sessionPayload) stripPrivateData() {
 		p.ManualReason = ""
 	}
 	known := knownFailure(p.ErrorCode)
-	accessReceipt := p.Status == "done" && (p.Kind == "login" || p.Kind == "register") && p.Upstream != nil && p.Upstream.Source == "GET /access" && p.Upstream.Status == 200
+	accessReceipt := p.Status == "done" && (p.Kind == "login" || p.Kind == "register") && p.Upstream != nil &&
+		p.Upstream.Status == 200 && (p.Upstream.Source == "GET /access" || p.Upstream.Source == "GET /")
 	if p.Status == "cancelled" || (!accessReceipt && (p.Status == "done" || (!known && p.Status != "awaiting_account_selection"))) {
 		p.Upstream = nil
 	} else {
