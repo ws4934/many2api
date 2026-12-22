@@ -127,6 +127,8 @@ var errorMessages = map[string]string{
 	"muse_new_session_storage":        ErrNewSessionStorage.Error(),
 	"accountscenter_rejected":         "账号中心拒绝了请求，已停止操作。请核对邮箱绑定状态。",
 	"accountscenter_review_failed":    "账号中心未确认联系方式复核，未发送换绑验证码",
+	"accountscenter_list_incomplete":  "账号中心未返回完整的联系方式列表，无法确认绑定状态。",
+	"accountscenter_receipt_mismatch": "账号中心回执中的邮箱或请求编号与本次操作不符，未更新本地绑定。请核对绑定邮箱。",
 	"accountscenter_incomplete":       "账号中心返回的数据不完整，未释放原邮箱，请核对绑定状态",
 	"accountscenter_graphql_failed":   "无法读取账号中心结果，未释放原邮箱，请核对绑定状态",
 	"rebind_session_invalid":          "无法确认换绑后的会话，已保留原凭据和邮箱占用，请核对绑定状态",

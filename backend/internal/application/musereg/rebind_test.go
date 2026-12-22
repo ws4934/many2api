@@ -518,3 +518,89 @@ func TestLostRemovalReplyReadOnlyRecovery(t *testing.T) {
 		t.Fatal(v.State, v.ErrorCode, err, adds.Load(), verifies.Load(), deletes.Load())
 	}
 }
+
+// A successful verification can reach a contact list replica one read
+// later. A list already missing the original is not a request to delete it
+// a second time. Neither scenario should replay the code.
+func TestRebindVerificationSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		wantDeletes int32
+		success     bool
+	}{
+		{"stale target", 1, true},
+		{"already removed", 0, true},
+		{"original still pending", 0, false},
+		{"wrong receipt", 0, false},
+		{"verification refused", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			var verifies, reads, deletes atomic.Int32
+			s, adds := accountFlowFixture(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != "/ac/api/graphql/" {
+					return false
+				}
+				switch r.FormValue("fb_api_req_friendly_name") {
+				case "FXAccountsCenterUnifiedVerifyContactPointMutation":
+					verifies.Add(1)
+					switch tc.name {
+					case "wrong receipt":
+						io.WriteString(w, `{"data":{"xfb_verify_feta_contact_point":{"success":true,"client_mutation_id":"another"}}}`)
+						return true
+					case "verification refused":
+						io.WriteString(w, `{"data":{"xfb_verify_feta_contact_point":{"success":true,"error_code":100}}}`)
+						return true
+					}
+				case "FXAccountsCenterUnifiedContactPointRootQuery":
+					if verifies.Load() == 0 {
+						return false
+					}
+					n := reads.Add(1)
+					const old = `{"contact_point_type":"EMAIL","contact_point_status":"CONFIRMED","normalized_contact_point":"selected@gmail.com"}`
+					const target = `{"contact_point_type":"EMAIL","contact_point_status":"CONFIRMED","normalized_contact_point":"new@example.org"}`
+					var contacts string
+					switch tc.name {
+					case "already removed":
+						contacts = target
+					case "original still pending":
+						contacts = target + "," + strings.Replace(old, "CONFIRMED", "PENDING", 1)
+					case "stale target":
+						if n > 1 {
+							return false
+						}
+						contacts = old + "," + strings.Replace(target, "CONFIRMED", "PENDING", 1)
+					default:
+						t.Error("contact lookup after failed verification")
+						return false
+					}
+					io.WriteString(w, `{"data":{"fxcal_settings":{"node":{"all_contact_points":[`+contacts+`]}}}}`)
+					return true
+				case "FXAccountsCenterUnifiedDeleteContactPointMutation":
+					deletes.Add(1)
+				}
+				return false
+			}, false)
+			_, row := awaitRegistration(t, s, StartInput{})
+			del := true
+			v, err := s.StartRebind(ctx, 1, RebindInput{AccountID: row.AccountID, NewEmail: "new@example.org", EmailProvider: "manual", DeleteOld: &del})
+			if err != nil {
+				t.Fatal(err)
+			}
+			v, err = s.SubmitOTP(ctx, v.SessionID, 1, "123456")
+			if err != nil || (v.State == "done") != tc.success || verifies.Load() != 1 || adds.Load() != 1 || deletes.Load() != tc.wantDeletes {
+				t.Fatal("unexpected side effects or outcome", v.State, v.ErrorCode, err, verifies.Load(), adds.Load(), deletes.Load())
+			}
+			if tc.name == "wrong receipt" && (v.ErrorCode != "accountscenter_receipt_mismatch" || v.Upstream == nil || !strings.Contains(v.Upstream.Source, "VerifyContactPointMutation")) {
+				t.Fatal("lost the cause or response of a conflicting receipt", v.ErrorCode)
+			}
+			if tc.success && reads.Load() < 2 {
+				t.Fatal("accepted an uncorroborated list")
+			}
+			original, err := s.ListEmailPool(ctx, "gmail")
+			if err != nil || len(original) != 1 || (original[0].State == "available") != tc.success {
+				t.Fatal("old mailbox not settled by evidence", err)
+			}
+		})
+	}
+}

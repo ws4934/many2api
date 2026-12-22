@@ -35,6 +35,13 @@ func TestProviderErrorCoverage(t *testing.T) {
 			t.Fatal(err)
 		}
 		ast.Inspect(src, func(n ast.Node) bool {
+			// Accounts Center selects the operation-specific error from a
+			// table, rather than passing a literal to regErr.
+			if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING && strings.HasPrefix(lit.Value, `"accountscenter_`) && strings.HasSuffix(lit.Value, `_failed"`) {
+				if code, err := strconv.Unquote(lit.Value); err != nil || !knownFailure(code) {
+					t.Errorf("%v: missing message for %s", set.Position(lit.Pos()), code)
+				}
+			}
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
 				return true
@@ -43,7 +50,7 @@ func TestProviderErrorCoverage(t *testing.T) {
 			if !ok {
 				return true
 			}
-			idx, known := map[string]int{"regErr": 1, "startHTTPError": 2, "mutationFailure": 2}[fn.Name]
+			idx, known := map[string]int{"regErr": 1, "startHTTPError": 2}[fn.Name]
 			if !known {
 				return true
 			}

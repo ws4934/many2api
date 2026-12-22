@@ -12,7 +12,7 @@ import (
 // Reconciliation is only a read of the requested binding. Never retry a
 // verification, add or deletion, including after an interrupted confirmation.
 func (p *sessionPayload) uncertainBinding() bool {
-	if p.Reg.ACS == nil || p.ExpectedCredential == nil {
+	if p.Reg.ACS == nil || p.ExpectedCredential == nil || p.ErrorCode == "accountscenter_receipt_mismatch" {
 		return false
 	}
 	for i := len(p.Events) - 1; i >= 0; i-- {
@@ -20,8 +20,8 @@ func (p *sessionPayload) uncertainBinding() bool {
 		case "checking_final":
 			return true // Even an explicit refusal of the *read* is not a rejected deletion.
 		case "removing_original":
-			// A missing correlated receipt goes through checking_final. An
-			// incomplete response here instead means a conflicting mutation ID.
+			// Older sessions used accountscenter_incomplete for a mismatched
+			// mutation ID. Missing receipts go through checking_final.
 			return p.Status != "blocked" && p.ErrorCode != "accountscenter_incomplete"
 		case "checking_target", "verifying_target":
 			return p.Reg.ACS.KeepOld && p.Status != "blocked"

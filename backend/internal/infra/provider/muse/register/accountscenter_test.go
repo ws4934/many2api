@@ -279,6 +279,9 @@ func TestCenterRejectionNeverRemovesOriginal(t *testing.T) {
 		{"partial rejection", `{"data":{"xfb_verify_feta_contact_point":{"success":false}},"hasNext":true}`, "accountscenter_rejected"},
 		{"expired", `{"errors":[{"extensions":{"code":"UNAUTHENTICATED"}}]}`, "accountscenter_login_required"},
 		{"mixed", `{"data":{"xfb_verify_feta_contact_point":{"success":true}},"errors":[{"message":"Permission denied"}]}`, "accountscenter_rejected"},
+		{"nonzero code", `{"data":{"xfb_verify_feta_contact_point":{"success":true,"error_code":42,"error_text":""}}}`, "accountscenter_verify_failed"},
+		{"envelope code", `{"error_code":42,"data":{"xfb_verify_feta_contact_point":{"success":true}}}`, "accountscenter_rejected"},
+		{"another operation", `{"data":{"xfb_verify_feta_contact_point":{"success":true,"client_mutation_id":"unrelated"}}}`, "accountscenter_receipt_mismatch"},
 		{"verify refused", `{"data":{"xfb_verify_feta_contact_point":{"success":false}}}`, "accountscenter_verify_failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -313,6 +316,8 @@ func TestCenterReadUsesOnlyCompleteSnapshot(t *testing.T) {
 		{"second node", `{"contact_point_node":{"all_contact_points":null},"node":` + valid + `}`, `{}`, 1},
 		{"partial", `{"node":{"all_contact_points":[null]}}`, valid, 1},
 		{"paged", `{"node":{"all_contact_points":[],"page_info":{"has_next_page":true}}}`, valid, 1},
+		{"invalid page marker", `{"node":{"all_contact_points":[],"page_info":{"has_next_page":"true"}}}`, `{}`, -1},
+		{"masked", `{"node":{"all_contact_points":[{"contact_point_type":"EMAIL","normalized_contact_point":"s***@example.org","contact_point_status":"CONFIRMED"}]}}`, `{}`, -1},
 		{"empty is complete", `{"node":{"all_contact_points":[]}}`, valid, 0},
 		{"neither complete", `{"node":{"all_contact_points":[null]}}`, `{"all_contact_points":null}`, -1},
 	} {
@@ -339,5 +344,50 @@ func TestCenterReadUsesOnlyCompleteSnapshot(t *testing.T) {
 				t.Fatal(points, err)
 			}
 		})
+	}
+}
+
+func TestCenterMutationReceipts(t *testing.T) {
+	for _, tc := range []struct{ name, op, body, want string }{
+		{"review", "useFXSettingsUpdateReviewTimesMutation", `{"data":{"xfb_meta_security_checkup_update_review_times":{"success":true}},"extensions":{"is_final":true}}`, ""},
+		{"review error", "useFXSettingsUpdateReviewTimesMutation", `{"data":{"xfb_meta_security_checkup_update_review_times":{"success":true,"error_code":"3"}}}`, "accountscenter_review_failed"},
+		{"add", "FXAccountsCenterUnifiedAddContactPointMutation", `{"data":{"xfb_add_feta_contact_point":{"success":true,"add_cp_result":{"success":true,"client_mutation_id":"test"},"auto_conf_result":null,"client_mutation_id":"test","error_text":"","normalized_contact_point":"new@EXAMPLE.org"}},"extensions":{"is_final":true}}`, ""},
+		{"nested failure", "FXAccountsCenterUnifiedAddContactPointMutation", `{"data":{"xfb_add_feta_contact_point":{"success":true,"add_cp_result":{"success":false}}}}`, "accountscenter_add_failed"},
+		{"foreign address", "FXAccountsCenterUnifiedAddContactPointMutation", `{"data":{"xfb_add_feta_contact_point":{"success":true,"normalized_contact_point":"different@example.org"}}}`, "accountscenter_receipt_mismatch"},
+		{"verify", "FXAccountsCenterUnifiedVerifyContactPointMutation", `{"data":{"xfb_verify_feta_contact_point":{"client_mutation_id":"test","success":true,"error_code":0,"error_text":"","verified_contact_point_nonce":null}},"extensions":{"is_final":true}}`, ""},
+		{"delete", "FXAccountsCenterUnifiedDeleteContactPointMutation", `{"data":{"xfb_delete_feta_contact_point":{"client_mutation_id":"test","success":true,"error_code":0,"error_text":""}},"extensions":{"is_final":true}}`, ""},
+		{"not final", "FXAccountsCenterUnifiedDeleteContactPointMutation", `{"data":{"xfb_delete_feta_contact_point":{"client_mutation_id":"test","success":true}},"extensions":{"is_final":false}}`, "accountscenter_incomplete"},
+		{"explicit error in partial", "FXAccountsCenterUnifiedDeleteContactPointMutation", `{"data":{"xfb_delete_feta_contact_point":{"client_mutation_id":"test","success":true,"error_code":42}},"hasNext":true}`, "accountscenter_rejected"},
+		{"no contact list", "FXAccountsCenterUnifiedContactPointRootQuery", `{"data":{"fxcal_settings":{"node":{"all_contact_points":null}}}}`, "accountscenter_list_incomplete"},
+		{"node rejection", "FXAccountsCenterUnifiedContactPointRootQuery", `{"data":{"fxcal_settings":{"node":{"success":false,"all_contact_points":[]}}}}`, "accountscenter_rejected"},
+		{"expired", "FXAccountsCenterUnifiedContactPointRootQuery", `{"error":{"code":"LOGIN_REQUIRED"}}`, "accountscenter_login_required"},
+		{"login with metadata", "FXAccountsCenterUnifiedContactPointRootQuery", `{"redirect":"/","extensions":{"is_final":true}}`, "accountscenter_login_required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := pageTestRegistrar(t, func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, "\ufefffor (;;);"+tc.body)
+			})
+			r.accountsCenterURL = r.siteURL
+			_, err := r.accountsCenterGraphQL(t.Context(), &RegistrationState{ACS: &AccountsCenterState{}}, tc.op, "fixture", map[string]any{"client_mutation_id": "test", "contact_point": "new@example.org"}, "")
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			failure, ok := err.(*RegistrationError)
+			if !ok || failure.Code != tc.want || failure.Upstream == nil || failure.Upstream.Status != 200 || failure.Upstream.Body == "" || !strings.Contains(failure.Upstream.Source, tc.op) {
+				t.Fatal("wrong response decision", tc.want, err)
+			}
+		})
+	}
+}
+
+func TestContactTypeAndStatusHaveOneNormalization(t *testing.T) {
+	list := []any{map[string]any{"contact_point_type": " email ", "normalized_contact_point": " OLD@example.org ", "contact_point_status": " Confirmed "}}
+	points := completeContactList(list)
+	if len(points) != 1 || !contactMatches(points, "old@example.org", true) || !contactMatches(points, "old@example.org", false) {
+		t.Fatal("a present email must not be counted as removed")
 	}
 }

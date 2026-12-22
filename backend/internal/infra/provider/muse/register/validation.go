@@ -171,6 +171,16 @@ func (r *Registrar) wakeAndReadSession(ctx context.Context, reg *RegistrationSta
 // Business failures may be embedded in an HTTP 200 reply. A zero
 // error_code or an empty error_text is part of a successful response.
 func responseHasError(data map[string]any) bool {
+	if errs := data["errors"]; errs != nil {
+		if list, ok := errs.([]any); !ok || len(list) > 0 {
+			return true
+		}
+	}
+	return responseErrorFields(data)
+}
+
+// GraphQL interprets its own errors array (e.g. partial reads).
+func responseErrorFields(data map[string]any) bool {
 	for _, key := range []string{"status", "registration_state"} {
 		switch value := data[key].(type) {
 		case string:
@@ -182,11 +192,6 @@ func responseHasError(data map[string]any) bool {
 			if value >= 400 && value < 600 {
 				return true
 			}
-		}
-	}
-	if errs := data["errors"]; errs != nil {
-		if list, ok := errs.([]any); !ok || len(list) > 0 {
-			return true
 		}
 	}
 	switch data["error_code"] {
