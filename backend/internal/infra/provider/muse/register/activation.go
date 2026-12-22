@@ -2,7 +2,6 @@ package register
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -31,12 +30,6 @@ func (r *Registrar) accessDocument(reg *RegistrationState, resp *http.Response, 
 	}
 	if text, version := parseDisclosure(string(body)); text != "" && version != "" {
 		reg.DisclosureText, reg.DisclosureVersion = text, version
-	} else if page.permitsROW(body, reg.DisclosureVersion) {
-		// Prefer a complete offer from this sign-in over the ROW copy.
-		if !reg.hasDisclosure() {
-			reg.DisclosureText, reg.DisclosureVersion = rowDisclosureText, rowDisclosureVersion
-			reg.step("terms_row_v0")
-		}
 	} else if page.disclosure || disclosureField.Match(body) {
 		// Do not carry an earlier offer past a different or incomplete one.
 		reg.DisclosureText, reg.DisclosureVersion = "", ""
@@ -48,20 +41,18 @@ func (page accessDocument) emptyPage() bool {
 	return page.missing && (page.receipt.Format == "html" || page.receipt.Format == "empty")
 }
 
-// The normal onboarding landing can be named "waitlist" before acceptance,
-// but the actual waitlist and verification pages must not trigger setup.
+// A consent form reached by a server redirect or an explicit, eligible
+// activation decision can request terms. A waitlist never does.
 func (page accessDocument) needsTerms() bool {
 	if page.disclosure && page.missing {
 		return true
 	}
 	dest := strings.ToLower(strings.TrimSpace(page.destination))
 	status := page.status
-	if !validAccessSnapshot(dest, status) || status["isTosAccepted"] != false ||
-		status["hasHatchAccess"] == false || boolField(status, "isNdaRequired") || boolField(status, "requiresName") ||
-		isGeoBlocked(dest, status) || checkpointType(dest, status) != "" {
-		return false
-	}
-	return dest == "activation" || productDestination(dest) || (dest == "waitlist" && status["hasHatchAccess"] == true)
+	return (dest == "activation" || productDestination(dest)) && validAccessSnapshot(dest, status) &&
+		status["isTosAccepted"] == false && status["hasHatchAccess"] == true &&
+		!boolField(status, "isNdaRequired") && !boolField(status, "requiresName") &&
+		!isGeoBlocked(dest, status) && checkpointType(dest, status) == "" && accessOutcome(dest, status) != account.MuseWaitlist
 }
 
 // Activation can be interrupted after terms were accepted. Resume the
@@ -90,11 +81,20 @@ func (r *Registrar) setupPage(ctx context.Context, reg *RegistrationState) (acce
 	if !r.isDisclosurePage(resp.Request) && !r.isAccessPage(resp.Request) {
 		return accessDocument{}, regErr(http.StatusBadGateway, "muse_disclosure_redirect", "未到达服务条款页", false).withResponse(resp, body)
 	}
-	if !r.isDisclosurePage(resp.Request) {
-		// A redirect to the home/access page must carry its own decision.
-		reg.DisclosureText, reg.DisclosureVersion = "", ""
-	}
+	// Only a new registration or an explicit first-use decision invokes
+	// setupPage. The static ROW text may supply the requested copy, but
+	// must never be the reason an ordinary login enters setup.
+	previousText, previousVersion := reg.DisclosureText, reg.DisclosureVersion
+	reg.DisclosureText, reg.DisclosureVersion = "", ""
 	page := r.accessDocument(reg, resp, body)
+	if !reg.hasDisclosure() && page.permitsROW(body, previousVersion) {
+		if previousText != "" && previousVersion != "" {
+			reg.DisclosureText, reg.DisclosureVersion = previousText, previousVersion
+		} else {
+			reg.DisclosureText, reg.DisclosureVersion = rowDisclosureText, rowDisclosureVersion
+			reg.step("terms_row_v0")
+		}
+	}
 	if page.needsTerms() && reg.hasDisclosure() {
 		return page, nil
 	}
@@ -105,30 +105,24 @@ func (r *Registrar) setupPage(ctx context.Context, reg *RegistrationState) (acce
 }
 
 func (r *Registrar) resolveLogin(ctx context.Context, reg *RegistrationState, page accessDocument, log func(string)) error {
-	// An authenticated workspace is sufficient when the page is only a
-	// shell. A transient lookup alone is not evidence of unaccepted terms.
-	readTerms := page.needsTerms() && !reg.hasDisclosure()
-	if !page.disclosure && page.emptyPage() {
+	// A missing access snapshot permits a read-only workspace check.
+	// None, unavailable and retryable say nothing about acceptance.
+	if (!page.disclosure && page.emptyPage()) || (page.disclosure && page.missing && !reg.hasDisclosure()) {
 		reg.step("access_unavailable")
 		receipt, err := r.verifiedWorkspace(ctx, reg, "")
-		if err == nil {
-			reg.Outcome, reg.AccessResponse = account.MuseProduct, receipt
-			reg.step("session_ready")
-			return nil
-		}
-		var unresolved *RegistrationError
-		if !errors.As(err, &unresolved) || (unresolved.Code != "muse_workspace_retryable" && unresolved.Code != "muse_workspace_missing") {
+		if err != nil {
 			return err
 		}
-		readTerms = true
+		reg.Outcome, reg.AccessResponse = account.MuseProduct, receipt
+		reg.step("session_ready")
+		return nil
 	}
 
+	readTerms := page.needsTerms() && !reg.hasDisclosure()
 	if readTerms {
 		var err error
 		page, err = r.setupPage(ctx, reg)
 		if err != nil {
-			// The last failed request is now the setup lookup, not the
-			// earlier workspace read which prompted it.
 			return err
 		}
 	}

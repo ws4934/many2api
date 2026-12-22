@@ -57,7 +57,7 @@ func TestMetaWebCheckpointStopsSetup(t *testing.T) {
 					w.Header().Set("Set-Cookie", "hatch_sess=fixture; Domain=.muse.ai; Path=/; HttpOnly; Secure")
 					io.WriteString(w, `{"auth_meta_session":{"frl_access_token":"fixture","frl_account_id":"id"}}`)
 				case "/access":
-					if tc.path == "/api/session" || tc.path == "/api/hatch/accept-tos" {
+					if tc.path == "/api/session" {
 						io.WriteString(w, "<html>loading</html>")
 						return true
 					}
@@ -65,11 +65,6 @@ func TestMetaWebCheckpointStopsSetup(t *testing.T) {
 						return false
 					}
 					io.WriteString(w, `{"resolvedDestination":"activation","status":{"hasHatchAccess":true,"isTosAccepted":false}}`)
-				case "/api/session":
-					if tc.path != "/api/hatch/accept-tos" {
-						return false
-					}
-					io.WriteString(w, `{"status":"unavailable","vm_resolution_issue":{"kind":"retryable"}}`)
 				case "/access/disclosure":
 					io.WriteString(w, `<html><script>self.__next_f.push([1,"0:{\"pageCategory\":\"onboarding\",\"pagePath\":\"/access/disclosure\"}"])</script></html>`)
 				default:

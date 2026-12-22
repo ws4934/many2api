@@ -21,13 +21,15 @@ func TestLoginInitialization(t *testing.T) {
 		terms, wakes       int32
 	}{
 		{"pending", "success", "", 1, 1},
-		{"pre-activation waitlist", "success", "", 1, 1},
+		{"pre-activation waitlist", "waitlist", "", 0, 0},
 		{"onboarding redirect", "success", "", 1, 1},
 		{"initial disclosure waitlisted", "waitlist", "", 0, 0},
 		{"initial disclosure verification", "checkpoint", "", 0, 0},
-		{"empty access then retryable", "success", "", 1, 1},
-		{"retryable then ROW disclosure", "success", "", 1, 1},
-		{"empty before and after", "success", "", 1, 1},
+		{"empty access then retryable", "failed", "muse_workspace_retryable", 0, 0},
+		{"required ROW disclosure", "success", "", 1, 1},
+		{"missing workspace", "failed", "muse_workspace_missing", 0, 0},
+		{"empty after terms", "success", "", 1, 1},
+		{"ordinary disclosure shell", "success", "", 0, 0},
 		{"retry recovered", "success", "", 0, 0},
 		{"disclosure shows waitlist", "waitlist", "", 0, 0},
 		{"disclosure shows verification", "checkpoint", "", 0, 0},
@@ -81,7 +83,7 @@ func TestLoginInitialization(t *testing.T) {
 					case "initial disclosure verification":
 						io.WriteString(w, `{"resolvedDestination":"checkpoint","status":{"checkpointType":"phone_verification"}}`)
 						return true
-					case "retryable then ROW disclosure":
+					case "required ROW disclosure", "ordinary disclosure shell":
 						io.WriteString(w, `<html><script>self.__next_f.push([1,"0:{\"pageCategory\":\"onboarding\",\"pagePath\":\"/access/disclosure\"}"])</script></html>`)
 						return true
 					case "terms query HTTP error":
@@ -105,14 +107,14 @@ func TestLoginInitialization(t *testing.T) {
 				case "/access/connections-agreement":
 					io.WriteString(w, "<html>separate agreement</html>")
 				case "/access":
-					if strings.HasPrefix(tc.name, "terms query ") {
-						io.WriteString(w, "<html>loading</html>")
+					if tc.name == "ordinary disclosure shell" {
+						http.Redirect(w, r, "/access/disclosure", 302)
 						return true
 					}
 					if strings.HasPrefix(tc.name, "disclosure ") {
 						switch {
 						case disclosures.Load() == 0:
-							io.WriteString(w, "<html>loading</html>")
+							io.WriteString(w, pending)
 						case tc.name == "disclosure shows waitlist":
 							io.WriteString(w, `{"resolvedDestination":"waitlist","status":{"hasHatchAccess":false,"isTosAccepted":false}}`)
 						case tc.name == "disclosure shows verification":
@@ -136,7 +138,7 @@ func TestLoginInitialization(t *testing.T) {
 							io.WriteString(w, `{"resolvedDestination":"waitlist","status":{"hasHatchAccess":false,"isTosAccepted":true}}`)
 						case "denied after terms":
 							w.WriteHeader(403)
-						case "empty before and after":
+						case "empty after terms":
 							io.WriteString(w, "<html>loading</html>")
 						default:
 							io.WriteString(w, granted)
@@ -144,7 +146,7 @@ func TestLoginInitialization(t *testing.T) {
 						return true
 					}
 					switch tc.name {
-					case "empty access then retryable", "retryable then ROW disclosure", "retry recovered", "empty before and after", "explicit unavailable":
+					case "empty access then retryable", "retry recovered", "missing workspace", "explicit unavailable":
 						io.WriteString(w, "<html>loading</html>")
 					case "pre-activation waitlist":
 						io.WriteString(w, `{"resolvedDestination":"waitlist","status":{"waitlistStatus":"waitlisted","hasHatchAccess":true,"isTosAccepted":false,"ccvStatus":"not_required"}}`)
@@ -164,7 +166,7 @@ func TestLoginInitialization(t *testing.T) {
 					if terms.Add(1) != 1 || r.Method != "POST" || json.NewDecoder(r.Body).Decode(&submitted) != nil {
 						t.Error("invalid or repeated confirmation")
 					}
-					if tc.name == "retryable then ROW disclosure" {
+					if tc.name == "required ROW disclosure" {
 						if submitted["disclosure_version"] != "HATCH_ROW_v0" || submitted["nux_type"] != "ROW" || submitted["entry_point"] != "web_onboarding_flow" || submitted["saw_meta_ai_tos"] != false || submitted["disclosure_text"] != "继续即表示你同意 Muse 条款和 Meta 的 AI 条款，其中包含与你的权利和责任相关的重要信息。请阅读 Muse 隐私政策，详细了解 Muse 如何保护用户隐私。" {
 							t.Error("not the captured ROW offer")
 						}
@@ -184,23 +186,15 @@ func TestLoginInitialization(t *testing.T) {
 					return false
 				case "/api/session":
 					read := lookups.Add(1)
-					if tc.name == "terms query HTTP error" {
-						io.WriteString(w, unavailable)
-						return true
-					}
-					if strings.HasPrefix(tc.name, "terms query ") {
-						io.WriteString(w, `{"status":"none"}`)
-						return true
-					}
 					if tc.name == "explicit unavailable" {
 						io.WriteString(w, `{"status":"unavailable","vm_resolution_issue":{"kind":"explicit_unavailable"}}`)
 						return true
 					}
-					if ((tc.name == "empty access then retryable" || tc.name == "retryable then ROW disclosure") && terms.Load() == 0) || (tc.name == "retry recovered" && read == 1) || tc.name == "still unavailable" {
+					if tc.name == "empty access then retryable" || (tc.name == "retry recovered" && read == 1) || tc.name == "still unavailable" {
 						io.WriteString(w, unavailable)
 						return true
 					}
-					if (tc.name == "empty before and after" && terms.Load() == 0) || (strings.HasPrefix(tc.name, "disclosure ") && disclosures.Load() == 0) {
+					if tc.name == "missing workspace" {
 						io.WriteString(w, `{"status":"none"}`)
 						return true
 					}
@@ -241,8 +235,13 @@ func TestLoginInitialization(t *testing.T) {
 			if tc.result == "success" && (shares.Load() != tc.wakes || tokens.Load() != tc.wakes) {
 				t.Fatal("incomplete initialization")
 			}
-			if tc.name == "retryable then ROW disclosure" && (lookups.Load() != 4 || !strings.Contains(strings.Join(v.Logs, " "), "HATCH_ROW_v0")) {
+			if tc.name == "required ROW disclosure" && (lookups.Load() != 2 || !strings.Contains(strings.Join(v.Logs, " "), "HATCH_ROW_v0")) {
 				t.Error("missing recovery or version event")
+			}
+			if tc.name == "empty access then retryable" || tc.name == "missing workspace" || tc.name == "retry recovered" {
+				if disclosures.Load() != 0 || terms.Load() != 0 || shares.Load() != 0 || wakes.Load() != 0 || tokens.Load() != 0 || row.Upstream == nil || row.Upstream.Source != "GET /api/session" {
+					t.Fatal("workspace lookup triggered setup or lost the workspace response")
+				}
 			}
 			if tc.terms == 1 && tc.result == "success" && !strings.Contains(strings.Join(v.Logs, " "), "已确认服务条款") {
 				t.Error("missing terms receipt in session progress")
@@ -250,7 +249,7 @@ func TestLoginInitialization(t *testing.T) {
 			if strings.HasPrefix(tc.name, "initial disclosure ") && (v.Upstream == nil || row.Upstream == nil || v.Upstream.Source != "GET /access/disclosure" || *row.Upstream != *v.Upstream) {
 				t.Fatal("lost onboarding access decision")
 			}
-			if tc.name == "empty before and after" && (row.Upstream == nil || row.Upstream.Source != "GET /api/session") {
+			if tc.name == "empty after terms" && (row.Upstream == nil || row.Upstream.Source != "GET /api/session") {
 				t.Error("missing final session receipt")
 			}
 			if strings.HasPrefix(tc.name, "terms query ") {
@@ -355,7 +354,7 @@ func TestFreshRegistrationInitialization(t *testing.T) {
 }
 
 // Reproduce the two-task sequence: account creation completed upstream,
-// the first activation page was missing, and review found no assigned VM.
+// the first page was missing, and a later review explicitly requested setup.
 func TestGmailReviewResumesInterruptedSetup(t *testing.T) {
 	ctx := t.Context()
 	var review atomic.Bool
@@ -383,12 +382,11 @@ func TestGmailReviewResumesInterruptedSetup(t *testing.T) {
 			return true
 		case "/bootstrap", "/access":
 			if terms.Load() == 0 {
-				io.WriteString(w, "<html>loading</html>")
-				return true
-			}
-		case "/api/session":
-			if terms.Load() == 0 {
-				io.WriteString(w, `{"status":"unavailable","vm_resolution_issue":{"kind":"retryable"}}`)
+				if review.Load() && r.URL.Path == "/access" {
+					io.WriteString(w, `{"resolvedDestination":"activation","status":{"isTosAccepted":false,"hasHatchAccess":true}}`)
+				} else {
+					io.WriteString(w, "<html>loading</html>")
+				}
 				return true
 			}
 		case "/access/disclosure":
@@ -420,11 +418,55 @@ func TestGmailReviewResumesInterruptedSetup(t *testing.T) {
 	for _, e := range record.Timeline {
 		steps = append(steps, e.Step)
 	}
-	if !strings.Contains(strings.Join(steps, " "), "auto_selecting_account access_unavailable workspace_rechecking loading_terms accepting_terms terms access_rechecked workspace_initializing session_ready") {
+	if !strings.Contains(strings.Join(steps, " "), "auto_selecting_account loading_terms accepting_terms terms access_rechecked workspace_initializing session_ready") {
 		t.Fatal("missing activation timeline", steps)
 	}
 	original, err := s.Record(ctx, 1, first.SessionID)
 	if err != nil || original.Status != "failed" || original.AccountID != 0 {
 		t.Fatal("rewrote the interrupted task", err)
 	}
+}
+
+// Regression: a successful OTP and an empty access page followed by two
+// retryable session reads used to trigger a disclosure GET and terms POST.
+func TestGmailReviewDoesNotInferTermsFromWorkspace(t *testing.T) {
+	ctx := t.Context()
+	var lookups, other atomic.Int32
+	s, changes := registrationFixtureWithOverride(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+		switch r.URL.Path {
+		case "/", "/api/auth/native/restart":
+			return false
+		case "/api/auth/native/send-otp":
+			w.WriteHeader(201)
+			io.WriteString(w, loginDispatchWithoutMuse)
+		case "/api/auth/native/confirm-otp":
+			io.WriteString(w, selectionReply)
+		case "/api/auth/native/select-account":
+			w.Header().Set("Set-Cookie", "hatch_sess=fixture; Domain=.muse.ai; Path=/; HttpOnly; Secure")
+			io.WriteString(w, `{"auth_meta_session":{"frl_access_token":"fixture","frl_account_id":"id"}}`)
+		case "/bootstrap", "/access":
+			io.WriteString(w, "<html>loading</html>")
+		case "/api/session":
+			lookups.Add(1)
+			io.WriteString(w, `{"status":"unavailable","vm_resolution_issue":{"kind":"retryable"}}`)
+		default:
+			other.Add(1)
+			t.Error("unexpected setup request", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusForbidden)
+		}
+		return true
+	})
+	entry, err := s.pool.ClaimRegistrationEmail(ctx, "gmail", 0, "prior")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.pool.SettleReservation(ctx, "prior", "review", 0, "checkpoint"); err != nil {
+		t.Fatal(err)
+	}
+	v, row := awaitRegistration(t, s, StartInput{ReviewLogin: true, EmailPoolID: entry.ID})
+	if lookups.Load() != 2 || other.Load() != 0 || changes.Load() != 0 || !row.LoginOnly || v.ErrorCode != "muse_workspace_retryable" ||
+		row.Upstream == nil || row.Upstream.Source != "GET /api/session" || v.Result != nil || strings.Contains(strings.Join(v.Logs, " "), "条款") {
+		t.Fatal("did not preserve the workspace decision", v.State, v.ErrorCode, lookups.Load(), other.Load())
+	}
+	assertNoLocalAccount(t, s, row)
 }
