@@ -160,20 +160,20 @@ function PagedPicker({ picker, result, id, value, choices, label, title, placeho
   );
 }
 
-export function RecentTasks({ onSelect, disabled }: { onSelect: (task: RecentTask) => void; disabled: boolean }) {
+export function RecentTasks({ onSelect, disabled }: { onSelect: (task: RecentTask) => void; disabled: (type: RecentTask["type"]) => boolean }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const tasks = useQuery({ queryKey: ["muse-recent"], queryFn: getRecentTasks, enabled: open, staleTime: 0, gcTime: 0 });
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button type="button" size="sm" variant="outline" disabled={disabled}><History />{t("museRegister.recent")}</Button>
+        <Button type="button" size="sm" variant="outline"><History />{t("museRegister.recent")}</Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="max-h-80 w-[min(24rem,90vw)] overflow-y-auto p-2">
         {tasks.isFetching ? <Spinner className="mx-auto my-2" /> : tasks.isError ? <Button variant="ghost" onClick={() => void tasks.refetch()}>{t("common.retry")}</Button>
           : !tasks.data?.items.length ? <p className="p-3 text-center text-sm text-muted-foreground">{t("common.noData")}</p>
           : tasks.data.items.map((task) => (
-            <button type="button" key={task.id} className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-xs hover:bg-accent"
+            <button type="button" key={task.id} disabled={disabled(task.type)} className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-xs hover:bg-accent disabled:opacity-50"
               onClick={() => { setOpen(false); onSelect(task); }}>
               <span>{t(task.type === "batch" ? "museRegister.modeBatch" : task.type === "login" ? "museRegister.modeLogin" : task.type === "rebind" ? "museRegister.modeRebind" : "museRegister.modeRegister")}</span>
               <span className="text-muted-foreground">{new Date(task.createdAt).toLocaleString()}</span>

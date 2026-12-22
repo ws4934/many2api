@@ -10,7 +10,7 @@ import { preferredOption, readPreference, writePreference } from "@/shared/lib/a
 import { canAct } from "./task-actions";
 import { useTaskCommand } from "./use-task-command";
 import { useTaskTracking } from "./use-task-tracking";
-import type { Slot } from "./task-slots";
+import type { Slot, TaskTab } from "./task-slots";
 import { modes, parseRegistrationView, serializeRegistrationView } from "./registration-view";
 import { ApiError } from "@/shared/api/client";
 import { Badge } from "@/components/ui/badge";
@@ -41,6 +41,8 @@ import {
 import { listAccounts } from "@/features/accounts/accounts-api";
 import { selectedProxyQuery } from "@/features/settings/settings-api";
 
+type StartIssue = { message: string; diagnostic?: MuseDiagnostic };
+
 const emptyRebind: RebindDraft = { email: "", mailbox: "", country: "SG" };
 const defaultInvites: { mode: InviteMode; text: string } = { mode: "global", text: "" };
 const stateBadgeVariant: Record<string, "default" | "secondary" | "destructive" | "outline"> = {
@@ -63,7 +65,7 @@ export function MuseRegisterPage() {
   };
   const {
     select, showSession, showBatch, openRecent, sessionQuery, session, expired,
-    batch, batchId, batchQuery, active, bindingBusy, references, rebindAccountId,
+    batch, batchId, batchQuery, active, bindingBusy: rebindActive, references, rebindAccountId,
   } = useTaskTracking(saved, mode, searchParams.get("accountId"));
   const command = useTaskCommand(session, { source: "page", login: mode === "login" });
   const validRebindId = /^[1-9]\d*$/.test(rebindAccountId) && Number.isSafeInteger(Number(rebindAccountId));
@@ -153,7 +155,12 @@ export function MuseRegisterPage() {
   const [rebindNodeId, setRebindNodeId] = useState(saved.rebindNodeId);
   const [batchLines, setBatchLines] = useState("");
   const [usePool, setUsePool] = useState(saved.usePool);
-  const [startError, setStartError] = useState<{ message: string; diagnostic?: MuseDiagnostic }>();
+  const tab: TaskTab = mode === "login" || mode === "batch" || mode === "rebind" ? mode : "register";
+  const [issues, setIssues] = useState<Partial<Record<TaskTab, StartIssue>>>({});
+  const startError = issues[tab];
+  function setStartError(issue: StartIssue | undefined, target = tab) {
+    setIssues((previous) => ({ ...previous, [target]: issue }));
+  }
   const queryClient = useQueryClient();
   // A login check can establish that this address needs registration.
   // Never convert that response into a submission or select a different Gmail.
@@ -186,14 +193,14 @@ export function MuseRegisterPage() {
     ...privateMutation,
     onMutate: () => {
       select(slot, null);
-      setStartError(undefined);
+      setStartError(undefined, slot);
     },
     onError: (error: Error) => {
       if (museFailure(error)?.errorCode === "rebind_account_missing") {
         void queryClient.invalidateQueries({ queryKey: ["accounts", "muse"] });
       }
       setStartError({ diagnostic: museFailure(error), message: error instanceof ApiError && ["museStartPending", "museStartConflict", "museNewSessionStorage", "museRegistrationInvalid", "museRegistrationStartFailed", "museProxyFailed", "adminUnauthorized", "invalidRequest"].includes(error.code)
-        ? error.message : t("apiErrors.museRegistrationFailed") });
+        ? error.message : t("apiErrors.museRegistrationFailed") }, slot);
     },
   });
   const startMutation = useMutation({ ...startOptions("register"), mutationFn: startMuseRegistration, onSettled: refreshPool });
@@ -203,14 +210,14 @@ export function MuseRegisterPage() {
     ...privateMutation, mutationFn: startMuseRebind, onSettled: refreshPool,
     onSuccess: (data) => {
       setMode("rebind");
-      setStartError(undefined);
+      setStartError(undefined, "rebind");
       setAfterLogin(undefined);
       showSession(data, "rebind");
     },
   });
   const batchStartMutation = useMutation({
     ...privateMutation,
-    onMutate: () => { select("batch", null); setStartError(undefined); },
+    onMutate: () => { select("batch", null); setStartError(undefined, "batch"); },
     mutationFn: startMuseBatch,
     onSettled: refreshPool,
     onSuccess: (data, input) => {
@@ -221,7 +228,7 @@ export function MuseRegisterPage() {
     },
     onError: (error: Error) => {
       setStartError({ diagnostic: museFailure(error), message: error instanceof ApiError && ["museStartPending", "museStartConflict", "museRegistrationInvalid", "adminUnauthorized", "invalidRequest"].includes(error.code)
-        ? error.message : t("apiErrors.museRegistrationFailed") });
+        ? error.message : t("apiErrors.museRegistrationFailed") }, "batch");
     },
   });
   const batchCancelMutation = useMutation({
@@ -232,9 +239,15 @@ export function MuseRegisterPage() {
   });
 
   const batchSubmitting = useIsMutating({ mutationKey: ["muse-command", "batch", batchId] }) > 0;
-  const starting = domainLoginMutation.isPending || nextRebind.isPending || startMutation.isPending || rebindMutation.isPending || batchStartMutation.isPending;
-  const acting = starting || command.submitting || batchSubmitting || batchCancelMutation.isPending;
-  const busy = acting || active;
+  const starts = {
+    register: startMutation.isPending, login: domainLoginMutation.isPending,
+    rebind: rebindMutation.isPending || nextRebind.isPending, batch: batchStartMutation.isPending,
+  };
+  const starting = starts[tab];
+  const bindingBusy = rebindActive || starts.rebind;
+  const busy = starting || active || (tab === "batch" ? batchSubmitting || batchCancelMutation.isPending : command.submitting);
+  const pendingCommands = useIsMutating({ mutationKey: ["muse-command"] });
+  const acting = Object.values(starts).some(Boolean) || pendingCommands > 0 || batchCancelMutation.isPending;
   // A pending mutation is still tied to its HTTP request. Once the task exists,
   // only the status query is tied to this page and it is safe to leave.
   useEffect(() => {
@@ -333,19 +346,19 @@ export function MuseRegisterPage() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Tabs className="min-w-0 max-w-full overflow-x-auto max-sm:w-full" value={mode} onValueChange={(value) => { setStartError(undefined); setMode(value as typeof mode); }}>
+        <Tabs className="min-w-0 max-w-full overflow-x-auto max-sm:w-full" value={mode} onValueChange={(value) => setMode(value as typeof mode)}>
           <TabsList className="grid h-auto w-full min-w-max grid-cols-4 gap-0.5 p-1 max-sm:rounded-xl sm:w-fit sm:grid-cols-7 sm:gap-1">
-            <TabsTrigger value="register" className="h-8 px-1 text-xs sm:px-4" disabled={acting}>{t("museRegister.modeRegister")}</TabsTrigger>
-            <TabsTrigger value="login" className="h-8 px-1 text-xs sm:px-4" disabled={acting}>{t("museRegister.modeLogin")}</TabsTrigger>
-            <TabsTrigger value="rebind" className="h-8 px-1 text-xs sm:px-4" disabled={acting}>{t("museRegister.modeRebind")}</TabsTrigger>
-            <TabsTrigger value="batch" className="h-8 px-1 text-xs sm:px-4" disabled={acting}>{t("museRegister.modeBatch")}</TabsTrigger>
-            <TabsTrigger value="pool" className="h-8 px-1 text-xs sm:px-4" disabled={acting}>{t("museRegister.modePool")}</TabsTrigger>
-            <TabsTrigger value="records" className="h-8 px-1 text-xs sm:px-4" disabled={acting}>{t("museRegister.records.tab")}</TabsTrigger>
-            <TabsTrigger value="stats" className="h-8 px-1 text-xs sm:px-4" disabled={acting}>{t("museRegister.stats.tab")}</TabsTrigger>
+            <TabsTrigger value="register" className="h-8 px-1 text-xs sm:px-4">{t("museRegister.modeRegister")}</TabsTrigger>
+            <TabsTrigger value="login" className="h-8 px-1 text-xs sm:px-4">{t("museRegister.modeLogin")}</TabsTrigger>
+            <TabsTrigger value="rebind" className="h-8 px-1 text-xs sm:px-4">{t("museRegister.modeRebind")}</TabsTrigger>
+            <TabsTrigger value="batch" className="h-8 px-1 text-xs sm:px-4">{t("museRegister.modeBatch")}</TabsTrigger>
+            <TabsTrigger value="pool" className="h-8 px-1 text-xs sm:px-4">{t("museRegister.modePool")}</TabsTrigger>
+            <TabsTrigger value="records" className="h-8 px-1 text-xs sm:px-4">{t("museRegister.records.tab")}</TabsTrigger>
+            <TabsTrigger value="stats" className="h-8 px-1 text-xs sm:px-4">{t("museRegister.stats.tab")}</TabsTrigger>
           </TabsList>
         </Tabs>
-        <RecentTasks disabled={acting} onSelect={(task) => {
-          setStartError(undefined);
+        <RecentTasks disabled={(type) => starts[type] || (type === "batch" && batchCancelMutation.isPending)} onSelect={(task) => {
+          setStartError(undefined, task.type);
           setMode(task.type);
           openRecent(task.type, task.id);
         }} />

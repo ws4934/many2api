@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -34,9 +34,13 @@ export function useTaskCommand(task: MuseRegistrationSessionDTO | MuseBatchItemD
   const { t } = useTranslation();
   const client = useQueryClient();
   const batchId = context.source === "batch" ? context.id : undefined;
+  // Subscribe to this task's in-flight command even after leaving the
+  // tab and coming back. Other tabs remain interactive in the meantime.
+  const mutationKey = ["muse-command", context.source, batchId, task?.sessionId];
+  const submitting = useIsMutating({ mutationKey, exact: true }) > 0;
   const mutation = useMutation({
     ...privateMutation,
-    mutationKey: ["muse-command", context.source, batchId],
+    mutationKey,
     mutationFn: execute,
     onSuccess: (data, { command }) => {
       cacheSession(client, data);
@@ -53,7 +57,7 @@ export function useTaskCommand(task: MuseRegistrationSessionDTO | MuseBatchItemD
       } else if (data.state === "cancelled") toast.success(t(data.kind === "login" ? "museRegister.states.cancelled" : "museRegister.cancelled"));
       else if (data.state === "failed" || data.state === "blocked" || data.errorMessage) {
         toast.error(data.kind === "login" && data.errorCode === "account_not_found" ? t("museRegister.domainNotFound") : data.errorMessage || t("museRegister.failed"));
-      } else if (command.action === "resend") {
+      } else if (command.action === "resend" && (data.state === "awaiting_otp" || data.state === "auto_waiting")) {
         if (data.startup?.dispatchPending) toast.info(t("museRegister.startup.accepted"));
         else toast.success(t("museRegister.resent"));
       }
@@ -64,9 +68,9 @@ export function useTaskCommand(task: MuseRegistrationSessionDTO | MuseBatchItemD
     },
   });
   function run(command: TaskCommand) {
-    if (mutation.isPending || !task?.sessionId || !canAct(task, command.action)) return;
+    if (!task?.sessionId || !canAct(task, command.action) || client.isMutating({ mutationKey, exact: true })) return;
     const login = context.source === "dialog" || (context.source === "page" && context.login);
     mutation.mutate({ id: task.sessionId, login, command }, { onSettled: mutation.reset });
   }
-  return { run, submitting: mutation.isPending, pending: mutation.isPending && mutation.variables.command.action === "submit_otp" };
+  return { run, submitting, pending: submitting && mutation.variables?.command.action === "submit_otp" };
 }

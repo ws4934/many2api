@@ -24,6 +24,8 @@ export function cacheSession(client: QueryClient, data: MuseRegistrationSessionD
   const queryKey = sessionKey(data.sessionId);
   // A late poll cannot undo an action. A late action cannot recreate a
   // session that was removed by navigation.
+  const current = client.getQueryData<MuseRegistrationSessionDTO>(queryKey);
+  if (current && terminal.has(current.state) && !terminal.has(data.state)) return;
   void client.cancelQueries({ queryKey, exact: true });
   if (create) client.setQueryData(queryKey, data);
   else client.setQueriesData({ queryKey, exact: true }, data);
