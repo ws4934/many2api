@@ -208,7 +208,7 @@ func TestStartFailureDetailsStaySafe(t *testing.T) {
 					return false
 				}
 				w.WriteHeader(tc.status)
-				io.WriteString(w, `{"error":"private-marker","cookie":"private-marker"}`)
+				io.WriteString(w, `{"error":"upstream_error_4099","cookie":"private-marker"}`)
 				return true
 			})
 			var output bytes.Buffer
@@ -231,7 +231,7 @@ func TestStartFailureDetailsStaySafe(t *testing.T) {
 				if !errors.As(err, &failure) || failure.code != tc.code {
 					t.Fatal("missing classified startup error")
 				}
-				if failure.Details().Upstream.HTTPStatus() != tc.status || failure.Details().Upstream.Message != "" {
+				if reply := failure.Details().Upstream; reply.HTTPStatus() != tc.status || !strings.Contains(reply.Body, "upstream_error_4099") || strings.Contains(reply.Body, "private-marker") {
 					t.Fatal("missing status or unsafe startup diagnostic")
 				}
 				message = err.Error()

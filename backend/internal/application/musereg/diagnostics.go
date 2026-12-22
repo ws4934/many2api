@@ -110,7 +110,7 @@ func (p *sessionPayload) failProvider(err error, fallback string) {
 }
 
 // Diagnostic storage is best effort: an unavailable preview must never undo
-// a committed outcome, prevent cleanup, or reveal the original body.
+// a committed outcome, prevent cleanup, or log the response body.
 func (s *Service) sealUpstream(upstream *museregister.UpstreamResponse) string {
 	safe := upstream.Safe()
 	if safe == nil || s.cipher == nil {

@@ -93,8 +93,7 @@ func (r *Registrar) bootstrapAccountsCenter(ctx context.Context, reg *Registrati
 	path := strings.TrimSuffix(final.Path, "/")
 	if center && path == "/oidc/callback" {
 		failure := regErr(http.StatusBadGateway, "accountscenter_callback_failed", "账号中心登录回调未完成", false)
-		failure.Upstream = &UpstreamResponse{Status: resp.StatusCode, Format: upstreamResponse(resp.StatusCode, body).Format}
-		return nil, failure
+		return nil, failure.withResponse(resp, body)
 	}
 	if (center && resp.StatusCode == http.StatusUnauthorized) || (resp.StatusCode == http.StatusOK &&
 		(publicPageHost(final) == "auth.meta.com" || (center && path == "/login"))) {
@@ -247,7 +246,7 @@ func (r *Registrar) accountsCenterGraphQL(ctx context.Context, reg *Registration
 		return nil, regErr(http.StatusBadGateway, "accountscenter_graphql_failed", "上游请求未成功", false).withResponse(resp, data)
 	}
 	if failure := centerResponseFailure(out); failure != nil {
-		return nil, failure.withJSON(out)
+		return nil, failure.withResponse(resp, data)
 	}
 	return out, nil
 }
@@ -305,7 +304,7 @@ func mutationRejected(result map[string]any) bool {
 func mutationFailure(data map[string]any, key, code string) error {
 	result := asMap(asMap(data["data"])[key])
 	if mutationRejected(result) {
-		return regErr(http.StatusBadRequest, code, "账号中心未确认操作", false).withJSON(result)
+		return regErr(http.StatusBadRequest, code, "账号中心未确认操作", false).withJSON(data)
 	}
 	if !boolField(result, "success") {
 		return centerIncomplete().withJSON(data)
@@ -617,11 +616,11 @@ func (r *Registrar) CompleteRebind(ctx context.Context, reg *RegistrationState, 
 		switch result["error_code"] {
 		case nil, "", float64(0), "0":
 		default:
-			return nil, regErr(http.StatusBadRequest, "accountscenter_delete_failed", "账号中心未确认移除原邮箱", false).withJSON(result)
+			return nil, regErr(http.StatusBadRequest, "accountscenter_delete_failed", "账号中心未确认移除原邮箱", false).withJSON(del)
 		}
 		if echo := strField(result, "client_mutation_id"); echo != "" {
 			if echo != mutationID {
-				return nil, centerIncomplete().withJSON(result)
+				return nil, centerIncomplete().withJSON(del)
 			}
 			// Both addresses were verified above. A matching success receipt
 			// proves removal; no further Accounts Center requests are needed.

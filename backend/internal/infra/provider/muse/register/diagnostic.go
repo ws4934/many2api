@@ -2,6 +2,7 @@ package register
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -15,9 +16,11 @@ import (
 	infraegress "github.com/chenyme/grok2api/backend/internal/infra/egress"
 )
 
-// UpstreamResponse is a projection of the failing response. Status is the
-// observed status, not our gateway's. Location contains only public URL parts.
+// Body and Headers are for the owning administrator's response viewer.
+// Code and Message are the legacy summary, not the source for the viewer.
 type UpstreamResponse struct {
+	Body     string `json:"body,omitempty"`
+	Headers  string `json:"headers,omitempty"`
 	Status   int    `json:"status"`
 	Format   string `json:"format"`
 	Location string `json:"location,omitempty"`
@@ -31,20 +34,21 @@ var (
 	privateText    = regexp.MustCompile(`(?i)token|secret|private|cookie|password|passcode|bearer|authorization|session[_-]?id|csrf|hatch_|api[_ -]?key|credential|验证码.{0,5}[0-9]|[0-9]{4}|[a-z0-9]{28}|[a-z0-9]\.[a-z0-9]|[a-z]+[0-9]+[a-z]+`)
 )
 
-// Reject suspicious fields in their entirety: truncating an opaque value or
-// attempting to remove just one credential can leave another one readable.
+// Keep the short summary compatible with old records. The diagnostic body
+// is prepared once, before entering the encrypted task/record store.
 func (u *UpstreamResponse) Safe() *UpstreamResponse {
 	if u == nil || u.Status < 100 || u.Status > 599 {
 		return nil
 	}
-	out := &UpstreamResponse{Status: u.Status, Format: u.Format}
+	out := &UpstreamResponse{Status: u.Status, Format: u.Format, Headers: u.Headers}
 	if pageRedirect(u.Status) {
 		out.Location = diagnosticLocation(u.Location)
 	}
 	switch out.Format {
-	case "empty", "html", "other", "large":
+	case "empty", "html", "large":
 		return out
-	case "json", "text":
+	case "json", "text", "other":
+		out.Body = u.Body
 	default:
 		return nil
 	}
@@ -103,22 +107,27 @@ func responseFields(status int, data map[string]any) *UpstreamResponse {
 
 func upstreamResponse(status int, body []byte) *UpstreamResponse {
 	u := &UpstreamResponse{Status: status}
-	body = bytes.TrimSpace(body)
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(body), []byte("\xef\xbb\xbf")))
+	data := unframeJSON(trimmed)
 	switch {
 	case len(body) == 0:
 		u.Format = "empty"
-	case body[0] == '<':
+	case isHTML(trimmed):
 		u.Format = "html"
-	case len(body) > 32<<10:
-		u.Format = "large"
-	default:
-		var fields map[string]any
-		if json.Unmarshal(unframeJSON(body), &fields) == nil && fields != nil {
-			return responseFields(status, fields)
+	case !utf8.Valid(body):
+		u.Format, u.Body = "other", base64.StdEncoding.EncodeToString(body)
+	case json.Valid(data):
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.UseNumber()
+		var value any
+		if dec.Decode(&value) == nil {
+			u = responseFields(status, asMap(value))
+			u.Body = jsonResponseBody(value)
 		}
-		u.Format = "other"
-		if (status >= 400 || pageRedirect(status)) && len(body) <= 960 && utf8.Valid(body) {
-			u.Format, u.Message = "text", string(body)
+	default:
+		u.Format, u.Body = "text", responseText(string(body))
+		if status >= 400 || pageRedirect(status) {
+			u.Message = u.Body
 		}
 	}
 	return u.Safe()
@@ -127,7 +136,13 @@ func upstreamResponse(status int, body []byte) *UpstreamResponse {
 // Attach only at the point that rejects a response. A later transport or
 // local storage failure must not inherit the last successful response.
 func (e RegistrationError) withResponse(resp *http.Response, body []byte) *RegistrationError {
-	e.Upstream = upstreamResponse(resp.StatusCode, body)
+	contentType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+	if len(body) > 0 && htmlMediaType(contentType) {
+		e.Upstream = &UpstreamResponse{Status: resp.StatusCode, Format: "html"}
+	} else {
+		e.Upstream = upstreamResponse(resp.StatusCode, body)
+	}
+	e.Upstream.Headers = responseHeaders(resp.Header)
 	if pageRedirect(resp.StatusCode) && len(resp.Header.Values("Location")) == 1 {
 		e.Upstream.Location = diagnosticLocation(resp.Header.Get("Location"))
 	}
@@ -185,6 +200,7 @@ func diagnosticLocation(raw string) string {
 func (e RegistrationError) withJSON(data map[string]any) *RegistrationError {
 	// The caller already checked for HTTP 200 before validating its JSON.
 	e.Upstream = responseFields(http.StatusOK, data)
+	e.Upstream.Body = jsonResponseBody(data)
 	return &e
 }
 

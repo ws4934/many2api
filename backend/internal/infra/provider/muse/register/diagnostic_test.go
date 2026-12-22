@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"strings"
 	"syscall"
@@ -74,7 +75,7 @@ func TestUpstreamProjection(t *testing.T) {
 		{"Service temporarily unavailable", "text", "", "Service temporarily unavailable"},
 		{"<html>private-marker</html>", "html", "", ""},
 		{"", "empty", "", ""},
-		{strings.Repeat("x", 33<<10), "large", "", ""},
+		{strings.Repeat("x", 33<<10), "text", "", ""},
 	} {
 		u := upstreamResponse(403, []byte(tc.body))
 		if u == nil || u.Status != 403 || u.Format != tc.format || u.Code != tc.code || u.Message != tc.message || *u.Safe() != *u {
@@ -90,5 +91,30 @@ func TestUpstreamProjection(t *testing.T) {
 	}
 	if ConnectionErrorCode(&net.DNSError{Name: "example.test"}, true) != "muse_proxy_dns_failed" || ConnectionErrorCode(context.DeadlineExceeded, true) != "muse_proxy_timeout" {
 		t.Fatal("proxy error lost its classification")
+	}
+}
+
+func TestResponseViewerBodies(t *testing.T) {
+	long := strings.Repeat("x", 50<<10) + "最后一行"
+	for _, tc := range []struct{ name, media, input, format, want string }{
+		{"no error fields", "application/json", `{"registration_state":"incomplete","nested":[null, false, {"id":1234567890123456789}]}`, "json", "1234567890123456789"},
+		{"prefixed array", "application/json", `for (;;);[{"step":"confirm","additional":{"code":2345678}}]`, "json", "2345678"},
+		{"empty object", "application/json", "{}", "json", "{}"},
+		{"null", "application/json", "null", "json", "null"},
+		{"large", "application/json", `{"msg":"` + long + `"}`, "json", long},
+		{"text", "text/plain", "  分支.123456\n" + long + "\n", "text", "  分支.123456\n" + long + "\n"},
+		{"xml", "application/xml", "<errors>1234</errors>", "text", "<errors>1234</errors>"},
+		{"broken json", "application/json", `{"response":`, "text", `{"response":`},
+		{"web page", "text/html; charset=utf-8", "private-marker", "html", ""},
+		{"sniff", "text/plain", "\ufeff  <!doctype html><HTML>private-marker</HTML>", "html", ""},
+		{"empty", "", "", "empty", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {tc.media}, "X-Request-Id": {"abc123"}, "Set-Cookie": {"private-marker"}}}
+			u := regErr(502, "test", "", false).withResponse(resp, []byte(tc.input)).Upstream
+			if u.Format != tc.format || !strings.Contains(u.Body, tc.want) || tc.want == "" && u.Body != "" || !strings.Contains(u.Headers, "abc123") || strings.Contains(u.Headers, "private-marker") || *u != *u.Safe() {
+				t.Fatal(u.Format, len(u.Body))
+			}
+		})
 	}
 }

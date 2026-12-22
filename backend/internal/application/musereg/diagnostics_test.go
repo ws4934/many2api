@@ -120,6 +120,9 @@ func TestUpstreamRecordScopeAndRetention(t *testing.T) {
 			if tc.follow && (row.Status != "success" || row.LastStep != "rebind_failed") {
 				t.Fatal("follow-up changed registration outcome")
 			}
+			if !strings.Contains(row.Upstream.Body, "NOT_AVAILABLE") || strings.Contains(row.Upstream.Body, "private-marker") {
+				t.Fatal("response lost or contains login credentials")
+			}
 			ctx := t.Context()
 			if _, err := s.Record(ctx, 2, row.ID); err == nil {
 				t.Fatal("other admin read the response")
@@ -170,5 +173,46 @@ func TestLocalRebindFailureDoesNotReuseRegistrationResponse(t *testing.T) {
 	if view.ErrorCode != "rebind_same_email" || row.ErrorCode != view.ErrorCode || row.Status != "success" || row.LastStep != "rebind_failed" ||
 		view.Upstream != nil || row.Upstream != nil {
 		t.Fatal("local failure received a stale reply or lost the original result", view.ErrorCode, row.Status, row.LastStep)
+	}
+}
+
+func TestManualLoginResponseViewer(t *testing.T) {
+	ctx := t.Context()
+	s, _ := registrationFixtureWithOverride(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+		switch r.URL.Path {
+		case "/api/auth/native/send-otp":
+			io.WriteString(w, `{"flow":"login"}`)
+		case "/api/auth/native/confirm-otp":
+			w.Header().Set("X-Request-Id", "req-123")
+			io.WriteString(w, `{"state":{"reason":"pending","flags":[false,null,1234567890123456789]},"request_id":"req-123","csrf_token":"private-marker"}`)
+		default:
+			return false
+		}
+		return true
+	})
+	v, err := s.Start(ctx, 1, StartInput{EmailProvider: "manual", Email: "viewer@gmail.com"})
+	if err != nil || v.State != "awaiting_login" {
+		t.Fatal(err, v.State)
+	}
+	id := v.SessionID
+	if _, err = s.ContinueLogin(ctx, id, 1); err != nil {
+		t.Fatal(err)
+	}
+	v, err = s.SubmitOTP(ctx, id, 1, "123456")
+	if err != nil || v.State != "failed" || v.Upstream.HTTPStatus() != 200 {
+		t.Fatal(err, v.State)
+	}
+	again, err := s.Get(ctx, id, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := s.Record(ctx, 1, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []*register.UpstreamResponse{v.Upstream, again.Upstream, row.Upstream} {
+		if u == nil || !strings.Contains(u.Body, "pending") || !strings.Contains(u.Body, "1234567890123456789") || !strings.Contains(u.Headers, "req-123") || strings.Contains(u.Body, "private-marker") {
+			t.Fatal("incomplete stored diagnostic")
+		}
 	}
 }
