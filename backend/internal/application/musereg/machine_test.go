@@ -61,6 +61,10 @@ func TestAccessDecisionAndMailbox(t *testing.T) {
 				return true
 			}, false)
 			_, r := awaitRegistration(t, s, StartInput{})
+			before, _, err := s.accounts.GetCredentialState(ctx, r.AccountID)
+			if err != nil || before.MuseAccess != "success" {
+				t.Fatalf("initial grant: %q, %v", before.MuseAccess, err)
+			}
 			login.Store(true)
 			v, err := s.StartLogin(ctx, 1, LoginInput{AccountID: r.AccountID, AsyncStart: true, EmailProvider: "manual"})
 			if err != nil {
@@ -76,6 +80,10 @@ func TestAccessDecisionAndMailbox(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+			}
+			after, _, err := s.accounts.GetCredentialState(ctx, r.AccountID)
+			if err != nil || after.MuseAccess != "waitlist" || after.AuthStatus != account.AuthStatusActive || snapshotCredential(after) != snapshotCredential(before) {
+				t.Fatalf("%s: product=%q health=%q, %v", mode, after.MuseAccess, after.AuthStatus, err)
 			}
 			pool, _ := s.ListEmailPool(ctx, "gmail")
 			if v.State != "done" || v.RegistrationResult != "waitlist" || v.Result != nil || pool[0].State != "bound" || pool[0].LastError != "waitlist" {

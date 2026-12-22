@@ -220,6 +220,9 @@ func (r *AccountRepository) CommitMuseLogin(ctx context.Context, expected accoun
 		if result.RowsAffected != 1 {
 			return repository.ErrConflict
 		}
+		if err := grantMuseAccess(tx, id); err != nil {
+			return err
+		}
 		if review == nil {
 			return tx.Model(&emailPoolEntryModel{}).
 				Where("account_id=? AND email=? AND health='bound' AND reserved_until IS NULL", id, normalizePoolEmail(expected.Email)).
@@ -284,6 +287,11 @@ func (r *AccountRepository) CommitMuseRegistration(ctx context.Context, value ac
 			return err
 		}
 		id = result.ID
+		if commit.Result == "success" {
+			if err := grantMuseAccess(tx, id); err != nil {
+				return err
+			}
+		}
 		if err := changedOne(tx.Model(&emailPoolEntryModel{}).
 			Where("(kind='gmail' OR (kind='domain' AND ?)) AND email=? AND account_id=0 AND used_for=? AND status='used' AND health='reserved' AND reserved_until>?", commit.LoginOnly, normalizePoolEmail(value.Email), owner, time.Now().UTC()).
 			Updates(map[string]any{"account_id": id, "health": "bound", "reserved_until": nil, "last_error": ""})); err != nil || commit.TaskID == "" {

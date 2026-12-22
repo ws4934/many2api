@@ -109,7 +109,7 @@ func poolViews(rows []repository.EmailPoolSummary) []PoolEntryView {
 	for _, row := range rows {
 		item := poolEntryView(row.Entry)
 		item.HasCredential = row.HasCredential
-		pendingBound := item.State == emailpool.Bound && row.Health == emailpool.Bound &&
+		pendingBound := row.PrimaryBinding && item.State == emailpool.Bound && row.Health == emailpool.Bound &&
 			slices.Contains([]string{"waitlist", "age", "face", "checkpoint"}, row.LastError)
 		item.CanReview = row.Kind == emailpool.KindGmail && (row.HasCredential || row.Provider == "manual") && !row.Disabled && row.ReservedUntil == nil &&
 			(pendingBound || item.State == emailpool.Review && row.Health == emailpool.Review)

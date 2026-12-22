@@ -16,9 +16,10 @@ export function MailboxStatus({ entry }: { entry?: MuseEmailPoolEntryDTO }) {
   const reason = (state === "review" || state === "bound") && entry?.lastError;
   const missing = state === "available" && entry && !entry.hasCredential;
   const verification = reason && ["age", "face", "checkpoint"].includes(reason);
-  const refused = reason === "blocked" && state === "review";
+  const refused = reason === "blocked";
   const tone = refused ? tones.invalid : missing ? tones.invalid : reason === "waitlist" ? tones.review : verification ? "bg-violet-500/10 text-violet-700 dark:text-violet-400" : tones[state];
-  const label = reason === "waitlist" || verification || refused
+  const label = refused && state === "bound" ? t("museAccess.product.blocked")
+    : reason === "waitlist" || verification || refused
     ? t(`museRegister.records.status.${reason}`)
     : missing ? t("museRegister.missingCredential")
     : t(`museRegister.poolState.${state}`);

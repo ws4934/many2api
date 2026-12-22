@@ -86,6 +86,24 @@ func TestNewAccountResponseExposesBuildBotFlagOnlyForBuild(t *testing.T) {
 	}
 }
 
+func TestMuseAccessIsIndependentOfAuthStatus(t *testing.T) {
+	for _, c := range []struct {
+		provider     accountdomain.Provider
+		access, want string
+	}{
+		{accountdomain.ProviderMuse, "waitlist", "waitlist"},
+		{accountdomain.ProviderMuse, "success", "success"},
+		{accountdomain.ProviderMuse, "", ""},
+		{accountdomain.ProviderMuse, "failed", ""},
+		{accountdomain.ProviderWeb, "waitlist", ""},
+	} {
+		got := newAccountResponse(accountapp.View{Credential: accountdomain.Credential{Provider: c.provider, AuthStatus: accountdomain.AuthStatusActive, MuseAccess: c.access}})
+		if got.MuseAccess != c.want || got.AuthStatus != "active" {
+			t.Fatalf("provider=%s product=%q auth=%q", c.provider, got.MuseAccess, got.AuthStatus)
+		}
+	}
+}
+
 func TestNewAccountResponseExposesAllLinkedAccounts(t *testing.T) {
 	response := newAccountResponse(accountapp.View{Credential: accountdomain.Credential{
 		Provider: accountdomain.ProviderWeb,

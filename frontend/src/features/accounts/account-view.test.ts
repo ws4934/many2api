@@ -14,6 +14,9 @@ test("an available channel in the URL takes priority over the remembered channel
 test("the local Muse view admits only display fields and values the controls support", () => {
   const view = { statusFilter: "active", pageSize: 100, sort: { field: "name", order: "asc" } };
   assert.deepEqual(parseMuseView(JSON.stringify({ ...view, search: "query", selection: ["1"] })), view);
+  for (const statusFilter of ["museGranted", "museWaitlist", "museVerification", "museBlocked", "museUnchecked"]) {
+    assert.equal(parseMuseView(JSON.stringify({ ...view, statusFilter })).statusFilter, statusFilter);
+  }
   for (const invalid of [{ pageSize: 0 }, { statusFilter: "other" }, { sort: { field: "email", order: "asc" } }]) {
     assert.deepEqual(parseMuseView(JSON.stringify({ ...view, ...invalid })), defaultView);
   }

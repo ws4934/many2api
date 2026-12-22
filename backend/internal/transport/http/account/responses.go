@@ -43,6 +43,7 @@ type accountResponse struct {
 	TeamID                   string                     `json:"teamId,omitempty"`
 	Enabled                  bool                       `json:"enabled"`
 	AuthStatus               string                     `json:"authStatus"`
+	MuseAccess               string                     `json:"museAccess,omitempty"`
 	ExpiresAt                *time.Time                 `json:"expiresAt,omitempty"`
 	Refreshable              bool                       `json:"refreshable"`
 	CredentialKind           string                     `json:"credentialKind,omitempty"`
@@ -190,6 +191,12 @@ func newAccountResponse(value accountapp.View) accountResponse {
 	}
 	for _, linked := range c.LinkedAccounts {
 		result.LinkedAccounts = append(result.LinkedAccounts, linkedAccountResponse{ID: linked.ID, Provider: string(linked.Provider), Name: linked.Name, Email: linked.Email, UserID: linked.UserID})
+	}
+	if c.Provider == accountdomain.ProviderMuse {
+		switch c.MuseAccess {
+		case "success", "waitlist", "face", "age", "checkpoint", "blocked":
+			result.MuseAccess = c.MuseAccess
+		}
 	}
 	if usage := value.MuseMedia; usage != nil {
 		stats := &museMediaResponse{Videos7d: usage.Videos7d, Images24h: usage.Images24h, Videos24h: usage.Videos24h}

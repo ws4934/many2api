@@ -1261,6 +1261,8 @@ const resources = {
       },
 
       museAccess: {
+        product: { success: "已放行", waitlist: "等待放行", age: "年龄验证", face: "人脸验证", checkpoint: "需要验证", blocked: "访问受限", unknown: "权限未检查" },
+        healthy: "凭据正常",
         googleAccess: "Google 授权管理", overview: "合计", configure: "配置",
         omnimail: { stored: "密码已保存", missing: "未保存密码", clear: "清除本地密码" },
         gmail: { stored: "密钥已保存", missing: "未保存密钥", clear: "清除本地密钥" },
@@ -2290,6 +2292,8 @@ const resources = {
       },
 
       museAccess: {
+        product: { success: "Access granted", waitlist: "Waitlisted", age: "Age check", face: "Face check", checkpoint: "Verification required", blocked: "Access restricted", unknown: "Access unchecked" },
+        healthy: "Credentials OK",
         googleAccess: "Google permissions", overview: "Total", configure: "Set up",
         omnimail: { stored: "Password saved", missing: "No saved password", clear: "Clear local password" },
         gmail: { stored: "Secret saved", missing: "No saved secret", clear: "Clear local secret" },

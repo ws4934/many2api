@@ -434,6 +434,16 @@ func linkedWebEgressIdentity(stored, sourceKey string) string {
 
 func applyAccountStatusFilter(query *gorm.DB, status string, now time.Time) *gorm.DB {
 	switch status {
+	case "museGranted":
+		return query.Where("muse_access='success'")
+	case "museWaitlist":
+		return query.Where("muse_access='waitlist'")
+	case "museVerification":
+		return query.Where("muse_access IN ('age','face','checkpoint')")
+	case "museBlocked":
+		return query.Where("muse_access='blocked'")
+	case "museUnchecked":
+		return query.Where("muse_access=''")
 	case "active":
 		return query.Where("enabled = ? AND auth_status = ? AND NOT "+accountRecoveryPredicate+" AND NOT "+providerQuotaExhaustedPredicate+" AND (cooldown_until IS NULL OR cooldown_until <= ?)", true, account.AuthStatusActive, now)
 	case "disabled":

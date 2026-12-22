@@ -100,6 +100,7 @@ export type AccountDTO = {
   plan?: string;
   enabled: boolean;
   authStatus: "active" | "reauthRequired";
+  museAccess?: "success" | "waitlist" | "age" | "face" | "checkpoint" | "blocked";
   expiresAt?: string;
   refreshable: boolean;
   /** How the credential was issued, e.g. the OAuth client; absent when the provider does not tell. */
@@ -251,6 +252,7 @@ const accountValidator = hasShape({
   failureCount: isNumber, cooldownUntil: isOptional(isString), lastError: isOptional(isString), lastUsedAt: isOptional(isString),
   enabledDoesNotClearCooldown: isOptional(isBoolean),
   linkedAccountId: isOptional(isString), linkedAccountName: isOptional(isString), linkedProvider: isOptional(isString), linkedAccounts: isOptional(isArrayOf(linkedAccountValidator)),
+  museAccess: isOptional(isOneOf("success", "waitlist", "age", "face", "checkpoint", "blocked")),
   museMedia: isOptional(hasShape({
     images24h: isNumber, videos24h: isNumber, videos7d: isNumber,
     imageCooldownUntil: isOptional(isString), videoCooldownUntil: isOptional(isString),

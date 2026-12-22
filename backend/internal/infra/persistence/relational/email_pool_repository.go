@@ -196,15 +196,17 @@ const primaryMailboxSQL = `EXISTS (SELECT 1 FROM provider_accounts a
 	WHERE a.id=registration_email_pools.account_id AND a.provider='muse'
 	AND LOWER(a.email)=registration_email_pools.email)`
 
-// A saved binding and a product access decision are independent. Only the
-// registration that owns this binding (same task AND account) is authoritative.
-// Once a review takes ownership, keep its last known decision on the mailbox.
-const poolAccessSQL = `CASE WHEN account_id<>0 AND last_error='' AND used_for LIKE 'register:%'
-	THEN COALESCE((SELECT r.result FROM muse_registration_records r
-		WHERE r.id=substr(registration_email_pools.used_for,10)
-		AND r.account_id=registration_email_pools.account_id
-		AND r.result IN ('waitlist','age','face','checkpoint')), '')
-	ELSE last_error END`
+// The product decision follows the account's primary address across a
+// rebind. Older bindings may only have an exact (task, account) receipt.
+const poolAccessSQL = `CASE WHEN account_id=0 THEN last_error ELSE COALESCE(
+	(SELECT CASE WHEN a.muse_access='success' OR LOWER(a.email)<>registration_email_pools.email THEN '' ELSE a.muse_access END
+		FROM provider_accounts a WHERE a.id=registration_email_pools.account_id AND a.provider='muse' AND a.muse_access<>''),
+	CASE WHEN last_error='' AND used_for LIKE 'register:%'
+		THEN COALESCE((SELECT r.result FROM muse_registration_records r
+			WHERE r.id=substr(registration_email_pools.used_for,10)
+			AND r.account_id=registration_email_pools.account_id
+			AND r.result IN ('waitlist','age','face','checkpoint')), '')
+		ELSE last_error END) END`
 
 func reviewMail(db *gorm.DB) *gorm.DB {
 	return db.Where("kind=? AND status=? AND reserved_until IS NULL AND disabled=false", emailpool.KindGmail, emailpool.StatusUsed).

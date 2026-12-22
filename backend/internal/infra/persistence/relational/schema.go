@@ -184,6 +184,9 @@ func (d *Database) initializeSchema(ctx context.Context) error {
 			return fmt.Errorf("初始化数据库索引: %w", err)
 		}
 	}
+	if err := backfillMuseAccess(db); err != nil {
+		return fmt.Errorf("迁移 Muse 账号访问状态: %w", err)
+	}
 	return nil
 }
 

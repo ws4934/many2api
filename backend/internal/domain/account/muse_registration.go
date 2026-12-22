@@ -122,7 +122,15 @@ type MuseRegistrationCommit struct {
 	At        time.Time
 }
 
+// MuseAccessDecision restricts a pending/denied product decision to the
+// primary login identity that was actually checked. It never replaces credentials.
+type MuseAccessDecision struct {
+	Expected Credential
+	Result   string
+}
+
 type MuseRecordUpdate struct {
+	Access *MuseAccessDecision
 	// Only a terminal registration owning this reservation may settle it.
 	MailboxID      uint64
 	ReleaseMailbox bool

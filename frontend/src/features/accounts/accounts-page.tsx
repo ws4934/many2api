@@ -37,7 +37,7 @@ import { preferredOption, readPreference, writePreference } from "@/shared/lib/a
 import { cn } from "@/shared/lib/cn";
 import { formatDateTime, formatNumber } from "@/shared/lib/format";
 import { nextTableSort, type SortOrder } from "@/shared/lib/table-sort";
-import { defaultView, parseMuseView, statusLabels, type AccountView } from "./account-view";
+import { defaultView, museStatusLabels, parseMuseView, statusLabels, type AccountView } from "./account-view";
 import {
   cleanupAccounts,
   clearAccountCooldown,
@@ -128,7 +128,7 @@ function AccountsWorkspace({ providers }: { providers: ProviderDTO[] }) {
   const view = isMuse ? museView : otherView;
   const { pageSize, statusFilter, sort } = view;
   const customView = pageSize !== defaultView.pageSize || sort.field !== defaultView.sort.field || sort.order !== defaultView.sort.order;
-  const statusOptions = Object.entries(statusLabels).map(([value, label]) => ({ value, label: t(label) }));
+  const statusOptions = Object.entries(isMuse ? museStatusLabels : statusLabels).map(([value, label]) => ({ value, label: t(label) }));
   const [search, setSearch] = useState("");
   const [filters, setFilters] = useState<Partial<Record<AccountFilterId, string>>>({});
   const [egressFilter, setEgressFilter] = useState("");
@@ -1736,7 +1736,29 @@ function AccountMetricPanel({ icon, label, value, detail, detailItems, loading, 
   );
 }
 
-function AccountStatus({ account, blockingQuotaMode }: { account: AccountDTO; blockingQuotaMode?: string }) {
+type StatusProps = { account: AccountDTO; blockingQuotaMode?: string };
+
+function AccountStatus(props: StatusProps) {
+  const { t } = useTranslation();
+  if (props.account.provider !== "muse") return <AccountHealth {...props} />;
+
+  const access = props.account.museAccess ?? "unknown";
+  const tone = access === "success" ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+    : access === "waitlist" ? "bg-amber-500/10 text-amber-800 dark:text-amber-300"
+    : access === "blocked" ? "bg-destructive/10 text-destructive"
+    : access === "unknown" ? "text-muted-foreground"
+    : "bg-violet-500/10 text-violet-700 dark:text-violet-300";
+  return (
+    <div className="inline-flex flex-col items-center gap-1">
+      <Badge variant={access === "unknown" ? "outline" : "secondary"} className={tone}>
+        {t("museAccess.product." + access)}
+      </Badge>
+      <AccountHealth {...props} />
+    </div>
+  );
+}
+
+function AccountHealth({ account, blockingQuotaMode }: StatusProps) {
   const { t, i18n } = useTranslation();
   if (!account.enabled) {
     return <Badge variant="outline" className="text-muted-foreground">{t("accounts.statusDisabled")}</Badge>;
@@ -1792,6 +1814,7 @@ function AccountStatus({ account, blockingQuotaMode }: { account: AccountDTO; bl
   if (account.cooldownUntil && new Date(account.cooldownUntil) > new Date()) {
     return <Badge variant="secondary" className="bg-amber-500/10 text-amber-700 dark:text-amber-300">{t("accounts.statusCooldown")}</Badge>;
   }
+  if (account.provider === "muse") return <span className="text-xs text-muted-foreground">{t("museAccess.healthy")}</span>;
   return <Badge variant="secondary" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">{t("accounts.statusActive")}</Badge>;
 }
 

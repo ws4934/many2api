@@ -72,24 +72,6 @@ func (r *MuseTaskStore) Update(ctx context.Context, v account.AuthSession) error
 	return updateMuseTask(r.db.db.WithContext(ctx), v)
 }
 
-// Standalone re-login has no registration record or mailbox reservation.
-// Only annotate the same primary binding if the credential is still current.
-func (r *MuseTaskStore) FinishLoginDecision(ctx context.Context, v account.AuthSession, c account.Credential, decision string) error {
-	if !v.Finished || !slices.Contains([]string{"waitlist", "age", "face", "checkpoint"}, decision) {
-		return repository.ErrConflict
-	}
-	return r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := updateMuseTask(tx, v); err != nil {
-			return err
-		}
-		unchanged := tx.Model(&accountCredentialModel{}).Select("1").Where("account_id=? AND encrypted_state=? AND encrypted_primary=? AND encrypted_refresh=?", c.ID, c.EncryptedState, c.EncryptedAccessToken, c.EncryptedRefreshToken)
-		return tx.Model(&emailPoolEntryModel{}).
-			Where("account_id=? AND email=? AND health='bound' AND reserved_until IS NULL AND "+primaryMailboxSQL, c.ID, normalizePoolEmail(c.Email)).
-			Where("EXISTS (?)", unchanged).
-			Updates(map[string]any{"last_error": decision, "updated_at": time.Now().UTC()}).Error
-	})
-}
-
 func (r *MuseTaskStore) FinishWithRecord(ctx context.Context, v account.AuthSession, recordID string, change account.MuseRecordUpdate) error {
 	return r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := updateMuseTask(tx, v); err != nil {
@@ -122,7 +104,11 @@ func settleRegistrationMailbox(tx *gorm.DB, id string, change account.MuseRecord
 	if change.Result == "checkpoint" || change.Result == "blocked" {
 		reason = change.Result
 	}
-	return claim.Updates(endReview(now, reason)).Error
+	values := endReview(now, reason)
+	// A challenge before identity confirmation is not a product decision
+	// for a bound account. Keep its last verified result.
+	values["last_error"] = gorm.Expr("CASE WHEN account_id<>0 THEN "+poolAccessSQL+" ELSE ? END", values["last_error"])
+	return claim.Updates(values).Error
 }
 
 func updateMuseTask(tx *gorm.DB, v account.AuthSession) error {
@@ -183,6 +169,14 @@ func (r *MuseTaskStore) Recent(ctx context.Context, adminID uint64, now time.Tim
 }
 
 func finishMuseRecord(tx *gorm.DB, v account.AuthSession, recordID string, change account.MuseRecordUpdate) error {
+	if change.Access != nil {
+		if !v.Finished {
+			return repository.ErrConflict
+		}
+		if err := recordMuseAccess(tx, *change.Access, change.MailboxID, v.ID); err != nil {
+			return err
+		}
+	}
 	if !change.Finish {
 		if change.MailboxID != 0 {
 			return repository.ErrConflict

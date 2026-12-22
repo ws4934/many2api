@@ -16,10 +16,6 @@ import (
 var errInvalidEnvelope = fmt.Errorf("%w: 无效的任务记录", ErrSessionStorage)
 var errStaleCheckpoint = fmt.Errorf("%w: 任务状态已更新", ErrSessionStorage)
 
-type loginDecisionStore interface {
-	FinishLoginDecision(context.Context, accountdomain.AuthSession, accountdomain.Credential, string) error
-}
-
 // Keep the immutable owner, ID and deadline inside the authenticated data as
 // well as in the storage index. An intact ciphertext must not be transferable
 // to another row or become valid again by extending the outer expiry.
@@ -118,8 +114,8 @@ func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSes
 	}
 	// Capture ownership before sealSession removes the reservation and
 	// login consent. OTP dispatch alone never proves an address is free.
-	expected := payload.ExpectedCredential
 	recordID, change := payload.RecordID, terminalRecord(payload)
+	change.Access = payload.accessDecision()
 	owner := payload.Reservation
 	if terminal(payload.Status) && payload.trackedAccess() && owner == "register:"+session.ID {
 		change.MailboxID = payload.PoolID
@@ -160,14 +156,8 @@ func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSes
 	}
 	if expired {
 		err = archive.FinishExpired(ctx, session, now, recordID, change)
-	} else if hasRecords && change.Finish {
+	} else if hasRecords && (change.Finish || change.Access != nil) {
 		err = store.FinishWithRecord(ctx, session, recordID, change)
-	} else if store, ok := s.sessions.(loginDecisionStore); ok && payload.Kind == "login" && payload.Status == "done" && payload.Result == nil && expected != nil && payload.AccountID != 0 {
-		credential := accountdomain.Credential{
-			ID: payload.AccountID, Email: payload.Reg.Email, EncryptedState: expected.State,
-			EncryptedAccessToken: expected.Primary, EncryptedRefreshToken: expected.Refresh,
-		}
-		err = store.FinishLoginDecision(ctx, session, credential, payload.RegistrationResult)
 	} else {
 		err = s.sessions.Update(ctx, session)
 	}

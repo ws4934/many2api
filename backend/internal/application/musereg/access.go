@@ -129,3 +129,23 @@ func (s *Service) awaitDecision(ctx context.Context, session account.AuthSession
 	s.stopPolling(session.ID, nil)
 	return s.view(session, p), nil
 }
+
+// Product access is not credential health. Only persist a decision from the
+// verified login, never an OTP challenge, a failed request or a rebind.
+func (p *sessionPayload) accessDecision() *account.MuseAccessDecision {
+	expected := p.ExpectedCredential
+	if expected == nil || p.AccountID == 0 || p.Reg == nil || p.Result != nil ||
+		!(p.Kind == "login" || (p.Kind == "register" && p.LoginApproved)) {
+		return nil
+	}
+	pending := p.Status == "done" && (p.Reg.Outcome == account.MuseWaitlist || p.Reg.Outcome == account.MuseCheckpoint)
+	denied := p.Status == "blocked" && p.ErrorCode == "geo_blocked"
+	if !pending && !denied {
+		return nil
+	}
+	return &account.MuseAccessDecision{
+		Expected: account.Credential{ID: p.AccountID, Email: p.Reg.Email, EncryptedState: expected.State,
+			EncryptedAccessToken: expected.Primary, EncryptedRefreshToken: expected.Refresh},
+		Result: p.RegistrationResult,
+	}
+}

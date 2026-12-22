@@ -86,7 +86,7 @@ func toAccountDomain(value accountModel) account.Credential {
 		ID: value.ID, Provider: account.Provider(value.Provider), AuthType: authType, Name: value.Name, Email: value.Email,
 		UserID: value.UserID, TeamID: value.TeamID, SourceKey: value.SourceKey, OIDCClientID: clientID,
 		EncryptedAccessToken: encryptedPrimary, EncryptedRefreshToken: encryptedRefresh, EncryptedCloudflareCookie: encryptedCloudflareCookie,
-		EncryptedState: encryptedState, Plan: value.Plan,
+		EncryptedState: encryptedState, Plan: value.Plan, MuseAccess: value.MuseAccess,
 		Memory:          account.MemoryState{Revision: value.MemoryRevision, Enabled: value.MemoryEnabled, CheckedAt: value.MemoryCheckedAt, ClearStatus: value.MemoryClearStatus, ClearAttemptAt: value.MemoryClearAttemptAt, ClearedAt: value.MemoryClearedAt},
 		ConsoleAPIKeyID: consoleAPIKeyID, EncryptedConsoleWorkOSSession: encryptedConsoleWorkOSSession,
 		ExpiresAt: expiresAt, RefreshDueAt: refreshDueAt, LastRefreshAt: lastRefreshAt,

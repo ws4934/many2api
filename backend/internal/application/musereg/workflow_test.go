@@ -930,8 +930,8 @@ func TestBoundWaitlistReview(t *testing.T) {
 	}
 	check(true)
 	after, _, err := s.accounts.GetCredentialState(ctx, id)
-	if err != nil || snapshotCredential(before) != snapshotCredential(after) {
-		t.Fatal("pending credentials changed", err)
+	if err != nil || after.MuseAccess != "waitlist" || snapshotCredential(before) != snapshotCredential(after) {
+		t.Fatal("pending access / credentials", after.MuseAccess, err)
 	}
 	granted.Store(true)
 	mockGmail(t, 200, true)
@@ -941,7 +941,7 @@ func TestBoundWaitlistReview(t *testing.T) {
 	}
 	check(false)
 	after, _, err = s.accounts.GetCredentialState(ctx, id)
-	if err != nil || after.UserID != "vm-test" || snapshotCredential(before) == snapshotCredential(after) || before.Enabled != after.Enabled {
+	if err != nil || after.MuseAccess != "success" || after.UserID != "vm-test" || snapshotCredential(before) == snapshotCredential(after) || before.Enabled != after.Enabled {
 		t.Fatal("account not refreshed in place", err)
 	}
 	if _, err = s.Start(ctx, 1, input); err == nil {
