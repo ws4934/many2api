@@ -16,18 +16,19 @@ import (
 // Millisecond timestamps share a clock. Proxy preflight gates inbox access;
 // the send barrier waits for both the mailbox baseline and auth.
 type StartupTiming struct {
-	DispatchPending bool  `json:"dispatchPending,omitempty"`
-	Sent            bool  `json:"sent"`
-	ObservedAt      int64 `json:"observedAt,omitempty"`
-	StartedAt       int64 `json:"startedAt"`
-	ProxyCheck      bool  `json:"proxyCheck,omitempty"`
-	HomeRetryAt     int64 `json:"homeRetryAt,omitempty"`
-	SIDChanged      bool  `json:"sidChanged,omitempty"`
-	InboxReadyAt    int64 `json:"inboxReadyAt,omitempty"`
-	HomeAt          int64 `json:"homeAt,omitempty"`
-	AuthReadyAt     int64 `json:"authReadyAt,omitempty"`
-	SendingAt       int64 `json:"sendingAt,omitempty"`
-	FinishedAt      int64 `json:"finishedAt,omitempty"`
+	DispatchPending bool   `json:"dispatchPending,omitempty"`
+	Sent            bool   `json:"sent"`
+	ObservedAt      int64  `json:"observedAt,omitempty"`
+	StartedAt       int64  `json:"startedAt"`
+	ProxyCheck      bool   `json:"proxyCheck,omitempty"`
+	HomeRetryAt     int64  `json:"homeRetryAt,omitempty"`
+	HomeRetryReason string `json:"homeRetryReason,omitempty"`
+	SIDChanged      bool   `json:"sidChanged,omitempty"`
+	InboxReadyAt    int64  `json:"inboxReadyAt,omitempty"`
+	HomeAt          int64  `json:"homeAt,omitempty"`
+	AuthReadyAt     int64  `json:"authReadyAt,omitempty"`
+	SendingAt       int64  `json:"sendingAt,omitempty"`
+	FinishedAt      int64  `json:"finishedAt,omitempty"`
 }
 
 type startPlan struct {
@@ -98,9 +99,14 @@ func (s *Service) runStartup(ctx context.Context, session account.AuthSession, p
 		switch step {
 		case "inbox_ready":
 			p.Startup.InboxReadyAt = now
-		case "home_retry", "home_sid_retry":
+		case "home_retry", "home_sid_retry", "home_eof_sid_retry":
 			p.Startup.HomeRetryAt = now
-			p.Startup.SIDChanged = step == "home_sid_retry"
+			p.Startup.SIDChanged = step != "home_retry"
+			p.Startup.HomeRetryReason = "timeout"
+			if step == "home_eof_sid_retry" {
+				p.Startup.HomeRetryReason = "eof"
+			}
+			p.Events = append(p.Events, sessionEvent{State: step, At: s.now()})
 		case "home":
 			p.Startup.HomeAt = now
 		case "auth_ready":

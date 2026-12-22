@@ -19,6 +19,9 @@ type sessionEvent struct {
 }
 
 var eventLabels = map[string]string{
+	"home_eof_sid_retry":         "代理预检连接提前关闭（EOF），已更换 SID 重试",
+	"home_sid_retry":             "代理预检超时，已更换 SID 重试",
+	"home_retry":                 "代理预检超时，使用原代理重试",
 	"waitlist_verification":      "Muse 仍要求额外验证（CCV），未放行",
 	"starting":                   "正在准备登录会话和邮箱",
 	"sending_otp":                "正在发送验证码",
@@ -222,6 +225,10 @@ func (p *sessionPayload) recordEvent() {
 	state := p.Status
 	if state == "confirming" && p.Reg != nil && len(p.Reg.MetaAccounts) != 0 {
 		state = "selecting_account"
+	}
+	// Progress checkpoints after a home retry are still in the same startup.
+	if state == "starting" && p.Startup != nil && p.Startup.HomeRetryAt != 0 {
+		return
 	}
 	if state == "starting" && p.Kind == "rebind" {
 		state = "rebind_starting"

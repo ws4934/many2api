@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -155,5 +156,135 @@ func TestProxyPreflightRejectsBeforeMailbox(t *testing.T) {
 		if err != nil || available.Total != 1 || count.Load() != 1 || mail.Load() != 0 {
 			t.Fatal("inbox used, lease lost or rejected request retried", err, available.Total, count.Load(), mail.Load())
 		}
+	}
+}
+
+// A closed proxy tunnel before the first response byte must not be confused
+// with a truncated response. Only the initial homepage can change SID.
+func TestProxyPreflightEOF(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		enabled      bool
+		wantAttempts int
+		wantReady    bool
+	}{
+		{"recover", true, 4, true},
+		{"tls-eof", true, 2, false},
+		{"disabled", false, 1, false},
+		{"partial-body", true, 1, false},
+		{"after-redirect", true, 2, false},
+		{"dispatch", true, 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts, auth, codes atomic.Int32
+			var mu sync.Mutex
+			var identities []string
+			site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/":
+					if tc.name == "after-redirect" {
+						http.Redirect(w, r, "/start", 302)
+						return
+					}
+					io.WriteString(w, "OK")
+				case "/api/auth/native/restart":
+					auth.Add(1)
+					w.WriteHeader(201)
+					io.WriteString(w, `{"csrf_token":"fixture"}`)
+				case "/api/auth/native/send-otp":
+					codes.Add(1)
+					io.WriteString(w, `{"flow":"register"}`)
+				default:
+					t.Error("unexpected request", r.URL.Path)
+				}
+			}))
+			defer site.Close()
+			forward := localForwardProxy(t, func(*http.Request) {})
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := attempts.Add(1)
+				mu.Lock()
+				identities = append(identities, r.Header.Get("Proxy-Authorization"))
+				mu.Unlock()
+				if tc.name == "recover" && n > 1 || tc.name == "after-redirect" && n == 1 || tc.name == "dispatch" && n < 3 {
+					forward.Config.Handler.ServeHTTP(w, r)
+					return
+				}
+				conn, rw, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+				io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n")
+				if tc.name == "tls-eof" {
+					// Close after receiving the ClientHello, before the TLS reply.
+					_, _ = rw.Read(make([]byte, 16384))
+					return
+				}
+				req, err := http.ReadRequest(rw.Reader)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_, _ = io.Copy(io.Discard, req.Body)
+				req.Body.Close()
+				if req.URL.Path == "/api/auth/native/send-otp" {
+					codes.Add(1)
+				}
+				if tc.name == "partial-body" {
+					io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nshort")
+				}
+			}))
+			defer proxy.Close()
+			target := site.URL
+			if tc.name == "tls-eof" {
+				target = "https://" + site.Listener.Addr().String()
+			}
+			s := registrationTestService(t, target)
+			p := addTestProxy(t, s, "test", "http://test-{account}:fixture@"+proxy.Listener.Addr().String())
+			v, err := s.Start(t.Context(), 1, StartInput{AsyncStart: true, EmailProvider: "manual", Email: "test@gmail.com", ProxyProfileID: p.ID, AutoRotateProxy: tc.enabled})
+			if err != nil {
+				t.Fatal(err)
+			}
+			v = waitStart(t, s, v.SessionID, func(v SessionView) bool { return v.State != "starting" && v.State != "sending_otp" })
+			retry := tc.name == "recover" || tc.name == "tls-eof"
+			if v.Startup.SIDChanged != retry || (v.Startup.HomeRetryAt != 0) != retry || (v.State == "awaiting_otp") != tc.wantReady {
+				t.Fatal("unexpected retry", v.State, v.ErrorCode, v.Startup.SIDChanged, attempts.Load())
+			}
+			if retry {
+				logs := strings.Join(v.Logs, "\n")
+				if strings.Count(logs, eventLabels["home_eof_sid_retry"]) != 1 || strings.Count(logs, eventLabels["starting"]) != 1 {
+					t.Fatal("missing or duplicate preflight events", v.Logs)
+				}
+				row, err := s.Record(t.Context(), 1, v.SessionID)
+				if err != nil || v.Startup.HomeRetryReason != "eof" || len(row.Timeline) < 4 || row.Timeline[3].Step != "home_eof_sid_retry" {
+					t.Fatal("missing EOF retry diagnostic", err, v.Startup.HomeRetryReason)
+				}
+			}
+			if !tc.wantReady && v.ErrorCode != "muse_proxy_eof" {
+				t.Fatal("lost EOF", v.ErrorCode)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if tc.wantReady || tc.name == "dispatch" {
+				if auth.Load() != 1 || codes.Load() != 1 {
+					t.Fatal("authentication or dispatch repeated")
+				}
+			} else if auth.Load() != 0 || codes.Load() != 0 || v.Startup.InboxReadyAt != 0 {
+				t.Fatal("continued after failed preflight")
+			}
+			if len(identities) != tc.wantAttempts || identities[0] == "" {
+				t.Fatal("unexpected proxy use", len(identities))
+			}
+			for i := 1; i < len(identities); i++ {
+				if (identities[i] != identities[0]) != retry || identities[i] != identities[1] {
+					t.Fatal("wrong SID used")
+				}
+			}
+			if tc.wantReady {
+				_, _ = s.Cancel(t.Context(), v.SessionID, 1)
+			}
+		})
 	}
 }

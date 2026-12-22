@@ -110,10 +110,14 @@ func (r *Registrar) rotateAffinity(reg *RegistrationState) {
 
 const maxProxySIDRotations = 5
 
+func (reg *RegistrationState) canRotateSID() bool {
+	return reg != nil && reg.TaskProxy != nil && reg.TaskProxy.Sticky && reg.TaskProxy.AllowSIDRotation &&
+		reg.ProxyAttempt < maxProxySIDRotations
+}
+
 // A change of session identifier never implies a verified change of exit IP.
 func (r *Registrar) rotateSID(reg *RegistrationState, reason string) bool {
-	if reg == nil || reg.TaskProxy == nil || !reg.TaskProxy.Sticky || !reg.TaskProxy.AllowSIDRotation ||
-		reg.ProxyAttempt >= maxProxySIDRotations {
+	if !reg.canRotateSID() {
 		return false
 	}
 	r.rotateAffinity(reg)
@@ -650,6 +654,20 @@ func failedProxyDial(err error) bool {
 	return false
 }
 
+// No redirect or part of a response may have established a session on
+// the old route. A TLS handshake closing early is still pre-response.
+func (w *ConnectionFailure) beforeResponse() bool {
+	if w.redirected || len(w.Phases) == 0 {
+		return false
+	}
+	for _, phase := range w.Phases {
+		if phase.Stage == "headers" || phase.Stage == "body" {
+			return false
+		}
+	}
+	return true
+}
+
 // PreflightHome uses the real, unauthenticated home GET, not a third-party
 // IP check. Its cookies and route belong to this one startup only.
 func (r *Registrar) PreflightHome(ctx context.Context, reg *RegistrationState, backups []TaskProxy, switched func(TaskProxy, TaskProxy, error)) error {
@@ -670,29 +688,33 @@ func (r *Registrar) PreflightHome(ctx context.Context, reg *RegistrationState, b
 		}
 		var failure *RegistrationError
 		var wire *ConnectionFailure
-		if !retried && (resp == nil || resp.StatusCode == http.StatusOK) &&
-			errors.As(err, &wire) && errors.As(err, &failure) && failure.Code == "muse_proxy_timeout" {
-			// A redirect, response headers or partial body binds the navigation
-			// to the original route. Never replay a redirect URL directly.
-			untouched := resp == nil && !wire.redirected && len(wire.Phases) > 0
-			for _, phase := range wire.Phases {
-				if phase.Stage == "headers" || phase.Stage == "body" {
-					untouched = false
+		if !retried && errors.As(err, &wire) && errors.As(err, &failure) {
+			untouched := resp == nil && wire.beforeResponse()
+			canSwitch := untouched && !reg.savedLogin && reg.WaterfallID == "" && !reg.OTPSendAttempted && reg.canRotateSID()
+			// EOF only adds a retry for an opted-in dynamic route. Otherwise
+			// retain the existing backup policy. Both causes share one retry.
+			eof := failure.Code == "muse_proxy_eof" && canSwitch
+			timeout := failure.Code == "muse_proxy_timeout" && (resp == nil || resp.StatusCode == http.StatusOK)
+			if eof || timeout {
+				if !untouched {
+					backups = nil
 				}
+				if !waitForProxyRotation(ctx) {
+					return ctx.Err()
+				}
+				retried = true
+				switch {
+				case eof:
+					r.rotateSID(reg, "home_eof")
+					reg.step("home_eof_sid_retry")
+				case canSwitch:
+					r.rotateSID(reg, "home_timeout")
+					reg.step("home_sid_retry")
+				default:
+					reg.step("home_retry")
+				}
+				continue
 			}
-			if !untouched {
-				backups = nil
-			}
-			if !waitForProxyRotation(ctx) {
-				return ctx.Err()
-			}
-			retried = true
-			if untouched && !reg.savedLogin && reg.WaterfallID == "" && !reg.OTPSendAttempted && r.rotateSID(reg, "home_timeout") {
-				reg.step("home_sid_retry")
-			} else {
-				reg.step("home_retry")
-			}
-			continue
 		}
 		if resp != nil || len(backups) == 0 || !failedProxyDial(err) {
 			return err
