@@ -115,6 +115,13 @@ export function MuseSettings({ form, runtime, activeURL, children }: ConnectionP
         <SettingsField controlId="muse-reg-session-ttl" label={t("settingsMuse.sessionTTL")} error={regErrors?.sessionTTL}><Controller control={form.control} name="providerMuse.registration.sessionTTL" render={({ field }) => <DurationInput id="muse-reg-session-ttl" value={field.value} onChange={field.onChange} />} /></SettingsField>
         <SettingsField controlId="muse-reg-max-concurrent" label={t("settingsMuse.maxConcurrent")} description={t("settingsMuse.maxConcurrentHelp")} error={regErrors?.maxConcurrent}><Input id="muse-reg-max-concurrent" type="number" min={0} max={16} {...form.register("providerMuse.registration.maxConcurrent", { valueAsNumber: true })} /></SettingsField>
         <SettingsField controlId="muse-reg-batch-max" label={t("settingsMuse.batchMaxEmails")} description={t("settingsMuse.batchMaxEmailsHelp")} error={regErrors?.batchMaxEmails}><Input id="muse-reg-batch-max" type="number" min={0} max={200} {...form.register("providerMuse.registration.batchMaxEmails", { valueAsNumber: true })} /></SettingsField>
+      </SettingsSection>
+      <SettingsSection title={t("settingsMuse.telemetryTitle")} action={
+        <Button asChild variant="ghost" className="-mr-2 gap-1 px-2 text-muted-foreground">
+          <Link to="/system-logs?provider=muse&search=muse_telemetry">{t("settingsMuse.telemetryLogs")}<ArrowUpRight /></Link>
+        </Button>
+      }>
+        <p className="pt-4 text-[13px] leading-5 text-muted-foreground">{t("settingsMuse.telemetryHelp")}</p>
         <SettingsSwitch control={form.control} name="providerMuse.registration.falcoEnabled" controlId="muse-reg-falco" label={t("settingsMuse.falcoEnabled")} description={t("settingsMuse.falcoEnabledHelp")} />
         <SettingsSwitch control={form.control} name="providerMuse.registration.caaEnabled" controlId="muse-reg-caa" label={t("settingsMuse.caaEnabled")} description={t("settingsMuse.caaEnabledHelp")} />
       </SettingsSection>

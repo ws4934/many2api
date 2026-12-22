@@ -3,9 +3,7 @@ package register
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"math/rand/v2"
-	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -53,40 +51,32 @@ func (r *Registrar) caaEvent(reg *RegistrationState, table, eventName, category,
 	return e
 }
 
-func (r *Registrar) sendCAA(ctx context.Context, reg *RegistrationState, events []map[string]any, log func(string)) {
+func (r *Registrar) sendCAA(ctx context.Context, reg *RegistrationState, events []map[string]any) {
 	if !r.cfg.CaaEnabled || len(events) == 0 {
 		return
 	}
-	body, _ := json.Marshal(map[string]any{"events": events})
-	resp, data, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/auth/caa-events", "caa", body, nil)
-	if err != nil {
-		log("caa-events 上报失败: " + err.Error())
-		return
-	}
-	if resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusOK {
-		log(fmt.Sprintf("caa-events 返回 HTTP %d: %s", resp.StatusCode, truncate(string(data), 120)))
-	}
+	r.report(ctx, reg, "caa", len(events), map[string]any{"events": events})
 }
 
-func (r *Registrar) caaPageShown(ctx context.Context, reg *RegistrationState, log func(string)) {
+func (r *Registrar) caaPageShown(ctx context.Context, reg *RegistrationState) {
 	r.sendCAA(ctx, reg, []map[string]any{r.caaEvent(reg, caaLoginTable, "contactpoint_page_shown", "contactpoint_page_interaction", "login_manual", "contactpoint", map[string]any{
 		"extra_client_data": map[string]any{"is_native": "1"},
-	})}, log)
+	})})
 }
 
-func (r *Registrar) caaFocus(ctx context.Context, reg *RegistrationState, log func(string)) {
+func (r *Registrar) caaFocus(ctx context.Context, reg *RegistrationState) {
 	r.sendCAA(ctx, reg, []map[string]any{r.caaEvent(reg, caaLoginTable, "contactpoint_focus", "contactpoint_page_interaction", "login_manual", "contactpoint", map[string]any{
 		"extra_client_data": map[string]any{"is_native": "1"},
-	})}, log)
+	})})
 }
 
-func (r *Registrar) caaContinueClicked(ctx context.Context, reg *RegistrationState, log func(string)) {
+func (r *Registrar) caaContinueClicked(ctx context.Context, reg *RegistrationState) {
 	r.sendCAA(ctx, reg, []map[string]any{r.caaEvent(reg, caaLoginTable, "contactpoint_continue_clicked", "contactpoint_page_interaction", "login_manual", "contactpoint", map[string]any{
 		"contact_point_type": "EMAIL_ADDRESS", "extra_client_data": map[string]any{"is_native": "1"},
-	})}, log)
+	})})
 }
 
-func (r *Registrar) caaRegistrationStart(ctx context.Context, reg *RegistrationState, log func(string)) {
+func (r *Registrar) caaRegistrationStart(ctx context.Context, reg *RegistrationState) {
 	r.sendCAA(ctx, reg, []map[string]any{
 		r.caaEvent(reg, caaLoginTable, "password_saving_start", "impression", "ntm", "otp", map[string]any{
 			"extra_client_data": map[string]any{"is_native": "1", "is_checked": "1"},
@@ -99,30 +89,30 @@ func (r *Registrar) caaRegistrationStart(ctx context.Context, reg *RegistrationS
 			"state": "confirmation_start", "entry_point": "login_home", "contact_point_type": "EMAIL_ADDRESS",
 			"extra_client_data": map[string]any{"is_native": "1", "flow_source": "server"},
 		}),
-	}, log)
+	})
 }
 
-func (r *Registrar) caaOTPTyped(ctx context.Context, reg *RegistrationState, log func(string)) {
+func (r *Registrar) caaOTPTyped(ctx context.Context, reg *RegistrationState) {
 	r.sendCAA(ctx, reg, []map[string]any{r.caaEvent(reg, caaAcqTable, "confirmation_flow_state", "confirmation_funnel", "ntm", "confirmation", map[string]any{
 		"state": "confirmation_next", "entry_point": "login_home", "contact_point_type": "EMAIL_ADDRESS",
 		"extra_client_data": map[string]any{"is_native": "1", "flow_source": "server"},
-	})}, log)
+	})})
 }
 
-func (r *Registrar) caaOTPSuccess(ctx context.Context, reg *RegistrationState, log func(string)) {
+func (r *Registrar) caaOTPSuccess(ctx context.Context, reg *RegistrationState) {
 	r.sendCAA(ctx, reg, []map[string]any{r.caaEvent(reg, caaAcqTable, "confirmation_flow_state", "confirmation_funnel", "ntm", "confirmation", map[string]any{
 		"state": "confirmation_success", "entry_point": "login_home", "contact_point_type": "EMAIL_ADDRESS",
 		"extra_client_data": map[string]any{"is_native": "1", "flow_source": "server"},
-	})}, log)
+	})})
 }
 
-func (r *Registrar) caaBirthdayStart(ctx context.Context, reg *RegistrationState, log func(string)) {
+func (r *Registrar) caaBirthdayStart(ctx context.Context, reg *RegistrationState) {
 	r.sendCAA(ctx, reg, []map[string]any{r.caaEvent(reg, caaAcqTable, "registration_flow_state", "registration_funnel", "ntm", "birthday", map[string]any{
 		"state": "birthday_start", "entry_point": "login_home", "extra_client_data": map[string]any{"is_native": "1"},
-	})}, log)
+	})})
 }
 
-func (r *Registrar) caaBirthdayNext(ctx context.Context, reg *RegistrationState, log func(string)) {
+func (r *Registrar) caaBirthdayNext(ctx context.Context, reg *RegistrationState) {
 	r.sendCAA(ctx, reg, []map[string]any{
 		r.caaEvent(reg, caaAcqTable, "registration_flow_state", "registration_funnel", "ntm", "birthday", map[string]any{
 			"state": "birthday_next", "entry_point": "login_home", "extra_client_data": map[string]any{"is_native": "1"},
@@ -131,17 +121,17 @@ func (r *Registrar) caaBirthdayNext(ctx context.Context, reg *RegistrationState,
 			"state": "create_attempt", "entry_point": "login_home", "contact_point_type": "EMAIL_ADDRESS",
 			"extra_client_data": map[string]any{"is_native": "1"},
 		}),
-	}, log)
+	})
 }
 
-func (r *Registrar) caaCreateSuccess(ctx context.Context, reg *RegistrationState, userID string, log func(string)) {
+func (r *Registrar) caaCreateSuccess(ctx context.Context, reg *RegistrationState, userID string) {
 	r.sendCAA(ctx, reg, []map[string]any{r.caaEvent(reg, caaAcqTable, "registration_flow_state", "registration_funnel", "ntm", "account_creation", map[string]any{
 		"state": "create_success", "entry_point": "login_home", "contact_point_type": "EMAIL_ADDRESS",
 		"created_user_id": userID, "extra_client_data": map[string]any{"is_native": "1"},
-	})}, log)
+	})})
 }
 
-func (r *Registrar) caaLoginSuccess(ctx context.Context, reg *RegistrationState, userID string, log func(string)) {
+func (r *Registrar) caaLoginSuccess(ctx context.Context, reg *RegistrationState, userID string) {
 	r.sendCAA(ctx, reg, []map[string]any{
 		r.caaEvent(reg, caaLoginTable, "login_success", "login_success", "ntm", "tos", map[string]any{
 			"extra_client_data":    map[string]any{"is_native": "1", "login_source": "Registration", "login_credential_type": "new_account", "is_2fa": "false"},
@@ -150,7 +140,7 @@ func (r *Registrar) caaLoginSuccess(ctx context.Context, reg *RegistrationState,
 		r.caaEvent(reg, caaLoginTable, "password_saving_opt_in", "interaction", "ntm", "otp", map[string]any{
 			"extra_client_data": map[string]any{"is_native": "1"},
 		}),
-	}, log)
+	})
 }
 
 // ---------------- Falco behavior/performance ----------------
@@ -237,7 +227,7 @@ func (r *Registrar) falcoPerfEvent(reg *RegistrationState, uri string) map[strin
 	return map[string]any{"event": "perf", "timeInMs": now, "payload": string(raw), "rate": 1}
 }
 
-func (r *Registrar) sendFalco(ctx context.Context, reg *RegistrationState, events []map[string]any, log func(string)) {
+func (r *Registrar) sendFalco(ctx context.Context, reg *RegistrationState, events []map[string]any) {
 	if !r.cfg.FalcoEnabled || len(events) == 0 {
 		return
 	}
@@ -245,20 +235,12 @@ func (r *Registrar) sendFalco(ctx context.Context, reg *RegistrationState, event
 	if user == nil {
 		user = map[string]any{"kind": "loggedOut"}
 	}
-	body, _ := json.Marshal(map[string]any{
+	r.report(ctx, reg, "falco", len(events), map[string]any{
 		"sessionId": uuid.NewString(), "user": user, "machineId": "not_set", "events": events,
 	})
-	resp, data, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/falco", "json", body, map[string]string{"Referer": r.siteURL + "/"})
-	if err != nil {
-		log("falco 上报失败: " + err.Error())
-		return
-	}
-	if resp.StatusCode != http.StatusOK {
-		log(fmt.Sprintf("falco 返回 HTTP %d: %s", resp.StatusCode, truncate(string(data), 120)))
-	}
 }
 
-func (r *Registrar) sendRegistrationTelemetry(ctx context.Context, reg *RegistrationState, log func(string)) {
+func (r *Registrar) sendRegistrationTelemetry(ctx context.Context, reg *RegistrationState) {
 	if !r.cfg.FalcoEnabled {
 		return
 	}
@@ -266,5 +248,5 @@ func (r *Registrar) sendRegistrationTelemetry(ctx context.Context, reg *Registra
 		r.falcoPerfEvent(reg, r.siteURL+"/"),
 		r.falcoEvent(reg, "hatch_web_interaction", r.siteURL+"/", "click", "activation_continue", "", map[string]any{"surface": "onboarding", "vm_type": "standard"}, r.siteURL+"/access/disclosure"),
 	}
-	r.sendFalco(ctx, reg, events, log)
+	r.sendFalco(ctx, reg, events)
 }

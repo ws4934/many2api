@@ -38,6 +38,7 @@ type RegisterConfig struct {
 	// FalcoEnabled/CaaEnabled opt into optional muse.ai behavior/funnel telemetry.
 	FalcoEnabled bool
 	CaaEnabled   bool
+	Telemetry    *Telemetry
 }
 
 // Registrar uses the same Chrome identity and route throughout each HTTP session.
@@ -60,6 +61,12 @@ func NewRegistrar(egress *infraegress.Manager, cfg RegisterConfig) *Registrar {
 	}
 	if strings.TrimSpace(cfg.ChromeVersion) == "" {
 		cfg.ChromeVersion = defaultChromeVersion
+	}
+	if cfg.Telemetry == nil && (cfg.FalcoEnabled || cfg.CaaEnabled) {
+		cfg.Telemetry = NewTelemetry(nil)
+	}
+	if cfg.Telemetry != nil {
+		cfg.Telemetry.configure(cfg.FalcoEnabled, cfg.CaaEnabled)
 	}
 	return &Registrar{
 		egress: egress, cfg: cfg,
@@ -411,6 +418,7 @@ func (r *Registrar) acquire(ctx context.Context, reg *RegistrationState) (*infra
 }
 
 func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, target, kind string, body []byte, extra map[string]string) (*http.Response, []byte, error) {
+	telemetry := kind == "caa" || kind == "falco"
 	identity := r.identity(reg)
 	version := r.chromeVersion()
 	ua := identity.userAgent(version)
@@ -453,7 +461,7 @@ func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, targ
 		request.Header.Set("Sec-Fetch-Mode", "navigate")
 		request.Header.Set("Sec-Fetch-Dest", "document")
 		request.Header.Set("Upgrade-Insecure-Requests", "1")
-	case "json":
+	case "json", "falco":
 		request.Header.Set("Accept", "*/*")
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Origin", r.siteURL)
@@ -535,10 +543,14 @@ func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, targ
 				return nil, &ConnectionFailure{error: resolveErr, Phases: trace.Finish()}
 			}
 			resp, sendErr = lease.DoPinnedHTTPS(req, host)
+		} else if telemetry {
+			// Optional telemetry must not invalidate a business session or
+			// contribute to egress failure feedback.
+			resp, sendErr = lease.DoDeferredForbidden(req)
 		} else {
 			resp, sendErr = lease.Do(req)
 		}
-		if reg.TaskProxy == nil && !external {
+		if reg.TaskProxy == nil && !external && !telemetry {
 			status := 0
 			if resp != nil {
 				status = resp.StatusCode
@@ -569,12 +581,16 @@ func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, targ
 		return nil, nil, err
 	}
 	trace.ReadingBody()
-	data, readErr := io.ReadAll(io.LimitReader(response.Body, 8<<20))
+	limit := int64(8 << 20)
+	if telemetry {
+		limit = maxTelemetryBytes + 1
+	}
+	data, readErr := io.ReadAll(io.LimitReader(response.Body, limit))
 	_ = response.Body.Close()
 	if readErr != nil {
 		return response, nil, failure(readErr)
 	}
-	if page {
+	if page && r.cfg.FalcoEnabled {
 		if user := parseFalcoUser(string(data)); user != nil {
 			reg.FalcoUser = user
 		}
@@ -742,10 +758,10 @@ func (r *Registrar) PrepareRegistration(ctx context.Context, reg *RegistrationSt
 	reg.step("auth_ready")
 	log(fmt.Sprintf("restart OK（saved_accounts=%d）", savedCount))
 	if r.cfg.CaaEnabled {
-		r.caaPageShown(ctx, reg, log)
-		r.caaFocus(ctx, reg, log)
-		r.caaContinueClicked(ctx, reg, log)
-		r.caaRegistrationStart(ctx, reg, log)
+		r.caaPageShown(ctx, reg)
+		r.caaFocus(ctx, reg)
+		r.caaContinueClicked(ctx, reg)
+		r.caaRegistrationStart(ctx, reg)
 	}
 
 	return savedCount, nil
@@ -825,7 +841,7 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 		log = func(string) {}
 	}
 	if r.cfg.CaaEnabled {
-		r.caaOTPTyped(ctx, reg, log)
+		r.caaOTPTyped(ctx, reg)
 	}
 	confirmBody, _ := json.Marshal(map[string]any{
 		"otp_code": strings.TrimSpace(code), "remember_device": true,
@@ -868,12 +884,12 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	reg.step("otp_verified")
 	log(fmt.Sprintf("confirm-otp OK state=completion_required tos=%s", reg.TOSContentVersion))
 	if r.cfg.CaaEnabled {
-		r.caaOTPSuccess(ctx, reg, log)
+		r.caaOTPSuccess(ctx, reg)
 	}
 	profile = defaultProfile(profile)
 	if r.cfg.CaaEnabled {
-		r.caaBirthdayStart(ctx, reg, log)
-		r.caaBirthdayNext(ctx, reg, log)
+		r.caaBirthdayStart(ctx, reg)
+		r.caaBirthdayNext(ctx, reg)
 	}
 	completionBody, _ := json.Marshal(map[string]any{
 		"date_of_birth": profile.DateOfBirth, "first_name": profile.FirstName, "last_name": profile.LastName,
@@ -906,8 +922,8 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	reg.step("created")
 	log(fmt.Sprintf("register-completion OK account_id=%s", reg.FrlAccountID))
 	if r.cfg.CaaEnabled {
-		r.caaCreateSuccess(ctx, reg, reg.FrlAccountID, log)
-		r.caaLoginSuccess(ctx, reg, reg.FrlAccountID, log)
+		r.caaCreateSuccess(ctx, reg, reg.FrlAccountID)
+		r.caaLoginSuccess(ctx, reg, reg.FrlAccountID)
 	}
 
 	if err := r.bootstrapSession(ctx, reg, log); err != nil {
@@ -952,7 +968,7 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 		return registrationSummary(reg), nil
 	}
 	if r.cfg.FalcoEnabled {
-		r.sendRegistrationTelemetry(ctx, reg, log)
+		r.sendRegistrationTelemetry(ctx, reg)
 	}
 
 	if err := r.acceptTOS(ctx, reg, log); err != nil {

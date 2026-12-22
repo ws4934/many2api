@@ -63,7 +63,7 @@ export function SystemLogsPage() {
 
   const summary = (entry: SystemLog) => {
     const key = logReasonKey(entry);
-    return key ? t(`systemLogs.reasons.${key}`) : logSummary(entry);
+    return key ? t(`systemLogs.reasons.${key}`) : logSummary(entry, (outcome) => t(`systemLogs.telemetry.${outcome}`, { defaultValue: outcome }));
   };
   const accountButton = (entry: SystemLog) => entry.accountId ? (
     <button className="block max-w-full text-left hover:underline" title={logAccountLabel(entry)} onClick={() => change("accountId", String(entry.accountId))}>

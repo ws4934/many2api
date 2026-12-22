@@ -45,10 +45,20 @@ export function logReason(entry: SystemLog): string {
   return error;
 }
 
-export function logSummary(entry: SystemLog): string {
+export function logSummary(entry: SystemLog, outcomeLabel: (value: string) => string = (value) => value): string {
   const reason = logReason(entry);
   if (reason) return reason;
   const { method, path, status, duration_ms: duration } = entry.fields;
+  if (entry.message === "muse_telemetry") {
+    const { report, submitted, accepted, outcome } = entry.fields;
+    return [
+      report === "falco" ? "Falco" : report === "caa" ? "CAA" : "",
+      typeof outcome === "string" ? outcomeLabel(outcome) : "",
+      typeof submitted === "number" ? `${typeof accepted === "number" ? accepted : "—"}/${submitted}` : "",
+      typeof status === "number" && status > 0 ? `HTTP ${status}` : "",
+      typeof duration === "number" ? `${duration} ms` : "",
+    ].filter(Boolean).join(" · ");
+  }
   if (entry.message === "http_request" && typeof method === "string" && typeof path === "string") {
     return `${method} ${path}${typeof status === "number" ? ` · HTTP ${status}` : ""}${typeof duration === "number" ? ` · ${duration} ms` : ""}`;
   }

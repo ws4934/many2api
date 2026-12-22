@@ -30,12 +30,10 @@ func TestTelemetryDisabledByDefault(t *testing.T) {
 	registrar.cookieHost = "muse.ai"
 	reg := registrar.NewRegistration("s", "", "zh-CN", "SG", TaskProxy{})
 	reg.WaterfallID = "wf1"
-	logs := []string{}
-	logFn := func(s string) { logs = append(logs, s) }
-	registrar.caaPageShown(context.Background(), reg, logFn)
-	registrar.sendRegistrationTelemetry(context.Background(), reg, logFn)
-	if len(logs) != 0 {
-		t.Fatalf("unexpected logs: %v", logs)
+	registrar.caaPageShown(context.Background(), reg)
+	registrar.sendRegistrationTelemetry(context.Background(), reg)
+	if registrar.cfg.Telemetry != nil {
+		t.Fatal("disabled telemetry should not allocate a queue")
 	}
 }
 
@@ -78,10 +76,10 @@ func TestTelemetryEnabledSendsCAAAndFalco(t *testing.T) {
 	reg := registrar.NewRegistration("s", "", "zh-CN", "SG", TaskProxy{})
 	reg.WaterfallID = "wf1"
 	reg.FalcoUser = map[string]any{"kind": "user", "identifier": "123", "claims": []string{"at.test"}}
-	var logs []string
-	logFn := func(s string) { logs = append(logs, s) }
-	registrar.caaPageShown(context.Background(), reg, logFn)
-	registrar.sendRegistrationTelemetry(context.Background(), reg, logFn)
+	registrar.caaPageShown(context.Background(), reg)
+	registrar.sendRegistrationTelemetry(context.Background(), reg)
+	registrar.cfg.Telemetry.workers.Wait()
+	registrar.cfg.Telemetry.Close()
 	mu.Lock()
 	defer mu.Unlock()
 	events, _ := caaBody["events"].([]any)

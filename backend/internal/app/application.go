@@ -90,6 +90,7 @@ type Application struct {
 	gateway         *gateway.Service
 	media           *mediaapp.Service
 	museTasks       *museregapp.Service
+	museTelemetry   *museregister.Telemetry
 	quotaRecovery   *quotarecoveryapp.Service
 	accounts        *accountapp.Service
 	models          *modelapp.Service
@@ -295,7 +296,13 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (_ *Applic
 	accountService.SetTaskPools(conversionPool, syncPool, refreshPool)
 	accountService.SetDetectPool(detectPool)
 	emailPoolRepo := relational.NewEmailPoolRepository(database)
-	museRegistrar := museregister.NewRegistrar(egressManager, museRegisterConfig(cfg))
+	museTelemetry := museregister.NewTelemetry(logger)
+	newMuseRegistrar := func(c config.Config) *museregister.Registrar {
+		options := museRegisterConfig(c)
+		options.Telemetry = museTelemetry
+		return museregister.NewRegistrar(egressManager, options)
+	}
+	museRegistrar := newMuseRegistrar(cfg)
 	museRegistrationService := museregapp.NewService(museRegistrar, emailPoolRepo, egressRepo, accountService, relational.NewMuseTaskStore(database), cipher, museRegistrationConfig(cfg))
 	museRegistrationService.SetLogger(logger)
 	if err := accountService.RebuildBuildBotFlagIndex(ctx); err != nil {
@@ -436,7 +443,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (_ *Applic
 		chatgptAdapter.UpdateConfig(chatgptProviderConfig(next))
 		adobeAdapter.UpdateConfig(adobeProviderConfig(next))
 		museAdapter.UpdateConfig(museProviderConfig(next))
-		museRegistrationService.UpdateRuntime(museRegistrationConfig(next), museregister.NewRegistrar(egressManager, museRegisterConfig(next)))
+		museRegistrationService.UpdateRuntime(museRegistrationConfig(next), newMuseRegistrar(next))
 		gatewayService.UpdateMaxImageCount(next.Media.MaxImageCount)
 		gatewayService.UpdateDefaultImageModel(cmp.Or(next.Provider.ChatGPT.DefaultImageModel, chatgpt.DefaultImageModel))
 		egressManager.SetExtensionClearance(egressdomain.Scope(account.ProviderChatGPT), chatgptClearanceTarget(next))
@@ -496,7 +503,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (_ *Applic
 	return &Application{chatgpt: chatgptAdapter,
 		logger: logger, systemLogs: systemLogs, database: database, server: server, inferenceGate: inferenceConcurrency,
 		audits: auditService, responses: responseRepo, cleanupLock: refreshLock, runtime: runtimeStore,
-		settingsBus: settingsBus, invalidationBus: invalidationBus, settings: settingsService, gateway: gatewayService, media: mediaService, museTasks: museRegistrationService, quotaRecovery: quotaRecoveryService, accounts: accountService, models: modelService, clientKeys: clientKeyService, updates: updateService, invalidations: invalidationService,
+		settingsBus: settingsBus, invalidationBus: invalidationBus, settings: settingsService, gateway: gatewayService, media: mediaService, museTasks: museRegistrationService, museTelemetry: museTelemetry, quotaRecovery: quotaRecoveryService, accounts: accountService, models: modelService, clientKeys: clientKeyService, updates: updateService, invalidations: invalidationService,
 		accountRepo: accountRepo, modelRepo: modelRepo, providers: providers, web: webAdapter, egress: egressManager, egressOps: egressService, startup: startup,
 	}, nil
 }
@@ -962,6 +969,9 @@ func (a *Application) logPerformanceMetrics() {
 }
 
 func (a *Application) Close() error {
+	if a.museTelemetry != nil {
+		a.museTelemetry.Close()
+	}
 	if a.chatgpt != nil {
 		_ = a.chatgpt.Close()
 	}

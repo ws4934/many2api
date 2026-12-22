@@ -17,6 +17,14 @@ it("shows the HTTP method, route and status instead of a wall of generic request
   assert.equal(logSummary(entry), "POST /api/admin/v1/accounts/:id/refresh-quota · HTTP 503 · 8 ms");
 });
 
+it("distinguishes missing Muse acknowledgements from zero accepted events", () => {
+  const entry = { id: 4, createdAt: "2026-12-18T10:00:00Z", level: "WARN", message: "muse_telemetry", instanceId: "", provider: "muse", accountId: 0, accountName: "", requestId: "" };
+  const fields = { report: "falco", submitted: 2, accepted: 1, outcome: "partial", status: 200, duration_ms: 17 };
+  assert.equal(logSummary({ ...entry, fields }, (key) => key === "partial" ? "部分接受" : key), "Falco · 部分接受 · 1/2 · HTTP 200 · 17 ms");
+  assert.equal(logSummary({ ...entry, fields: { ...fields, accepted: 0, outcome: "rejected" } }), "Falco · rejected · 0/2 · HTTP 200 · 17 ms");
+  assert.equal(logSummary({ ...entry, fields: { ...fields, report: "caa", accepted: null, status: 0, outcome: "timeout" } }), "CAA · timeout · —/2 · 17 ms");
+});
+
 it("collapses repeated historical Web quota errors without hiding different failures", () => {
   const entry = { id: 1, createdAt: "2026-12-12T11:00:00Z", level: "WARN", message: "account_quota_sync_failed", instanceId: "", provider: "grok_web", accountId: 12, accountName: "", requestId: "", fields: { error: "HTTP 403\nHTTP 403" } };
   assert.equal(logReason(entry), "HTTP 403");

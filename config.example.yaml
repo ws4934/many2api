@@ -253,6 +253,8 @@ provider:
       # Google OAuth 应用的回调地址，不含 code 和 state。留空时手动粘贴模式使用 http://127.0.0.1，
       # 自动回调模式使用网关地址下的 /api/admin/v1/muse/email-pool/oauth/gmail/callback。
       gmailOAuthRedirectURI: ""
-      # 可选：开启后注册流程会向 muse.ai 上报行为/性能事件（falco）和注册漏斗事件（CAA）
+      # 可选：仅注册流程在后台向 muse.ai 上报，不等待回执、不重试。独立登录、复查和换绑不触发。
+      # Falco：新账号进入条款步骤时，上报随机生成的性能数据与引导交互事件。
       falcoEnabled: false
+      # CAA：从注册入口开始分批上报。后续转为登录时，前期事件可能已发送。
       caaEnabled: false
