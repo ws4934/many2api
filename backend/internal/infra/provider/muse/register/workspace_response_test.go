@@ -94,3 +94,20 @@ func TestWorkspaceRetryCancellation(t *testing.T) {
 		t.Fatal("cancelled retry", err, calls.Load())
 	}
 }
+
+func TestHomeVMIDFallbackReadsOnboardingPage(t *testing.T) {
+	var seen string
+	r := pageTestRegistrar(t, func(w http.ResponseWriter, req *http.Request) {
+		seen = req.URL.Path + "?" + req.URL.RawQuery
+		if req.Method != http.MethodGet || req.URL.Path != "/" || req.URL.RawQuery != "aymh_complete=1" {
+			t.Error("unexpected fallback request", req.Method, req.URL.String())
+			return
+		}
+		_, _ = io.WriteString(w, `<script>self.__next_f.push([1,"{\"vmId\":\"123e4567-e89b-12d3-a456-426614174000\"}"])</script>`)
+	})
+	reg := r.NewRegistration("home-vm", "", "", "", TaskProxy{})
+	id, err := r.readHomeVMID(t.Context(), reg)
+	if err != nil || id != "123e4567-e89b-12d3-a456-426614174000" || seen == "" {
+		t.Fatalf("id=%q err=%v seen=%q", id, err, seen)
+	}
+}

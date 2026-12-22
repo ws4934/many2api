@@ -933,6 +933,11 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	if err := r.bootstrapSession(ctx, reg, log); err != nil {
 		return nil, err
 	}
+	if !reg.hasDisclosure() {
+		if err := r.fetchDisclosure(ctx, reg); err != nil {
+			return nil, err
+		}
+	}
 	// save-account is best effort before /access.
 	if _, _, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/auth/save-account", "json", nil, nil); err != nil {
 		if verificationStop(err) {

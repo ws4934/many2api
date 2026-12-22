@@ -3,8 +3,10 @@ package register
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/google/uuid"
@@ -176,13 +178,51 @@ func (r *Registrar) verifiedWorkspace(ctx context.Context, reg *RegistrationStat
 	return w.receipt, nil
 }
 
+var homeVMIDRe = regexp.MustCompile(`(?i)vmId["\\]*\s*:\s*["\\]*([0-9a-fA-F-]{36})`)
+
+// The web client falls back to the onboarding homepage when /api/session has
+// not exposed a VM id yet. Keep this read-only and never invent an identity
+// from an unrelated page.
+func (r *Registrar) readHomeVMID(ctx context.Context, reg *RegistrationState) (string, error) {
+	resp, body, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/?aymh_complete=1", "html", nil, nil)
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", regErr(http.StatusBadGateway, "muse_session_failed", "无法读取工作区标识", false).withResponse(resp, body)
+	}
+	match := homeVMIDRe.FindSubmatch(body)
+	if len(match) != 2 {
+		return "", nil
+	}
+	id, err := uuid.Parse(string(match[1]))
+	if err != nil {
+		return "", nil
+	}
+	return id.String(), nil
+}
+
 func (r *Registrar) wakeAndReadSession(ctx context.Context, reg *RegistrationState, log func(string)) error {
 	invalid := regErr(http.StatusBadGateway, "muse_session_failed", "未能确认工作区会话", false)
 	initial, err := r.readWorkspace(ctx, reg)
-	if err != nil {
-		return err
+	id := ""
+	if err == nil {
+		id = initial.id
+	} else {
+		var problem *RegistrationError
+		if errors.As(err, &problem) && problem.Code == "muse_workspace_missing" {
+			if fallback, fallbackErr := r.readHomeVMID(ctx, reg); fallbackErr == nil && fallback != "" {
+				id = fallback
+			} else if verificationStop(fallbackErr) {
+				return fallbackErr
+			} else if ctx.Err() != nil {
+				return ctx.Err()
+			}
+		}
+		if id == "" {
+			return err
+		}
 	}
-	id := initial.id
 	wakeBody, _ := json.Marshal(map[string]any{
 		"vm_id": id, "retry_count": 0, "connect_attempt_id": uuid.NewString(),
 		"wake_trigger": "mount", "open_id": uuid.NewString(), "away_ms": 0,

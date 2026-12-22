@@ -173,3 +173,14 @@ func TestProxyTLSProbeUsesLeaseClientAndToleratesMissingCountry(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyTLSProbeInitializesDeferredLeaseClient(t *testing.T) {
+	client := &probeStubClient{body: `{"ip":"203.0.113.10","country":"JP"}`}
+	lease := &Lease{ProxyURL: "http://proxy.example:8080", newClient: func() (cachedClient, error) {
+		return cachedClient{client: client}, nil
+	}}
+	result, err := (ProxyTLSProbe{}).Check(t.Context(), lease)
+	if err != nil || !client.called || result.ExitIP != "203.0.113.10" {
+		t.Fatalf("result=%#v err=%v called=%v", result, err, client.called)
+	}
+}

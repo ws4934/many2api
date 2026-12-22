@@ -67,6 +67,34 @@ func (page accessDocument) pendingWorkspace() bool {
 		!isGeoBlocked(dest, status) && checkpointType(dest, status) == "" && accessOutcome(dest, status) != account.MuseWaitlist
 }
 
+// fetchDisclosure is the best-effort counterpart of the web client's
+// fetch_disclosure(): it only enriches the current first-party offer and
+// never turns an unrelated landing page into a decision.
+func (r *Registrar) fetchDisclosure(ctx context.Context, reg *RegistrationState) error {
+	resp, body, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/access/disclosure", "html_same", nil, nil)
+	if err != nil {
+		if verificationStop(err) {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	site, err := url.Parse(r.siteURL)
+	if err != nil || !samePageOrigin(site, resp.Request.URL) {
+		return nil
+	}
+	text, version := parseDisclosure(string(body))
+	if text != "" && version != "" {
+		reg.DisclosureText, reg.DisclosureVersion = text, version
+	}
+	return nil
+}
+
 // The disclosure endpoint can redirect an authenticated user to an
 // access decision instead of presenting a form. Keep that exact document.
 func (r *Registrar) setupPage(ctx context.Context, reg *RegistrationState) (accessDocument, error) {
