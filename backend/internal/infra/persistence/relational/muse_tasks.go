@@ -137,9 +137,13 @@ func updateMuseTask(tx *gorm.DB, v account.AuthSession) error {
 		return repository.ErrConflict
 	}
 	now := time.Now().UTC()
+	ready := now.Add(time.Minute)
+	if v.NextPollAt.After(now) {
+		ready = v.NextPollAt
+	}
 	return changedOne(tx.Model(&museTaskModel{}).
 		Where("id=? AND kind=? AND admin_id=? AND revision=? AND finished=false AND expires_at=? AND expires_at>?", v.ID, v.Kind, v.AdminID, v.Revision, v.ExpiresAt, now).
-		Updates(map[string]any{"revision": v.Revision + 1, "encrypted_state": v.EncryptedState, "finished": v.Finished, "ready_at": now.Add(time.Minute)}))
+		Updates(map[string]any{"revision": v.Revision + 1, "encrypted_state": v.EncryptedState, "finished": v.Finished, "ready_at": ready}))
 }
 func (r *MuseTaskStore) Delete(ctx context.Context, id string) error {
 	return r.db.db.WithContext(ctx).Where("id=?", id).Delete(&museTaskModel{}).Error

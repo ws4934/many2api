@@ -90,7 +90,15 @@ func (r *AccountRepository) CommitMuseBinding(ctx context.Context, expected acco
 			if strings.EqualFold(oldEmail, email) {
 				return repository.ErrConflict
 			}
-			if commit.SyncConfirmed {
+			if commit.Recovery && owner != "" {
+				// Recovery may finish a lease after its deadline, but must never
+				// take over a mailbox subsequently claimed by a different task.
+				if err := changedOne(tx.Model(&emailPoolEntryModel{}).
+					Where("used_for=? AND email=? AND account_id=0 AND status='used' AND health IN ('reserved','review') AND disabled=false", owner, normalizePoolEmail(email)).
+					Updates(map[string]any{"account_id": id, "health": "bound", "reserved_until": nil, "last_error": "", "updated_at": now})); err != nil {
+					return err
+				}
+			} else if commit.SyncConfirmed || commit.Recovery {
 				// Recover only an unclaimed address or the target of an
 				// interrupted rebind. Never take over another account or lease.
 				var matches []emailPoolEntryModel
@@ -101,7 +109,11 @@ func (r *AccountRepository) CommitMuseBinding(ctx context.Context, expected acco
 					return repository.ErrConflict
 				}
 				if len(matches) == 1 {
-					if err := changedOne(tx.Model(&emailPoolEntryModel{}).
+					claim := tx.Model(&emailPoolEntryModel{})
+					if commit.Recovery {
+						claim = claim.Where("account_id=? OR status='unused'", id)
+					}
+					if err := changedOne(claim.
 						Where("id=? AND disabled=false AND reserved_until IS NULL", matches[0].ID).
 						Where("account_id=? OR (account_id=0 AND (status='unused' OR (health='review' AND used_for LIKE 'rebind:%')))", id).
 						Updates(map[string]any{"account_id": id, "status": "used", "health": "bound", "last_error": "", "used_at": now})); err != nil {

@@ -97,6 +97,13 @@ func (s *Service) recoverTasks(ctx context.Context) error {
 					s.logger.Error("muse_start_recovery_failed")
 				}
 			}
+		case "reconciling":
+			// Due holds a one-minute lease; the read has a shorter deadline.
+			go func() {
+				if _, err := s.reconcileBinding(ctx, session, p); err != nil && ctx.Err() == nil {
+					s.logger.Error("muse_binding_recovery_failed", "task_id", session.ID)
+				}
+			}()
 		case "auto_waiting":
 			s.resumeMailbox(ctx, session, p)
 		case "rebind_pending":
@@ -128,6 +135,10 @@ func (s *Service) finishInterrupted(ctx context.Context, session account.AuthSes
 	p.Status, p.ErrorCode = "failed", "interrupted"
 	if wasConfirming && p.AccountID != 0 && (p.Kind == "rebind" || (p.Kind == "login" && !p.LoginApproved)) {
 		if err := s.restoreAccountCommit(ctx, session.ID, p); err != nil {
+			return err
+		}
+		if p.Kind == "rebind" && p.Status != "done" && p.ExpectedCredential != nil && p.Reg.ACS != nil {
+			_, err := s.reconcileBinding(ctx, session, p)
 			return err
 		}
 	}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 )
@@ -90,12 +91,32 @@ func TestBindingCheckAndContactChanges(t *testing.T) {
 				}
 			}
 			if scenario != "remove" && scenario != "keep" {
-				want := "failed"
-				if scenario == "partial_before_remove" || scenario == "partial_final" {
+				want := "reconciling"
+				if scenario == "partial_before_remove" {
 					want = "blocked"
 				}
 				if done.State != want || !removed.Load() && scenario != "partial_before_remove" || after.Email != old.Email || snapshotCredential(after) != snapshotCredential(old) {
 					t.Fatal("accepted incomplete contacts", done.State, done.ErrorCode)
+				}
+				if want == "reconciling" {
+					if len(done.Actions) != 0 || done.ErrorMessage != "" {
+						t.Fatal("exposed action during automatic check")
+					}
+					// A restarted runner reads the now-complete list. No mutation is replayed.
+					other := NewService(s.registrar, s.pool, nil, s.accounts, s.sessions, s.cipher, s.cfg)
+					at := s.now().Add(30 * time.Second)
+					other.now = func() time.Time { return at }
+					if err := other.recoverTasks(ctx); err != nil {
+						t.Fatal(err)
+					}
+					final := waitStart(t, other, done.SessionID, func(v SessionView) bool { return terminal(v.State) })
+					if final.State != "done" || final.Result == nil || final.Result.NewEmail != "new@example.org" || adds.Load() != 1 {
+						t.Fatal(final.State, final.ErrorCode, adds.Load())
+					}
+					rows, err = s.ListEmailPool(ctx, "gmail")
+					if err != nil || rows[0].State != "available" {
+						t.Fatal(rows, err)
+					}
 				}
 				return
 			}
@@ -213,7 +234,11 @@ func TestSyncVerifiedBindingAfterLostFinalRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, err = s.SubmitOTP(ctx, v.SessionID, 1, "123456")
-	if err != nil || v.State != "failed" || !v.BindingReview || v.ErrorCode != "accountscenter_incomplete" {
+	if err != nil || v.State != "reconciling" {
+		t.Fatal(v.State, err)
+	}
+	v = exhaustBindingChecks(t, s, v)
+	if v.State != "failed" || !v.BindingReview || v.ErrorCode != "accountscenter_incomplete" {
 		t.Fatal(v, err)
 	}
 	if _, err = s.SyncBinding(ctx, id, "selected@gmail.com", "new@example.org"); err == nil {
@@ -389,6 +414,9 @@ func TestRebindFinalRead(t *testing.T) {
 			}
 			waitStart(t, s, v.SessionID, func(v SessionView) bool { return v.State == "awaiting_otp" })
 			done, err := s.SubmitOTP(ctx, v.SessionID, 1, "123456")
+			if tc.review && err == nil {
+				done = exhaustBindingChecks(t, s, done)
+			}
 			if err != nil || (done.State == "done") != tc.wantOK || done.BindingReview != tc.review || adds.Load() != 1 || deletes.Load() != 1 || verifies.Load() != 1 {
 				t.Fatal(done.State, done.ErrorCode, done.BindingReview, err, adds.Load(), deletes.Load(), verifies.Load())
 			}
@@ -427,5 +455,66 @@ func TestRebindFinalRead(t *testing.T) {
 				t.Fatal("changed local binding without proof")
 			}
 		})
+	}
+}
+
+func exhaustBindingChecks(t *testing.T, s *Service, v SessionView) SessionView {
+	t.Helper()
+	for i := 0; i < 2; i++ {
+		if v.State != "reconciling" || len(v.Actions) > 0 {
+			t.Fatal("expected a read-only check", v.State, v.ErrorCode)
+		}
+		session, p, err := s.loadSession(t.Context(), v.SessionID, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err = s.reconcileBinding(t.Context(), session, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return v
+}
+
+func TestLostRemovalReplyReadOnlyRecovery(t *testing.T) {
+	ctx := t.Context()
+	var verifies, deletes atomic.Int32
+	s, adds := accountFlowFixture(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/ac/api/graphql/" {
+			return false
+		}
+		switch r.FormValue("fb_api_req_friendly_name") {
+		case "FXAccountsCenterUnifiedVerifyContactPointMutation":
+			verifies.Add(1)
+		case "FXAccountsCenterUnifiedDeleteContactPointMutation":
+			deletes.Add(1)
+			w.Header().Set("Content-Length", "256")
+			io.WriteString(w, "{")
+			return true
+		case "FXAccountsCenterUnifiedContactPointRootQuery":
+			if deletes.Load() > 0 {
+				io.WriteString(w, `{"data":{"fxcal_settings":{"node":{"all_contact_points":[{"contact_point_type":"EMAIL","normalized_contact_point":"new@example.org","contact_point_status":"CONFIRMED"}]}}}}`)
+				return true
+			}
+		}
+		return false
+	}, false)
+	_, row := awaitRegistration(t, s, StartInput{})
+	del := true
+	v, err := s.StartRebind(ctx, 1, RebindInput{AccountID: row.AccountID, NewEmail: "new@example.org", EmailProvider: "manual", DeleteOld: &del})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err = s.SubmitOTP(ctx, v.SessionID, 1, "123456")
+	if err != nil || v.State != "reconciling" || len(v.Actions) != 0 {
+		t.Fatal(v.State, v.ErrorCode, err)
+	}
+	session, p, err := s.loadSession(ctx, v.SessionID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err = s.reconcileBinding(ctx, session, p)
+	if err != nil || v.State != "done" || v.Result == nil || v.Result.BoundEmail != "new@example.org" || adds.Load() != 1 || verifies.Load() != 1 || deletes.Load() != 1 {
+		t.Fatal(v.State, v.ErrorCode, err, adds.Load(), verifies.Load(), deletes.Load())
 	}
 }

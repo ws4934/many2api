@@ -122,6 +122,10 @@ func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSes
 		return err
 	}
 	session.Revision = payload.revision
+	session.NextPollAt = time.Time{}
+	if payload.Status == "reconciling" {
+		session.NextPollAt = payload.UpdatedAt.Add(5 * time.Second)
+	}
 	var err error
 	if store, ok := s.sessions.(recordStore); ok && change.Finish {
 		change.Event.At = payload.UpdatedAt

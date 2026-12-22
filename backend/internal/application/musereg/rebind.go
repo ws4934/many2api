@@ -218,6 +218,9 @@ func (s *Service) confirmRebind(ctx context.Context, session accountdomain.AuthS
 	rebindResult, rebindErr := registrar.CompleteRebind(ctx, payload.Reg, code, discardProviderLog)
 	if rebindErr != nil {
 		payload.failProvider(rebindErr, "muse_rebind_failed")
+		if payload.uncertainBinding() {
+			return s.scheduleBindingCheck(ctx, session, payload)
+		}
 		return s.finishSession(ctx, session, payload)
 	}
 	commit := accountdomain.MuseBindingCommit{OldEmail: rebindResult.OldEmail, NewEmail: rebindResult.BoundEmail, Owner: payload.Reservation, KeepOld: payload.Reg.ACS.KeepOld}
@@ -225,7 +228,7 @@ func (s *Service) confirmRebind(ctx context.Context, session accountdomain.AuthS
 	state[rebindReceipt] = session.ID
 	if err := s.saveBinding(ctx, expected, state, payload.Reg, commit); err != nil {
 		payload.failProvider(err, "account_save_failed")
-		return s.finishSession(ctx, session, payload)
+		return s.scheduleBindingCheck(ctx, session, payload)
 	}
 	payload.bindingCommitted(commit.OldEmail, commit.NewEmail, commit.KeepOld)
 	return s.finishSession(ctx, session, payload)

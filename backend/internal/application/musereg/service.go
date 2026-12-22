@@ -193,6 +193,7 @@ func snapshotCredential(c accountdomain.Credential) credentialSnapshot {
 }
 
 type sessionPayload struct {
+	BindingChecks      int                            `json:"bindingChecks,omitempty"`
 	ReleaseBeforeSend  bool                           `json:"releaseBeforeSend,omitempty"`
 	Startup            *StartupTiming                 `json:"startup,omitempty"`
 	LoginApproved      bool                           `json:"loginApproved,omitempty"`

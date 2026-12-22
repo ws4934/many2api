@@ -35,7 +35,8 @@ var (
 		"auto_waiting":               {commands: codeEdges, results: []string{"awaiting_otp", "failed"}},
 		"awaiting_otp":               {commands: codeEdges},
 		"resending":                  {results: []string{"auto_waiting", "awaiting_otp", "awaiting_login", "failed", "blocked"}},
-		"confirming":                 {results: []string{"awaiting_login", "awaiting_account_selection", "rebind_pending", "done", "blocked", "failed"}},
+		"confirming":                 {results: []string{"awaiting_login", "awaiting_account_selection", "rebind_pending", "reconciling", "done", "blocked", "failed"}},
+		"reconciling":                {results: []string{"done", "failed"}},
 		"rebind_pending":             {commands: []commandEdge{cancelEdge}, results: []string{"rebind_starting", "failed"}},
 		"rebind_starting":            {results: []string{"done", "failed"}},
 		"done":                       {final: true},
@@ -121,6 +122,8 @@ func (p *sessionPayload) validTransition() bool {
 		return false
 	}
 	switch p.Status {
+	case "reconciling":
+		return p.Kind == "rebind" && p.Reg != nil && p.Reg.ACS != nil
 	case "awaiting_login", "rebind_pending", "rebind_starting":
 		return p.Kind == "register" && !p.LoginApproved
 	case "awaiting_account_selection":

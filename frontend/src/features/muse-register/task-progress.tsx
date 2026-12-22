@@ -132,6 +132,11 @@ export function SessionDetails({ onOpenChild, bindingBusy, session, command, onR
           </div>
         </div>
       )}
+      {session.state === "reconciling" && (
+        <p role="status" className="flex items-start gap-2 rounded-lg border bg-secondary/25 p-3 text-sm leading-6">
+          <Spinner className="mt-1 size-4 shrink-0" />{t("museRegister.reconcilingHelp")}
+        </p>
+      )}
       <TaskPrompt session={session} command={command} />
       {onPrepareRegistration ? (
         <div className="space-y-2 rounded-lg border border-border bg-secondary/30 p-3 text-sm">

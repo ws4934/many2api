@@ -34,7 +34,9 @@ var eventLabels = map[string]string{
 	"removal_acknowledged":       "账号中心已确认本次移除请求",
 	"binding_by_receipt":         "账号中心会话已结束，按已验证的新邮箱和移除回执同步",
 	"checking_again":             "等待绑定状态更新，再次读取邮箱列表",
-	"binding_review":             "新邮箱已验证，最终绑定状态待核对",
+	"binding_review":             "未能确认最终绑定，需核对邮箱",
+	"reconciling":                "正在自动核对最终绑定，不会重复换绑",
+	"binding_recovered":          "已核对绑定并同步到本地",
 	"checking_final":             "复核最终绑定列表",
 	"original_removed":           "已确认原邮箱移除",
 	"binding_verified":           "已核实邮箱绑定",
@@ -256,6 +258,8 @@ func (p *sessionPayload) bindingReview() bool {
 	}
 	for i := len(p.Events) - 1; i >= 0; i-- {
 		switch p.Events[i].State {
+		case "reconciling":
+			return true
 		case "confirming":
 			return p.ErrorCode == "interrupted"
 		case "binding_verified":
@@ -271,6 +275,9 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 	bindingReview := p.bindingReview()
 	code := confirmationCode(p.ErrorCode, p.Upstream)
 	status := p.Status
+	if status == "reconciling" {
+		code = ""
+	}
 	if code == "muse_account_selection_required" {
 		status = "blocked"
 	}

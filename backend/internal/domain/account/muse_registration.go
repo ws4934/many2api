@@ -154,6 +154,7 @@ type MuseLoginReview struct {
 // MuseBindingCommit is the atomic account and mailbox update following a
 // verified contact change. An empty credential pair preserves a legacy jar.
 type MuseBindingCommit struct {
+	Recovery                                           bool // Read-only proof; the same exact lease may have expired.
 	SyncConfirmed                                      bool
 	OldEmail, NewEmail, Owner                          string
 	KeepOld                                            bool
