@@ -844,7 +844,7 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	}
 	// The first snapshot is a precondition, not the registration result.
 	if err := r.checkRegistrationAccess(ctx, reg, false); err != nil {
-		if err := r.retryAccessWithSID(ctx, reg, false, err, "access_error"); err != nil {
+		if err := r.retryAccessWithSID(ctx, reg, false, err, "geo_blocked"); err != nil {
 			return nil, err
 		}
 	}
@@ -859,7 +859,7 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 			return nil, ctx.Err()
 		}
 		if err := r.checkRegistrationAccess(ctx, reg, false); err != nil {
-			if err := r.retryAccessWithSID(ctx, reg, false, err, "access_error"); err != nil {
+			if err := r.retryAccessWithSID(ctx, reg, false, err, "geo_blocked"); err != nil {
 				return nil, err
 			}
 		}
@@ -934,7 +934,9 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 			reg.InviteCode = usedCode
 			// A redemption response is not proof of current product access.
 			if err := r.checkRegistrationAccess(ctx, reg, true); err != nil {
-				return nil, err
+				if err := r.retryAccessWithSID(ctx, reg, true, err, "geo_blocked"); err != nil {
+					return nil, err
+				}
 			}
 			reg.step("access_rechecked")
 			for reg.Outcome == accountdomain.MuseWaitlist {

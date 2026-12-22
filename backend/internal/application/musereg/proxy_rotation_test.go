@@ -584,3 +584,50 @@ func TestProxyTimelinePreservesSeparateChangesAndRedactsUnknownReasons(t *testin
 		}
 	}
 }
+
+func TestStickyProxyRotatesSIDOnGeoStates(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"isGeoGated", `{"resolvedDestination":"main_app","status":{"isGeoGated":true,"hasHatchAccess":true}}`},
+		{"waitlist_joined", `{"resolvedDestination":"waitlist_joined","status":{"isTosAccepted":true,"hasHatchAccess":true}}`},
+	} {
+		for _, phase := range []struct {
+			name string
+			read int32
+		}{{"initial", 1}, {"after_terms", 2}} {
+			t.Run(tc.name+"/"+phase.name, func(t *testing.T) {
+				site := stickyRotationSite(t, func(w http.ResponseWriter, read int32) bool {
+					if read == phase.read {
+						_, _ = io.WriteString(w, tc.body)
+						return true
+					}
+					return false
+				})
+				mockStickyGmailImmediate(t, "sticky@gmail.com")
+				s := registrationTestService(t, site.URL)
+				var mu sync.Mutex
+				var users []string
+				proxy := startStickyForwardProxy(t, &users, &mu)
+				profile := addTestProxy(t, s, "sticky", "http://user-{account}:pass@"+proxy.Listener.Addr().String())
+				if _, err := s.ImportEmailPoolLines(t.Context(), []string{"sticky@gmail.com----ya29.fixture"}); err != nil {
+					t.Fatal(err)
+				}
+				view, row := awaitRegistration(t, s, StartInput{ProxyProfileID: profile.ID, AutoRotateProxy: true})
+				if view.RegistrationResult != "success" || row.Status != "success" {
+					t.Fatalf("result=%q state=%s row=%s err=%s", view.RegistrationResult, view.State, row.Status, view.ErrorCode)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				distinct := map[string]bool{}
+				for _, user := range users {
+					distinct[user] = true
+				}
+				if len(distinct) < 2 {
+					t.Fatalf("SID did not rotate for %s/%s: %v", tc.name, phase.name, users)
+				}
+			})
+		}
+	}
+}
