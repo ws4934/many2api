@@ -148,6 +148,15 @@ export function SessionDetails({ session, submitting, pending, onLogin, onCancel
         <InfoRow label={t("museRegister.expiresAt")} value={new Date(session.expiresAt).toLocaleString()} />
       </div>
       {session.startup && <StartupProgress timing={session.startup} />}
+      {session.kind === "rebind" && (session.state === "starting" || session.state === "sending_otp") && (
+        <div role="status" className="flex items-start gap-2 rounded-lg border border-border/70 bg-secondary/20 p-3 text-sm">
+          <Spinner className="mt-0.5 size-4 shrink-0" />
+          <div>
+            <p className="font-medium">{t(session.state === "starting" ? "museRegister.preparingRebind" : "museRegister.states.sending_otp")}</p>
+            <p className="mt-1 text-xs leading-5 text-muted-foreground">{t("museRegister.backgroundRebind")}</p>
+          </div>
+        </div>
+      )}
       {session.state === "awaiting_login" && (
         <div className="space-y-2 rounded-lg border border-primary/25 bg-primary/5 p-3 text-sm">
           <p role="status" className="font-medium">{t("museRegister.existingPrompt")}</p>

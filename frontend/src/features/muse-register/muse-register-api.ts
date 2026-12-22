@@ -340,7 +340,7 @@ export function startMuseRegistration(input: MuseRegistrationStartInput): Promis
 }
 
 export function startMuseRebind(input: MuseRebindInput): Promise<MuseRegistrationSessionDTO> {
-  return apiRequest("/api/admin/v1/muse/registrations/rebind", { method: "POST", retryAuth: false, body: input }, decodeSession);
+  return apiRequest("/api/admin/v1/muse/registrations/rebind", { method: "POST", retryAuth: false, body: { ...input, asyncStart: true } }, decodeSession);
 }
 
 export type MuseBinding = {

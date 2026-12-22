@@ -264,10 +264,9 @@ export function MuseRegisterPage() {
   const nextRebind = useMutation({
     ...privateMutation, mutationFn: startMuseRebind, onSettled: refreshPool,
     onSuccess: (data, input) => {
-      if (domainLogin) {
-        setRebindAccountId(String(input.accountId));
-        setMode("rebind");
-      }
+      setRebindAccountId(String(input.accountId));
+      setMode("rebind");
+      setStartError(undefined);
       setAfterLogin(undefined);
       showSession(data);
     },
@@ -348,6 +347,11 @@ export function MuseRegisterPage() {
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [acting]);
+  // A task restored from Recent may belong to a different account than
+  // the last draft. Do not present that draft as the active account.
+  if (mode === "rebind" && active && session?.kind === "rebind" && session.accountId && String(session.accountId) !== rebindAccountId) {
+    setRebindAccountId(String(session.accountId));
+  }
   // The backend owns the follow-up and its proxy snapshot. Only follow a
   // checkpointed child session; UI refreshes must never submit another rebind.
   if (session?.nextSessionId && session.sessionId === sessionId && session.nextSessionId !== sessionId) {
