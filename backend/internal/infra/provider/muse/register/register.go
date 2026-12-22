@@ -787,6 +787,11 @@ func (r *Registrar) SendOTP(ctx context.Context, reg *RegistrationState, savedCo
 	return startResult, nil
 }
 
+// Use the same JSON framing for dispatch, confirmation and diagnostics.
+func unframeJSON(data []byte) []byte {
+	return bytes.TrimPrefix(bytes.TrimSpace(data), []byte("for (;;);"))
+}
+
 func (r *Registrar) sendOTP(ctx context.Context, reg *RegistrationState, log func(string)) (*RegisterStartResult, error) {
 	path := "/api/auth/native/send-otp"
 	body := map[string]any{"contact_point": reg.Email}
@@ -806,8 +811,7 @@ func (r *Registrar) sendOTP(ctx context.Context, reg *RegistrationState, log fun
 		return nil, startHTTPError(resp, data, "muse_send_otp_failed")
 	}
 	var out map[string]any
-	bodyJSON := bytes.TrimPrefix(bytes.TrimSpace(data), []byte("for (;;);"))
-	parsed := json.Unmarshal(bodyJSON, &out) == nil
+	parsed := json.Unmarshal(unframeJSON(data), &out) == nil
 	confirmed := validOTPDispatch(out)
 	pending := !confirmed && resp.StatusCode == http.StatusCreated &&
 		reg.EmailProvider == "manual" && reg.SavedLoginID == "" && manualOTPReceipt(out)
@@ -862,37 +866,12 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	if r.cfg.CaaEnabled {
 		r.caaOTPTyped(ctx, reg)
 	}
-	confirmBody, _ := json.Marshal(map[string]any{
-		"otp_code": strings.TrimSpace(code), "remember_device": true,
-		"supports_muse_link_transparency": true, "security_key_related_origins": true,
-	})
-	resp, data, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/auth/native/confirm-otp", "json", confirmBody, r.authHeaders(reg))
+	confirmData, err := r.confirmOTP(ctx, reg, code)
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
-		confirmData := r.jsonBody(data)
-		codeName := strField(confirmData, "type")
-		if codeName == "invalidCode" {
-			return nil, regErr(resp.StatusCode, "otp_invalid", "验证码无效或已过期", false).withResponse(resp, data)
-		}
-		return nil, regErr(resp.StatusCode, "muse_confirm_otp_failed", "上游请求未成功", false).withResponse(resp, data)
-	}
-	confirmData := r.jsonBody(data)
-	if !validResponse(confirmData) {
-		return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "验证码确认响应无效", false).withResponse(resp, data)
-	}
-	session := asMap(confirmData["auth_meta_session"])
-	if len(session) > 0 {
-		if err := reg.captureLogin(confirmData); err != nil {
-			return nil, err.withResponse(resp, data)
-		}
-	}
 	if reg.HasMuseAccount || reg.Existing || reg.Flow == "login" {
-		return nil, regErr(http.StatusConflict, "already_registered", "此邮箱已有账号，已停止注册", true).withResponse(resp, data)
-	}
-	if state := strField(confirmData, "registration_state"); state != "completion_required" {
-		return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "上游请求未成功", false).withResponse(resp, data)
+		return nil, regErr(http.StatusConflict, "already_registered", "此邮箱已有账号，已停止注册", true).withJSON(confirmData)
 	}
 	if tos := asMap(confirmData["tos"]); tos != nil {
 		reg.TOSContentVersion = strField(tos, "content_version")
@@ -914,7 +893,7 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 		"date_of_birth": profile.DateOfBirth, "first_name": profile.FirstName, "last_name": profile.LastName,
 		"tos_content_version": reg.TOSContentVersion, "remember_device": true,
 	})
-	resp, data, err = r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/auth/native/register-completion", "json", completionBody, r.authHeaders(reg))
+	resp, data, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/auth/native/register-completion", "json", completionBody, r.authHeaders(reg))
 	if err != nil {
 		return nil, err
 	}
@@ -929,7 +908,7 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 		}
 	}
 	completionData := r.jsonBody(data)
-	session = asMap(completionData["auth_meta_session"])
+	session := asMap(completionData["auth_meta_session"])
 	if !validResponse(completionData) || !validResponse(session) {
 		return nil, regErr(http.StatusBadGateway, "muse_register_completion_failed", "上游未确认账号创建结果", false).withResponse(resp, data)
 	}

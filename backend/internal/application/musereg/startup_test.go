@@ -373,3 +373,79 @@ func TestManualPendingResendAndRejectInvalidCode(t *testing.T) {
 		t.Fatal("invalid code", err, done.State)
 	}
 }
+
+func TestManualDispatchApprovedLogin(t *testing.T) {
+	for _, tc := range []struct{ name, reply, errorCode string }{
+		{"session", `{"redirect_to":"/","auth_meta_session":{"frl_access_token":"fixture","frl_account_id":"id"}}`, ""},
+		{"prefixed", `for (;;);{"redirect_to":"/","auth_meta_session":{"frl_access_token":"fixture","frl_account_id":"id"}}`, ""},
+		{"invalid code", `{"type":"invalidCode"}`, "otp_invalid"},
+		{"redirect alone", `{"redirect_to":"/"}`, "muse_confirm_redirect"},
+		{"checkpoint", `{"checkpoint":{"type":"verify"}}`, "muse_confirm_challenge"},
+		{"missing session", `{"success":true}`, "muse_confirm_incomplete"},
+		{"no token", `{"auth_meta_session":{"frl_account_id":"id"}}`, "muse_login_no_frl"},
+		{"session conflict", `{"registration_state":"completion_required","auth_meta_session":{"frl_access_token":"fixture"}}`, "muse_confirm_conflict"},
+		{"conflicting status", `{"registration_state":"completion_required","has_muse_account":true}`, "muse_confirm_unexpected"},
+		{"registration required", `{"registration_state":"completion_required"}`, "account_not_found"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			var sends, confirms, boots atomic.Int32
+			s, changes := registrationFixtureWithOverride(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+				switch r.URL.Path {
+				case "/api/auth/native/send-otp":
+					sends.Add(1)
+					w.WriteHeader(http.StatusCreated)
+					io.WriteString(w, `{"flow":null,"has_muse_account":true}`)
+					return true
+				case "/api/auth/native/confirm-otp":
+					confirms.Add(1)
+					if tc.errorCode == "" {
+						w.Header().Add("Set-Cookie", "hatch_sess=fixture; Domain=.muse.ai; Path=/; HttpOnly; Secure")
+					}
+					io.WriteString(w, tc.reply)
+					return true
+				case "/bootstrap":
+					boots.Add(1)
+				case "/", "/api/auth/native/restart", "/access", "/api/session":
+				default:
+					t.Error("unexpected operation in login-only flow", r.URL.Path)
+				}
+				return false
+			})
+			v, err := s.Start(ctx, 1, StartInput{AsyncStart: true, EmailProvider: "manual", Email: "test@gmail.com", InviteCodes: []string{"not-used"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := v.SessionID
+			v = waitStart(t, s, id, func(v SessionView) bool { return v.State == "awaiting_login" })
+			if !v.Startup.DispatchPending || confirms.Load() != 0 {
+				t.Fatal("skipped choice")
+			}
+			v, err = s.ContinueLogin(ctx, id, 1)
+			if err != nil || v.State != "awaiting_otp" || confirms.Load() != 0 {
+				t.Fatal(v.State, err)
+			}
+			_, p, err := s.loadSession(ctx, id, 1)
+			if err != nil || !p.LoginApproved || p.FollowUp != nil || len(p.InviteCodes) != 0 {
+				t.Fatal("lost login decision")
+			}
+			v, err = s.SubmitOTP(ctx, id, 1, "123456")
+			if err != nil || v.ErrorCode != tc.errorCode || sends.Load() != 1 || confirms.Load() != 1 || changes.Load() != 0 {
+				t.Fatal(v.State, v.ErrorCode, err)
+			}
+			row, err := s.Record(ctx, 1, id)
+			if err != nil || !row.LoginOnly {
+				t.Fatal("not recorded as login", err)
+			}
+			if tc.errorCode != "" {
+				if v.State != "failed" || v.Result != nil || v.AccountID != 0 || boots.Load() != 0 || v.Upstream.HTTPStatus() != 200 {
+					t.Fatal("unverified login", v.State)
+				}
+				return
+			}
+			if v.State != "done" || v.Result == nil || !v.Result.Existing || v.AccountID == 0 || boots.Load() != 1 {
+				t.Fatal("login not saved", v.State)
+			}
+		})
+	}
+}

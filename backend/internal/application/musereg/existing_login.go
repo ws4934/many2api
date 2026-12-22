@@ -36,6 +36,7 @@ func (s *Service) ContinueLogin(ctx context.Context, id string, adminID uint64) 
 	}
 	cfg, registrar := s.snapshot()
 	p.LoginApproved = true
+	p.Events = append(p.Events, sessionEvent{State: "login_approved", At: s.now()})
 	switch {
 	case p.Reg.Existing:
 		p.Status = "confirming"

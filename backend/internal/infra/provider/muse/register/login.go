@@ -114,13 +114,18 @@ func (r *Registrar) PrepareLogin(ctx context.Context, reg *RegistrationState, em
 	return savedCount, nil
 }
 
-// ConfirmLogin verifies the OTP for an existing account and refreshes its
-// session cookies. It never calls register-completion, accept-tos, invite
-// redemption or VM wake — those belong to the registration flow.
-func (r *Registrar) ConfirmLogin(ctx context.Context, reg *RegistrationState, code string, log func(string)) (*RegistrationResult, error) {
-	if log == nil {
-		log = func(string) {}
+func hasVerificationStep(value any) bool {
+	switch value {
+	case nil, false, "", float64(0):
+		return false
+	default:
+		return true
 	}
+}
+
+// confirmOTP submits the code once, without creating an account or starting
+// a login. Callers must honor the user's selected action on the result.
+func (r *Registrar) confirmOTP(ctx context.Context, reg *RegistrationState, code string) (map[string]any, error) {
 	confirmBody, _ := json.Marshal(map[string]any{
 		"otp_code": strings.TrimSpace(code), "remember_device": true,
 		"supports_muse_link_transparency": true, "security_key_related_origins": true,
@@ -129,31 +134,55 @@ func (r *Registrar) ConfirmLogin(ctx context.Context, reg *RegistrationState, co
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
-		confirmData := r.jsonBody(data)
-		codeName := strField(confirmData, "type")
-		if codeName == "invalidCode" {
-			return nil, regErr(resp.StatusCode, "otp_invalid", "验证码无效或已过期", false).withResponse(resp, data)
-		}
-		return nil, regErr(resp.StatusCode, "muse_confirm_otp_failed", "上游请求未成功", false).withResponse(resp, data)
+	out := r.jsonBody(unframeJSON(data))
+	if out["type"] == "invalidCode" {
+		return nil, regErr(http.StatusBadRequest, "otp_invalid", "验证码无效或已过期", false).withResponse(resp, data)
 	}
-	confirmData := r.jsonBody(data)
-	if !validResponse(confirmData) {
+	if resp.StatusCode != http.StatusOK {
+		return nil, startHTTPError(resp, data, "muse_confirm_otp_failed")
+	}
+	if !validResponse(out) {
 		return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "验证码确认响应无效", false).withResponse(resp, data)
 	}
-	if confirmData["registration_state"] == "completion_required" && confirmData["auth_meta_session"] == nil {
-		// This classification can release a pool address. Do not infer it
-		// from an ambiguous or internally contradictory confirmation.
-		if (confirmData["has_muse_account"] != nil && confirmData["has_muse_account"] != false) ||
-			(confirmData["flow"] != nil && confirmData["flow"] != "register") {
-			return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "登录确认结果冲突", false).withResponse(resp, data)
+	if hasVerificationStep(out["challenge"]) || hasVerificationStep(out["checkpoint"]) {
+		return nil, regErr(http.StatusConflict, "muse_confirm_challenge", "需要额外验证", false).withResponse(resp, data)
+	}
+	if out["auth_meta_session"] != nil {
+		if err := reg.captureLogin(out); err != nil {
+			return nil, err.withResponse(resp, data)
 		}
-		return nil, regErr(http.StatusConflict, "muse_account_not_found", "该邮箱尚未注册 Muse 账号，请使用注册功能", true).withResponse(resp, data)
+		return out, nil
 	}
-	if err := reg.captureLogin(confirmData); err != nil {
-		return nil, err.withResponse(resp, data)
+	if out["registration_state"] == "completion_required" {
+		// A login-only check may release a mailbox on this classification.
+		// Never infer it from contradictory confirmation fields.
+		if (out["has_muse_account"] != nil && out["has_muse_account"] != false) ||
+			(out["flow"] != nil && out["flow"] != "register") {
+			return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "验证码确认结果冲突", false).withResponse(resp, data)
+		}
+		return out, nil
 	}
-	log(fmt.Sprintf("confirm-otp OK（登录已有账号 frl_account_id=%s）", reg.FrlAccountID))
+	if strField(out, "redirect_to") != "" {
+		return nil, regErr(http.StatusBadGateway, "muse_confirm_redirect", "验证码确认仅返回跳转，未取得登录会话", false).withResponse(resp, data)
+	}
+	return nil, regErr(http.StatusBadGateway, "muse_confirm_incomplete", "未返回登录会话或注册确认状态", false).withResponse(resp, data)
+}
+
+// ConfirmLogin verifies the OTP for an existing account and refreshes its
+// session cookies. It never calls register-completion, accept-tos, invite
+// redemption or VM wake — those belong to the registration flow.
+func (r *Registrar) ConfirmLogin(ctx context.Context, reg *RegistrationState, code string, log func(string)) (*RegistrationResult, error) {
+	if log == nil {
+		log = func(string) {}
+	}
+	confirmData, err := r.confirmOTP(ctx, reg, code)
+	if err != nil {
+		return nil, err
+	}
+	if confirmData["registration_state"] == "completion_required" {
+		return nil, regErr(http.StatusConflict, "muse_account_not_found", "该邮箱尚未注册 Muse 账号，请使用注册功能", true).withJSON(confirmData)
+	}
+	log("confirm-otp OK（登录已有账号）")
 	return r.FinishLogin(ctx, reg, log)
 }
 
@@ -161,8 +190,11 @@ func (r *Registrar) ConfirmLogin(ctx context.Context, reg *RegistrationState, co
 // confirmation. Keep the verified session without bootstrapping it yet.
 func (reg *RegistrationState) captureLogin(confirmData map[string]any) *RegistrationError {
 	session := asMap(confirmData["auth_meta_session"])
-	if !validResponse(session) || confirmData["registration_state"] == "completion_required" {
+	if !validResponse(session) {
 		return regErr(http.StatusBadGateway, "muse_confirm_unexpected", "登录确认结果无效", false)
+	}
+	if confirmData["registration_state"] == "completion_required" {
+		return regErr(http.StatusConflict, "muse_confirm_conflict", "登录会话与注册状态冲突", false)
 	}
 	token := strings.TrimSpace(strField(session, "frl_access_token"))
 	if token == "" {

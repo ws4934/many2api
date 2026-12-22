@@ -113,7 +113,7 @@ func upstreamResponse(status int, body []byte) *UpstreamResponse {
 		u.Format = "large"
 	default:
 		var fields map[string]any
-		if json.Unmarshal(bytes.TrimPrefix(body, []byte("for (;;);")), &fields) == nil && fields != nil {
+		if json.Unmarshal(unframeJSON(body), &fields) == nil && fields != nil {
 			return responseFields(status, fields)
 		}
 		u.Format = "other"
