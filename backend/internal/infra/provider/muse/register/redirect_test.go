@@ -565,3 +565,58 @@ func TestRedirectLocationProjection(t *testing.T) {
 		}
 	}
 }
+
+func TestTUNRelayAddressesStayScoped(t *testing.T) {
+	for _, tc := range []struct {
+		host, path, ip string
+		allow          bool
+	}{
+		{"www.facebook.com", "/aymh/redirect-cycle/", "198.18.0.24", true},
+		{"www.instagram.com", "/aymh/redirect-cycle/", "198.19.0.24", true},
+		{"www.facebook.com", "/other", "198.18.1.2", false},
+		{"fake.example", "/aymh/redirect-cycle/", "198.18.0.24", false},
+		{"www.instagram.com", "/aymh/redirect-cycle/", "127.0.0.1", false},
+	} {
+		req, _ := http.NewRequest("GET", "https://"+tc.host+tc.path, nil)
+		host, err := pinPublicPage(req, func(context.Context, string, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr(tc.ip)}, nil
+		})
+		if (err == nil) != tc.allow || tc.allow && (host != tc.host || req.Host != tc.host || req.URL.Hostname() != tc.ip) {
+			t.Fatal(tc, err)
+		}
+	}
+}
+
+func TestAccountsCenterReturnUsesScopedMetaLogin(t *testing.T) {
+	const start = "https://accountscenter.meta.com/"
+	const auth = "https://auth.meta.com/"
+	const relay = "https://www.facebook.com/aymh/redirect-cycle/"
+	reg := &RegistrationState{Cookies: []cookie{
+		{Name: "auth", Value: "example", Domain: "auth.meta.com", HostOnly: true, Path: "/"},
+		{Name: "center", Value: "example", Domain: "accountscenter.meta.com", HostOnly: true, Path: "/"},
+	}}
+	_, body, err := navigateForTest(t, reg, start, "accountscenter_html", func(req *http.Request, external bool) *http.Response {
+		redirect := func(location string) *http.Response {
+			return &http.Response{StatusCode: 302, Header: http.Header{"Location": {location}}}
+		}
+		switch req.URL.String() {
+		case start:
+			return redirect(auth)
+		case auth:
+			if external || req.Header.Get("Cookie") != "auth=example" {
+				t.Fatal("authorization hop must only use auth cookies")
+			}
+			return redirect(relay)
+		case relay:
+			if !external || req.Header.Get("Cookie") != "" {
+				t.Fatal("relay received account cookies")
+			}
+			return redirect(start + "ready")
+		default:
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ready"))}
+		}
+	})
+	if err != nil || body != "ready" {
+		t.Fatal(err)
+	}
+}

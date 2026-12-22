@@ -22,7 +22,27 @@ type sendRequest func(req *http.Request, external bool) (*http.Response, error)
 // Apply the session jar on every first-party exchange, including intermediate
 // redirect responses. Extra headers belong only to the original request.
 func (r *Registrar) sendWithCookies(reg *RegistrationState, req *http.Request, kind string, extra map[string]string, send sendRequest) (*http.Response, error) {
-	if cookies := r.requestCookieHeader(reg.Cookies, req.URL, kind); cookies != "" {
+	jar := &reg.Cookies
+	host := cmp.Or(r.cookieHost, req.URL.Hostname())
+	if strings.HasPrefix(kind, "accountscenter") {
+		if reg.ACS == nil {
+			reg.ACS = &AccountsCenterState{}
+		}
+		if reg.ACS.Cookies == nil {
+			reg.ACS.Cookies = accountsCenterCookies(reg.Cookies)
+		}
+		jar = &reg.ACS.Cookies
+		host = req.URL.Hostname()
+		if r.cookieHost != "" && publicPageHost(req.URL) != "auth.meta.com" {
+			host = "accountscenter.meta.com"
+		}
+	}
+	outgoing := *jar
+	if reg.ACS != nil && reg.FrlAccessToken != "" && req.Response == nil &&
+		(kind == "accountscenter_html" || kind == "accountscenter_graphql") {
+		outgoing = centerRequestCookies(outgoing, req.URL)
+	}
+	if cookies := requestCookieHeader(outgoing, host, req.URL.EscapedPath()); cookies != "" {
 		req.Header.Set("Cookie", cookies)
 	}
 	if req.Response == nil {
@@ -32,7 +52,7 @@ func (r *Registrar) sendWithCookies(reg *RegistrationState, req *http.Request, k
 	}
 	resp, err := send(req, false)
 	if err == nil {
-		reg.Cookies = applyRegistrationSetCookies(reg.Cookies, resp.Header.Values("Set-Cookie"), cmp.Or(r.cookieHost, req.URL.Hostname()), time.Now())
+		*jar = applyRegistrationSetCookies(*jar, resp.Header.Values("Set-Cookie"), host, time.Now())
 	}
 	return resp, err
 }
@@ -70,7 +90,8 @@ func (r *Registrar) navigate(reg *RegistrationState, initial *http.Request, kind
 		u := req.URL
 		sameOrigin := samePageOrigin(origin, u)
 		sameSite := kind != "accountscenter_html" && museCookieSite(origin) && museCookieSite(u)
-		external := !sameOrigin && !sameSite && !(bootstrap != nil && samePageOrigin(bootstrap, u))
+		metaAuth := kind == "accountscenter_html" && publicPageHost(origin) == "accountscenter.meta.com" && publicPageHost(u) == "auth.meta.com"
+		external := !sameOrigin && !sameSite && !metaAuth && !(bootstrap != nil && samePageOrigin(bootstrap, u))
 		if u.User != nil || u.Opaque != "" || (!sameOrigin && publicPageHost(u) == "") {
 			code := "muse_redirect_unsafe"
 			if u.User != nil || u.Opaque != "" {
@@ -90,7 +111,7 @@ func (r *Registrar) navigate(reg *RegistrationState, initial *http.Request, kind
 			site := "cross-site"
 			if samePageOrigin(req.Response.Request.URL, u) {
 				site = "same-origin"
-			} else if sameSite && museCookieSite(req.Response.Request.URL) {
+			} else if (sameSite && museCookieSite(req.Response.Request.URL)) || (kind == "accountscenter_html" && isCenterHost(req.Response.Request.URL) && isCenterHost(u)) {
 				site = "same-site"
 			}
 			wire.Header.Set("Sec-Fetch-Site", site)
@@ -144,6 +165,11 @@ func (r *Registrar) navigate(reg *RegistrationState, initial *http.Request, kind
 	return resp, nil
 }
 
+func isCenterHost(u *url.URL) bool {
+	host := publicPageHost(u)
+	return host == "accountscenter.meta.com" || host == "auth.meta.com"
+}
+
 // Cookie scope, not a redirect allowlist.
 func museCookieSite(u *url.URL) bool {
 	host := strings.ToLower(u.Hostname())
@@ -173,13 +199,16 @@ var errNonPublicPage = errors.New("跳转地址解析到非公网 IP")
 // Local TUN resolvers may only return a synthetic address for these names.
 // This changes the dial target, not the isolated cookie jar or header policy.
 func proxyResolvesSignInRelay(req *http.Request, proxyURL string) bool {
-	if req.Method != http.MethodGet || req.URL.EscapedPath() != "/aymh/redirect-cycle/" {
-		return false
-	}
 	scheme, _, _ := strings.Cut(proxyURL, ":")
 	switch scheme {
 	case "socks5h", "socks5", "http", "https":
-	default:
+		return metaSignInRelay(req)
+	}
+	return false
+}
+
+func metaSignInRelay(req *http.Request) bool {
+	if req.Method != http.MethodGet || req.URL.EscapedPath() != "/aymh/redirect-cycle/" {
 		return false
 	}
 	switch publicPageHost(req.URL) {
@@ -188,6 +217,10 @@ func proxyResolvesSignInRelay(req *http.Request, proxyURL string) bool {
 	}
 	return false
 }
+
+// Local TUNs allocate synthetic addresses for these exact Meta relays.
+// Keep the usual HTTPS pin, SNI verification and separate relay cookie jar.
+var tunAddresses = netip.MustParsePrefix("198.18.0.0/15")
 
 // Pin other validated peers even through a proxy. Host and TLS verification
 // still use the destination name, never the numeric dial address.
@@ -204,6 +237,9 @@ func pinPublicPage(req *http.Request, lookup func(context.Context, string, strin
 		return "", errNonPublicPage
 	}
 	for _, ip := range ips {
+		if tunAddresses.Contains(ip.Unmap()) && metaSignInRelay(req) {
+			continue
+		}
 		if ip.Zone() != "" || !netguard.IsPublicAddress(ip) {
 			return "", errNonPublicPage
 		}

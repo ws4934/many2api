@@ -5,10 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,24 +21,28 @@ const accountsCenterBase = "https://accountscenter.meta.com"
 // AccountsCenterState holds the short-lived GraphQL tokens for an Accounts
 // Center rebind session; it is persisted encrypted in RegistrationState.
 type AccountsCenterState struct {
-	LSD      string `json:"lsd"`
-	Dtsg     string `json:"dtsg"`
-	Jazoest  string `json:"jazoest"`
-	Av       string `json:"av"`
-	Rev      string `json:"rev"`
-	SpinR    string `json:"spinR"`
-	SpinB    string `json:"spinB"`
-	SpinT    string `json:"spinT"`
-	Hs       string `json:"hs"`
-	S        string `json:"s"`
-	Hsi      string `json:"hsi"`
-	Dyn      string `json:"dyn"`
-	Csr      string `json:"csr"`
-	Req      int    `json:"req"`
-	KeepOld  bool   `json:"keepOld,omitempty"`
-	OldEmail string `json:"oldEmail"`
-	NewEmail string `json:"newEmail"`
-	Country  string `json:"country"`
+	Cookies  []cookie `json:"cookies"`
+	LSD      string   `json:"lsd"`
+	Dtsg     string   `json:"dtsg"`
+	Jazoest  string   `json:"jazoest"`
+	Av       string   `json:"av"`
+	Rev      string   `json:"rev"`
+	SpinR    string   `json:"spinR"`
+	SpinB    string   `json:"spinB"`
+	SpinT    string   `json:"spinT"`
+	Hs       string   `json:"hs"`
+	S        string   `json:"s"`
+	Hsi      string   `json:"hsi"`
+	Dyn      string   `json:"dyn"`
+	Csr      string   `json:"csr"`
+	Hsdp     string   `json:"hsdp,omitempty"`
+	Hblp     string   `json:"hblp,omitempty"`
+	Sjsp     string   `json:"sjsp,omitempty"`
+	Req      int      `json:"req"`
+	KeepOld  bool     `json:"keepOld,omitempty"`
+	OldEmail string   `json:"oldEmail"`
+	NewEmail string   `json:"newEmail"`
+	Country  string   `json:"country"`
 }
 
 type RebindResult struct {
@@ -81,7 +85,22 @@ func (r *Registrar) bootstrapAccountsCenter(ctx context.Context, reg *Registrati
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
+	// A login or callback document is not an authenticated settings page.
+	// Never consume embedded page data from an error, nor retain a signed URL.
+	final := resp.Request.URL
+	base, _ := url.Parse(r.accountsCenterBaseURL())
+	center := base != nil && samePageOrigin(base, final)
+	path := strings.TrimSuffix(final.Path, "/")
+	if center && path == "/oidc/callback" {
+		failure := regErr(http.StatusBadGateway, "accountscenter_callback_failed", "账号中心登录回调未完成", false)
+		failure.Upstream = &UpstreamResponse{Status: resp.StatusCode, Format: upstreamResponse(resp.StatusCode, body).Format}
+		return nil, failure
+	}
+	if (center && resp.StatusCode == http.StatusUnauthorized) || (resp.StatusCode == http.StatusOK &&
+		(publicPageHost(final) == "auth.meta.com" || (center && path == "/login"))) {
+		return nil, centerLoginRequired().withResponse(resp, body)
+	}
+	if !center || resp.StatusCode != http.StatusOK {
 		return nil, regErr(resp.StatusCode, "accountscenter_bootstrap_failed", "上游请求未成功", false).withResponse(resp, body)
 	}
 	html := string(body)
@@ -105,14 +124,15 @@ func (r *Registrar) bootstrapAccountsCenter(ctx context.Context, reg *Registrati
 		rev = "0"
 	}
 	av := "0"
-	for _, c := range reg.Cookies {
-		if c.Name == "c_user" && c.Value != "" {
+	for _, c := range matchingCookies(reg.ACS.Cookies, "accountscenter.meta.com", "/api/graphql/") {
+		if c.Name == "c_user" && c.Value != "" && strings.Trim(c.Value, "0123456789") == "" {
 			av = c.Value
 			break
 		}
 	}
 	acs := &AccountsCenterState{
-		LSD: lsd, Dtsg: dtsg, Jazoest: jazoest(dtsg), Av: av, Rev: rev, SpinR: rev,
+		Cookies: reg.ACS.Cookies,
+		LSD:     lsd, Dtsg: dtsg, Jazoest: jazoest(dtsg), Av: av, Rev: rev, SpinR: rev,
 		SpinB: firstMatch(html, `"spin_b":"([^"]+)"`),
 		SpinT: firstMatch(html, `"spin_t":(\d+)`, `"__spin_t":(\d+)`),
 		Hs:    firstMatch(html, `"haste_session":"([^"]+)"`, `"__hs":"([^"]+)"`),
@@ -120,6 +140,9 @@ func (r *Registrar) bootstrapAccountsCenter(ctx context.Context, reg *Registrati
 		Hsi:   firstMatch(html, `"__hsi":"([^"]+)"`),
 		Dyn:   firstMatch(html, `"__dyn":"([^"]+)"`),
 		Csr:   firstMatch(html, `"__csr":"([^"]+)"`),
+		Hsdp:  firstMatch(html, `"__hsdp":"([^"]+)"`),
+		Hblp:  firstMatch(html, `"__hblp":"([^"]+)"`),
+		Sjsp:  firstMatch(html, `"__sjsp":"([^"]+)"`),
 	}
 	if acs.SpinB == "" {
 		acs.SpinB = "trunk"
@@ -179,6 +202,11 @@ func (r *Registrar) accountsCenterGraphQL(ctx context.Context, reg *Registration
 	set("__hsi", acs.Hsi)
 	set("__dyn", acs.Dyn)
 	set("__csr", acs.Csr)
+	for key, value := range map[string]string{"__hsdp": acs.Hsdp, "__hblp": acs.Hblp, "__sjsp": acs.Sjsp} {
+		if value != "" {
+			set(key, value)
+		}
+	}
 	set("__comet_req", "8")
 	set("fb_dtsg", acs.Dtsg)
 	set("jazoest", acs.Jazoest)
@@ -203,6 +231,14 @@ func (r *Registrar) accountsCenterGraphQL(ctx context.Context, reg *Registration
 	if err != nil {
 		return nil, err
 	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, centerLoginRequired().withResponse(resp, data)
+	}
+	if pageRedirect(resp.StatusCode) {
+		if target, err := resp.Location(); err == nil && publicPageHost(target) == "auth.meta.com" {
+			return nil, centerLoginRequired().withResponse(resp, data)
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, regErr(resp.StatusCode, "accountscenter_graphql_failed", "上游请求未成功", false).withResponse(resp, data)
 	}
@@ -210,18 +246,66 @@ func (r *Registrar) accountsCenterGraphQL(ctx context.Context, reg *Registration
 	if err != nil {
 		return nil, regErr(http.StatusBadGateway, "accountscenter_graphql_failed", "上游请求未成功", false).withResponse(resp, data)
 	}
-	if !validResponse(out) || asMap(out["data"]) == nil || boolField(out, "hasNext") {
-		return nil, regErr(http.StatusBadGateway, "accountscenter_incomplete", "账号中心未返回完整数据，请核对实际绑定", false).withResponse(resp, data)
+	if failure := centerResponseFailure(out); failure != nil {
+		return nil, failure.withJSON(out)
 	}
 	return out, nil
 }
 
+func centerLoginRequired() *RegistrationError {
+	return regErr(http.StatusUnauthorized, "accountscenter_login_required", "账号中心要求重新登录", false)
+}
+
+func centerIncomplete() *RegistrationError {
+	return regErr(http.StatusBadGateway, "accountscenter_incomplete", "账号中心未返回完整数据，请核对实际绑定", false)
+}
+
+// Never let an explicit rejection enter the incomplete-response recovery path.
+// Only a missing result can be reconciled by a separate, complete contact read.
+func centerResponseFailure(out map[string]any) *RegistrationError {
+	rejected := regErr(http.StatusBadRequest, "accountscenter_rejected", "账号中心拒绝了请求", false)
+	if out["error"] != nil || (out["success"] != nil && !boolField(out, "success")) {
+		return rejected
+	}
+	errs := asList(out["errors"])
+	if out["errors"] != nil && errs == nil {
+		return rejected
+	}
+	for _, raw := range errs {
+		item := asMap(raw)
+		code := strings.ToUpper(strField(asMap(item["extensions"]), "code"))
+		if code == "UNAUTHENTICATED" || code == "LOGIN_REQUIRED" {
+			return centerLoginRequired()
+		}
+		if item == nil || len(item) > 1 || (len(item) == 1 && !strings.EqualFold(strField(item, "message"), "Incomplete result")) {
+			return rejected
+		}
+	}
+	data := asMap(out["data"])
+	if len(errs) > 0 || data == nil || boolField(out, "hasNext") {
+		for _, raw := range data {
+			if mutationRejected(asMap(raw)) {
+				return rejected
+			}
+		}
+		return centerIncomplete()
+	}
+	return nil
+}
+
+func mutationRejected(result map[string]any) bool {
+	return (result["success"] != nil && !boolField(result, "success")) || result["error"] != nil || strField(result, "error_text") != ""
+}
+
 func mutationFailure(data map[string]any, key, code string) error {
 	result := asMap(asMap(data["data"])[key])
-	if boolField(result, "success") {
-		return nil
+	if mutationRejected(result) {
+		return regErr(http.StatusBadRequest, code, "账号中心未确认操作", false).withJSON(result)
 	}
-	return regErr(http.StatusBadRequest, code, "账号中心未确认操作", false).withJSON(result)
+	if !boolField(result, "success") {
+		return centerIncomplete().withJSON(data)
+	}
+	return nil
 }
 
 func contactPointID(email string) string {
@@ -230,55 +314,75 @@ func contactPointID(email string) string {
 
 // An absent branch can be looked up using the alternate query. A partial
 // list, however, can never establish that an address is no longer bound.
-func extractContactPoints(data map[string]any) ([]map[string]any, error) {
+func extractContactPoints(data map[string]any) []map[string]any {
 	fx := asMap(asMap(data["data"])["fxcal_settings"])
 	for _, key := range []string{"contact_point_node", "node"} {
 		node := asMap(fx[key])
-		raw, present := node["all_contact_points"]
-		if !present {
+		list, ok := node["all_contact_points"].([]any)
+		if !ok || boolField(asMap(node["page_info"]), "has_next_page") {
 			continue
 		}
-		list, ok := raw.([]any)
-		if !ok || boolField(asMap(node["page_info"]), "has_next_page") {
-			return nil, contactMismatch()
+		if points := completeContactList(list); points != nil {
+			return points
 		}
-		out := make([]map[string]any, 0, len(list))
-		seen := make(map[string]bool)
-		for _, item := range list {
-			point := asMap(item)
-			kind := strings.TrimSpace(strField(point, "contact_point_type"))
-			if kind == "" {
-				return nil, contactMismatch()
-			}
-			if strings.EqualFold(kind, "EMAIL") {
-				email := strings.ToLower(strings.TrimSpace(strField(point, "normalized_contact_point")))
-				if !strings.Contains(email, "@") || seen[email] || strings.TrimSpace(strField(point, "contact_point_status")) == "" {
-					return nil, contactMismatch()
-				}
-				seen[email] = true
-			}
-			out = append(out, point)
-		}
-		return out, nil
 	}
-	return nil, nil
+	return nil
 }
 
-func (r *Registrar) FetchContactPoints(ctx context.Context, reg *RegistrationState) ([]map[string]any, error) {
-	for _, query := range []struct{ name, id string }{
-		{"FXAccountsCenterUnifiedContactPointRootQuery", "26526896596904983"},
-		{"FXAccountsCenterUnifiedContactPointManageDefaultQuery", "29058405483809367"},
-	} {
-		out, err := r.accountsCenterGraphQL(ctx, reg, query.name, query.id, map[string]any{"interface": "FRL_WEB"}, "")
-		if err != nil {
-			return nil, err
+func completeContactList(list []any) []map[string]any {
+	out := make([]map[string]any, 0, len(list))
+	seen := make(map[string]bool)
+	for _, item := range list {
+		point := asMap(item)
+		kind := strings.TrimSpace(strField(point, "contact_point_type"))
+		if kind == "" {
+			return nil
 		}
-		points, err := extractContactPoints(out)
-		if err != nil || points != nil {
-			return points, err
+		if strings.EqualFold(kind, "EMAIL") {
+			email := strings.ToLower(strings.TrimSpace(strField(point, "normalized_contact_point")))
+			if !strings.Contains(email, "@") || seen[email] || strings.TrimSpace(strField(point, "contact_point_status")) == "" {
+				return nil
+			}
+			seen[email] = true
+		}
+		out = append(out, point)
+	}
+	return out
+}
+
+func incompleteResponse(err error) bool {
+	var failure *RegistrationError
+	return errors.As(err, &failure) && failure.Code == "accountscenter_incomplete"
+}
+
+// Accounts Center opens the contact route and reads both snapshots.
+// Prefer the root view. A complete management snapshot can stand in for
+// an absent/partial root; never combine fragments to infer a deletion.
+func (r *Registrar) FetchContactPoints(ctx context.Context, reg *RegistrationState) ([]map[string]any, error) {
+	if _, err := r.accountsCenterGraphQL(ctx, reg, "FXAccountsCenterAccountOverviewContactPointsRouteResolverQuery", "9538267436210418", map[string]any{"id": "CONTACT_POINT"}, ""); err != nil && !incompleteResponse(err) {
+		return nil, err
+	}
+	params := map[string]any{"interface": "FRL_WEB"}
+	manage, manageErr := r.accountsCenterGraphQL(ctx, reg, "FXAccountsCenterUnifiedContactPointManageDefaultQuery", "29058405483809367", params, "")
+	if manageErr != nil && !incompleteResponse(manageErr) {
+		return nil, manageErr
+	}
+	root, rootErr := r.accountsCenterGraphQL(ctx, reg, "FXAccountsCenterUnifiedContactPointRootQuery", "26526896596904983", params, "")
+	if rootErr != nil && !incompleteResponse(rootErr) {
+		return nil, rootErr
+	}
+	for _, snapshot := range []map[string]any{root, manage} {
+		if points := extractContactPoints(snapshot); points != nil {
+			return points, nil
 		}
 	}
-	return nil, contactMismatch()
+	if rootErr != nil {
+		return nil, rootErr
+	}
+	if manageErr != nil {
+		return nil, manageErr
+	}
+	return nil, centerIncomplete()
 }
 
 // Never infer a destructive target from the order of contact points.
@@ -297,25 +401,30 @@ func contactMismatch() error {
 	return regErr(http.StatusConflict, "contact_mismatch", "无法确认换绑目标，请核对 Accounts Center 中的邮箱", false)
 }
 
+// The reference WebUI restores the saved session and completes the Muse
+// bootstrap before opening Accounts Center, even if Meta cookies are present.
+// Imported cookie-only sessions still work without an FRL bootstrap.
 func (r *Registrar) openContacts(ctx context.Context, reg *RegistrationState, log func(string)) error {
+	reg.ACS = nil
+	saved := reg.Cookies
 	if reg.FrlAccessToken != "" {
+		reg.Cookies = slices.Clone(saved)
 		if err := r.bootstrapSession(ctx, reg, log); err != nil {
-			// A stored third-party Meta session can still be valid even if the
-			// old frl token expired; fall back to it before giving up.
-			if metaCookieHeader(reg.Cookies) == "" {
-				return err
-			}
-			log("bootstrap with frl failed, reuse stored Meta session: " + err.Error())
+			reg.Cookies = saved
+			return err
 		}
-	} else if metaCookieHeader(reg.Cookies) == "" {
-		return errors.New("账号缺少可用的 Meta 登录会话，请重新导入或登录")
 	}
+	jar := accountsCenterCookies(reg.Cookies)
+	if len(jar) == 0 && reg.FrlAccessToken == "" {
+		return centerLoginRequired()
+	}
+	reg.ACS = &AccountsCenterState{Cookies: jar}
 	acs, err := r.bootstrapAccountsCenter(ctx, reg)
-	if err != nil {
-		return err
-	}
 	reg.ACS = acs
-	return nil
+	if err != nil {
+		reg.Cookies = saved
+	}
+	return err
 }
 
 type EmailBinding struct {
@@ -342,38 +451,66 @@ func (r *Registrar) CheckBindings(ctx context.Context, reg *RegistrationState) (
 	return emails, nil
 }
 
-// StartRebind bootstraps Meta/Accounts Center sessions and adds the new email.
-// The caller then waits for the OTP (manual or OmniMail) and calls CompleteRebind.
-func (r *Registrar) StartRebind(ctx context.Context, reg *RegistrationState, oldEmail, newEmail, country string, log func(string)) error {
+// RebindPreparation holds a verified, read-only snapshot for one start.
+// It never crosses a request boundary or goes into a persisted session.
+type RebindPreparation struct {
+	registrar *Registrar
+	state     *RegistrationState
+	points    []map[string]any
+}
+
+// PrepareRebind checks the current binding before allocating a new mailbox.
+func (r *Registrar) PrepareRebind(ctx context.Context, reg *RegistrationState, oldEmail string, log func(string)) (*RebindPreparation, error) {
 	if log == nil {
 		log = func(string) {}
 	}
 	if err := r.openContacts(ctx, reg, log); err != nil {
+		return nil, err
+	}
+	points, err := r.FetchContactPoints(ctx, reg)
+	if err != nil {
+		return nil, err
+	}
+	oldEmail = strings.TrimSpace(oldEmail)
+	if oldEmail == "" || !contactMatches(points, oldEmail, true) {
+		return nil, contactMismatch()
+	}
+	reg.ACS.OldEmail = oldEmail
+	reg.step("contacts_ready")
+	return &RebindPreparation{registrar: r, state: reg, points: points}, nil
+}
+
+func (r *Registrar) StartRebind(ctx context.Context, reg *RegistrationState, oldEmail, newEmail, country string, log func(string)) error {
+	ready, err := r.PrepareRebind(ctx, reg, oldEmail, log)
+	if err != nil {
 		return err
 	}
+	return ready.Send(ctx, newEmail, country)
+}
+
+func (p *RebindPreparation) Send(ctx context.Context, newEmail, country string) error {
+	r, reg := p.registrar, p.state
 	acs := reg.ACS
-	acs.OldEmail = strings.TrimSpace(oldEmail)
-	acs.NewEmail = strings.TrimSpace(newEmail)
+	newEmail = strings.TrimSpace(newEmail)
+	if acs == nil || reg.OTPSendAttempted || newEmail == "" || contactMatches(p.points, newEmail, false) {
+		return contactMismatch()
+	}
+	acs.NewEmail = newEmail
 	acs.Country = strings.TrimSpace(country)
 	if acs.Country == "" {
 		acs.Country = "SG"
 	}
-	reg.step("contacts_ready")
-	reg.Email = acs.NewEmail
-	log(fmt.Sprintf("accountscenter tokens: lsd=%v dtsg=%v av=%s rev=%s", acs.LSD != "", acs.Dtsg != "", acs.Av, acs.Rev))
-	points, err := r.FetchContactPoints(ctx, reg)
-	if err != nil {
-		return err
-	}
-	if acs.OldEmail == "" || acs.NewEmail == "" || !contactMatches(points, acs.OldEmail, true) || contactMatches(points, acs.NewEmail, false) {
-		return contactMismatch()
-	}
-
-	// Optional review-times mutation, matching the browser's page open.
-	_, _ = r.accountsCenterGraphQL(ctx, reg, "useFXSettingsUpdateReviewTimesMutation", "38808976988746223", map[string]any{
+	reg.Email = newEmail
+	review, err := r.accountsCenterGraphQL(ctx, reg, "useFXSettingsUpdateReviewTimesMutation", "38808976988746223", map[string]any{
 		"client_mutation_id": uuid.NewString(), "contact_point_last_review_time": time.Now().Unix(),
 		"wyli_last_review_time": nil, "payment_last_review_time": nil,
 	}, "")
+	if err != nil {
+		return err
+	}
+	if err := mutationFailure(review, "xfb_meta_security_checkup_update_review_times", "accountscenter_review_failed"); err != nil {
+		return err
+	}
 	if _, err := r.accountsCenterGraphQL(ctx, reg, "FXAccountsCenterUnifiedAddContactPointQuery", "26737353889272805", map[string]any{
 		"contact_point_type": "EMAIL", "interface": "FRL_WEB", "normalized_contact_point": "",
 	}, ""); err != nil {
@@ -391,7 +528,6 @@ func (r *Registrar) StartRebind(ctx context.Context, reg *RegistrationState, old
 		return err
 	}
 	reg.step("rebind_sent")
-	log("add_email OK（" + acs.NewEmail + "）")
 	return nil
 }
 
@@ -407,55 +543,70 @@ func (r *Registrar) CompleteRebind(ctx context.Context, reg *RegistrationState, 
 	if acs.OldEmail == "" || acs.NewEmail == "" || !strings.EqualFold(acs.NewEmail, reg.Email) || strings.EqualFold(acs.OldEmail, acs.NewEmail) {
 		return nil, contactMismatch()
 	}
+	// The form is a read, not confirmation of the mutation. A partial
+	// page response alone cannot establish success or consume the OTP.
+	reg.step("opening_verification")
 	if _, err := r.accountsCenterGraphQL(ctx, reg, "FXAccountsCenterUnifiedVerifyContactPointQuery", "34458544817123359", map[string]any{
 		"contact_point_type": "EMAIL", "interface": "FRL_WEB",
-	}, ""); err != nil {
+	}, ""); err != nil && !incompleteResponse(err) {
 		return nil, err
 	}
+	reg.step("verifying_target")
 	verify, err := r.accountsCenterGraphQL(ctx, reg, "FXAccountsCenterUnifiedVerifyContactPointMutation", "33295109726800304", map[string]any{
 		"contact_point": acs.NewEmail, "contact_point_type": "EMAIL", "pin_code": strings.TrimSpace(code),
 		"family_device_id": "device_id_fetch_datr", "client_mutation_id": "mutation_id_" + strconv.FormatInt(time.Now().UnixMilli(), 10),
 		"contact_point_source": "fx_settings",
 	}, "")
-	if err != nil {
+	if err == nil {
+		err = mutationFailure(verify, "xfb_verify_feta_contact_point", "accountscenter_verify_failed")
+	}
+	if err != nil && !incompleteResponse(err) {
 		return nil, err
 	}
-	if err := mutationFailure(verify, "xfb_verify_feta_contact_point", "accountscenter_verify_failed"); err != nil {
-		return nil, err
-	}
-	reg.step("target_verified")
-	log("verify_email OK")
+	verifyErr := err
+	reg.step("checking_target")
 	before, err := r.FetchContactPoints(ctx, reg)
 	if err != nil {
 		return nil, err
 	}
 	if !contactMatches(before, acs.NewEmail, true) || !contactMatches(before, acs.OldEmail, true) {
+		if verifyErr != nil {
+			return nil, verifyErr
+		}
 		return nil, contactMismatch()
 	}
+	reg.step("target_verified")
+	log("verify_email OK")
 	if acs.KeepOld {
 		reg.step("binding_verified")
 		return &RebindResult{OldEmail: acs.OldEmail, NewEmail: acs.NewEmail, BoundEmail: acs.NewEmail, ContactPoints: before}, nil
 	}
+	reg.step("removing_original")
 	del, err := r.accountsCenterGraphQL(ctx, reg, "FXAccountsCenterUnifiedDeleteContactPointMutation", "9412959315500210", map[string]any{
 		"contact_point_id": contactPointID(acs.OldEmail), "contact_point_type": "EMAIL",
 		"client_mutation_id": "mutation_id_" + strconv.FormatInt(time.Now().UnixMilli(), 10),
 		"family_device_id":   "device_id_fetch_datr",
 	}, "")
-	if err != nil {
+	if err == nil {
+		err = mutationFailure(del, "xfb_delete_feta_contact_point", "accountscenter_delete_failed")
+	}
+	if err != nil && !incompleteResponse(err) {
 		return nil, err
 	}
-	if err := mutationFailure(del, "xfb_delete_feta_contact_point", "accountscenter_delete_failed"); err != nil {
-		return nil, err
-	}
-	reg.step("original_removed")
-	log("delete old contact point OK（" + acs.OldEmail + "）")
+	deleteErr := err
+	reg.step("checking_final")
 	points, err := r.FetchContactPoints(ctx, reg)
 	if err != nil {
 		return nil, err
 	}
 	if !contactMatches(points, acs.NewEmail, true) || contactMatches(points, acs.OldEmail, false) {
+		if deleteErr != nil {
+			return nil, deleteErr
+		}
 		return nil, contactMismatch()
 	}
+	reg.step("original_removed")
+	log("delete old contact point OK（" + acs.OldEmail + "）")
 	reg.step("binding_verified")
 	bound := acs.NewEmail
 	return &RebindResult{OldEmail: acs.OldEmail, NewEmail: acs.NewEmail, BoundEmail: bound, ContactPoints: points}, nil

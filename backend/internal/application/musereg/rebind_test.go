@@ -1,11 +1,15 @@
 package musereg
 
 import (
+	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 )
 
 func TestBindingCheckAndContactChanges(t *testing.T) {
@@ -90,7 +94,7 @@ func TestBindingCheckAndContactChanges(t *testing.T) {
 				}
 				return
 			}
-			if done.State != "done" || done.Result == nil || done.Result.KeptOldEmail == deleteOld || after.Email != "new@example.org" || after.EncryptedAccessToken == old.EncryptedAccessToken || after.EncryptedRefreshToken == old.EncryptedRefreshToken {
+			if done.State != "done" || done.Result == nil || done.Result.KeptOldEmail == deleteOld || after.Email != "new@example.org" || after.Name != after.Email || after.EncryptedAccessToken == old.EncryptedAccessToken || after.EncryptedRefreshToken == old.EncryptedRefreshToken {
 				t.Fatal("missing rotation", done.State, done.ErrorCode)
 			}
 			if deleteOld && (rows[0].State != "available" || !removed.Load()) {
@@ -125,6 +129,153 @@ func TestKeepOldRebindTimeline(t *testing.T) {
 	for _, ev := range row.Timeline {
 		if ev.Step == "released" || ev.Step == "original_removed" {
 			t.Fatal("bad step")
+		}
+	}
+}
+
+func TestRebindIncompleteReadRecoveredWithoutRepeatingMutations(t *testing.T) {
+	ctx := t.Context()
+	var verified, removed atomic.Int32
+	var alternate atomic.Int32
+	s, adds := accountFlowFixture(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/ac/api/graphql/" {
+			return false
+		}
+		switch r.FormValue("fb_api_req_friendly_name") {
+		case "FXAccountsCenterUnifiedVerifyContactPointMutation":
+			verified.Add(1)
+		case "FXAccountsCenterUnifiedDeleteContactPointMutation":
+			removed.Add(1)
+		case "FXAccountsCenterUnifiedContactPointRootQuery":
+			if verified.Load() == 0 {
+				return false
+			}
+		case "FXAccountsCenterUnifiedContactPointManageDefaultQuery":
+			if verified.Load() == 0 {
+				return false
+			}
+			alternate.Add(1)
+			contacts := `{"contact_point_type":"EMAIL","normalized_contact_point":"new@example.org","contact_point_status":"CONFIRMED"}`
+			if removed.Load() == 0 {
+				contacts += `,{"contact_point_type":"EMAIL","normalized_contact_point":"selected@gmail.com","contact_point_status":"CONFIRMED"}`
+			}
+			io.WriteString(w, `{"data":{"fxcal_settings":{"node":{"all_contact_points":[`+contacts+`]}}}}`)
+			return true
+		default:
+			return false
+		}
+		io.WriteString(w, `{"data":null,"errors":[{"message":"Incomplete result"}]}`)
+		return true
+	}, false)
+	_, record := awaitRegistration(t, s, StartInput{})
+	del := true
+	v, err := s.StartRebind(ctx, 1, RebindInput{AccountID: record.AccountID, EmailProvider: "manual", NewEmail: "new@example.org", DeleteOld: &del})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := s.SubmitOTP(ctx, v.SessionID, 1, "123456")
+	if err != nil || done.State != "done" || verified.Load() != 1 || removed.Load() != 1 || alternate.Load() != 2 || adds.Load() != 1 {
+		t.Fatal(done, err, verified.Load(), removed.Load(), alternate.Load())
+	}
+}
+
+func TestSyncVerifiedBindingAfterLostFinalRead(t *testing.T) {
+	ctx := t.Context()
+	var missing, visible atomic.Bool
+	s, adds := accountFlowFixture(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/ac/api/graphql/" {
+			return false
+		}
+		switch r.FormValue("fb_api_req_friendly_name") {
+		case "FXAccountsCenterUnifiedDeleteContactPointMutation":
+			missing.Store(true)
+		case "FXAccountsCenterUnifiedContactPointRootQuery":
+			if missing.Load() && !visible.Load() {
+				io.WriteString(w, `{"errors":[{}],"data":null}`)
+				return true
+			}
+		}
+		return false
+	}, false)
+	_, record := awaitRegistration(t, s, StartInput{})
+	id := record.AccountID
+	if err := s.pool.AddEmailPoolEntry(ctx, emailpool.Entry{Email: "new@example.org", Kind: "domain", Provider: "omnimail"}); err != nil {
+		t.Fatal(err)
+	}
+	del := true
+	v, err := s.StartRebind(ctx, 1, RebindInput{AccountID: id, EmailProvider: "manual", NewEmail: "new@example.org", DeleteOld: &del})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err = s.SubmitOTP(ctx, v.SessionID, 1, "123456")
+	if err != nil || v.State != "failed" || v.ErrorCode != "accountscenter_incomplete" {
+		t.Fatal(v, err)
+	}
+	if _, err = s.SyncBinding(ctx, id, "selected@gmail.com", "new@example.org"); err == nil {
+		t.Fatal("synced incomplete list")
+	}
+	visible.Store(true)
+	if _, err = s.SyncBinding(ctx, id, "selected@gmail.com", "wrong@example.org"); err == nil {
+		t.Fatal("unconfirmed target")
+	}
+	result, err := s.SyncBinding(ctx, id, "selected@gmail.com", "new@example.org")
+	if err != nil || !result.LocalConfirmed || result.LocalEmail != "new@example.org" || adds.Load() != 1 {
+		t.Fatal(result, err)
+	}
+	old, _ := s.ListEmailPool(ctx, "gmail")
+	target, _ := s.ListEmailPool(ctx, "domain")
+	if len(old) != 1 || old[0].State != "available" || len(target) != 1 || target[0].AccountID != id || target[0].State != "bound" {
+		t.Fatal(old, target)
+	}
+	if _, err = s.SyncBinding(ctx, id, "selected@gmail.com", "new@example.org"); err == nil {
+		t.Fatal("stale dialog accepted")
+	}
+}
+
+func TestCallbackFailureBeforeMailboxAllocation(t *testing.T) {
+	var calls atomic.Int32
+	s, adds := accountFlowFixture(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+		switch r.URL.Path {
+		case "/ac/":
+			http.Redirect(w, r, "/oidc/callback/?code=private-marker", 302)
+			return true
+		case "/oidc/callback/":
+			w.WriteHeader(404)
+			io.WriteString(w, `<html>"DTSGInitialData",[],{"token":"private-marker"}</html>`)
+			return true
+		case "/ac/api/graphql/":
+			t.Error("query after callback failure")
+		}
+		return false
+	}, false)
+	mail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(500) }))
+	defer mail.Close()
+	s.cfg.OmniMailBaseURL, s.cfg.OmniMailEmail, s.cfg.OmniMailPassword, s.cfg.OmniMailDomain = mail.URL, "admin@example.org", "fixture", "example.org"
+	ctx := t.Context()
+	_, row := awaitRegistration(t, s, StartInput{})
+	before, _, err := s.accounts.GetCredentialState(ctx, row.AccountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.StartRebind(ctx, 1, RebindInput{AccountID: row.AccountID, EmailProvider: "omnimail"})
+	var failure *StartFailure
+	if !errors.As(err, &failure) || failure.code != "accountscenter_callback_failed" || failure.upstream.HTTPStatus() != 404 || calls.Load() != 0 || adds.Load() != 0 {
+		t.Fatal("unexpected preflight", err, calls.Load(), adds.Load())
+	}
+	after, _, err := s.accounts.GetCredentialState(ctx, row.AccountID)
+	if err != nil || snapshotCredential(before) != snapshotCredential(after) {
+		t.Fatal("changed account on callback failure")
+	}
+}
+
+func TestMissingRebindAccount(t *testing.T) {
+	s := registrationTestService(t, "http://127.0.0.1:1")
+	_, startErr := s.StartRebind(t.Context(), 1, RebindInput{AccountID: 2, EmailProvider: "manual", NewEmail: "new@example.org"})
+	_, checkErr := s.CheckBinding(t.Context(), 2)
+	for _, err := range []error{startErr, checkErr} {
+		var failure *StartFailure
+		if !errors.As(err, &failure) || failure.code != "rebind_account_missing" || failure.upstream != nil || failure.Error() == "" {
+			t.Fatal("missing local account misclassified", err)
 		}
 	}
 }

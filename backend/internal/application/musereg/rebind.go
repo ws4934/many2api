@@ -4,11 +4,13 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	accountapp "github.com/chenyme/grok2api/backend/internal/application/account"
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
@@ -77,6 +79,9 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 		return InputError(errorMessages[code])
 	}
 	credential, state, err := s.accounts.GetCredentialState(ctx, input.AccountID)
+	if errors.Is(err, accountapp.ErrNotFound) {
+		return SessionView{}, &StartFailure{code: "rebind_account_missing"}
+	}
 	if err != nil {
 		return SessionView{}, &StartFailure{code: "account_state_failed"}
 	}
@@ -114,6 +119,43 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 	if err != nil {
 		return SessionView{}, &StartFailure{code: "rebind_prepare_mailbox"}
 	}
+	lang := cmp.Or(strings.TrimSpace(input.Lang), state["muse_login_lang"], cfg.DefaultLang)
+	region := cmp.Or(strings.TrimSpace(input.Region), state["muse_login_region"], cfg.DefaultRegion)
+	reg, err := registrar.NewRebindState(credential, s.cipher, frlToken, metaCookiesJSON, state["browser"], lang, region, input.EgressNodeID, sessionID)
+	if err != nil {
+		_ = emailProv.Close()
+		return SessionView{}, &StartFailure{code: "rebind_no_session"}
+	}
+	if taskProxy != nil {
+		route := *taskProxy
+		reg.TaskProxy = &route
+		if input.recordID != "" && input.registrationAffinity != "" {
+			reg.EgressAffinity = input.registrationAffinity
+		}
+	}
+	if err := s.applyLoginRoute(ctx, reg, state); err != nil {
+		_ = emailProv.Close()
+		return SessionView{}, err
+	}
+	progress := s.batchProgress(adminID, input.recordID)
+	reg.Progress = progress.step
+	failStart := func(err error) error {
+		_ = emailProv.Close()
+		failure := classifyProviderFailure(err, "muse_rebind_failed")
+		s.logger.Warn("muse_rebind_start_failed", "task_id", sessionID, "error_code", failure.code, "reason", failure.Error(), "phases", failure.phases)
+		return failure
+	}
+	// Generating an address can consume an external mailbox. Verify the
+	// source first. For an explicit address, check availability and inbox
+	// access before making any Accounts Center request.
+	var ready *museregister.RebindPreparation
+	if newEmailIn == "" {
+		ready, err = registrar.PrepareRebind(ctx, reg, oldEmail, discardProviderLog)
+		progress.flush()
+		if err != nil {
+			return SessionView{}, failStart(err)
+		}
+	}
 	prepared, err := emailProv.Prepare(ctx, newEmailIn, input.Mailbox, "rebind:"+sessionID)
 	if err != nil {
 		_ = emailProv.Close()
@@ -128,7 +170,6 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 		}
 		return SessionView{}, &StartFailure{code: "rebind_prepare_mailbox"}
 	}
-	var reg *museregister.RegistrationState
 	owner := ""
 	if s.pool != nil {
 		owner = "rebind:" + sessionID
@@ -151,7 +192,7 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 		if started || owner == "" {
 			return
 		}
-		if reg != nil && reg.OTPSendAttempted {
+		if reg.OTPSendAttempted {
 			_ = s.settle(owner, emailpool.Review, 0, "delivery_uncertain")
 		} else {
 			_ = s.settle(owner, emailpool.Available, 0, "")
@@ -171,19 +212,6 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 			return SessionView{}, &StartFailure{code: "rebind_read_mailbox"}
 		}
 	}
-	lang := strings.TrimSpace(input.Lang)
-	if lang == "" {
-		lang = cfg.DefaultLang
-	}
-	region := strings.TrimSpace(input.Region)
-	if region == "" {
-		region = cfg.DefaultRegion
-	}
-	reg, err = registrar.NewRebindState(credential, s.cipher, frlToken, metaCookiesJSON, state["browser"], lang, region, input.EgressNodeID, sessionID)
-	if err != nil {
-		_ = emailProv.Close()
-		return SessionView{}, &StartFailure{code: "rebind_no_session"}
-	}
 	if input.recordID != "" {
 		target, err := s.cipher.Encrypt(prepared.Email)
 		if err != nil {
@@ -192,19 +220,12 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 		}
 		s.trace(adminID, input.recordID, "target_ready", accountdomain.MuseRecordUpdate{EncryptedTarget: target})
 	}
-	if taskProxy != nil {
-		route := *taskProxy
-		reg.TaskProxy = &route
-		if input.recordID != "" && input.registrationAffinity != "" {
-			reg.EgressAffinity = input.registrationAffinity
-		}
-	}
 	reg.Mailbox = prepared.Mailbox
 	reg.Email = prepared.Email
 	reg.EmailProvider = emailProv.Name()
 	country := strings.TrimSpace(input.Country)
 	if country == "" {
-		country = cfg.DefaultRegion
+		country = region
 	}
 	payload := &sessionPayload{
 		RecordID: input.recordID, Reservation: owner, Baseline: baseline, Since: since,
@@ -218,15 +239,14 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 			return SessionView{}, &StartFailure{code: "muse_reservation_failed"}
 		}
 	}
-	progress := s.batchProgress(adminID, input.recordID)
-	reg.Progress = progress.step
-	err = registrar.StartRebind(ctx, reg, oldEmail, prepared.Email, country, discardProviderLog)
+	if ready != nil {
+		err = ready.Send(ctx, prepared.Email, country)
+	} else {
+		err = registrar.StartRebind(ctx, reg, oldEmail, prepared.Email, country, discardProviderLog)
+	}
 	progress.flush()
 	if err != nil {
-		_ = emailProv.Close()
-		failure := classifyProviderFailure(err, "muse_rebind_failed")
-		s.logger.Warn("muse_rebind_start_failed", "task_id", sessionID, "error_code", failure.code, "reason", failure.Error(), "phases", failure.phases)
-		return SessionView{}, failure
+		return SessionView{}, failStart(err)
 	}
 	reg.ACS.KeepOld = input.keepOld()
 	expected := snapshotCredential(credential)
@@ -325,30 +345,20 @@ func (s *Service) confirmRebind(ctx context.Context, session accountdomain.AuthS
 		payload.Status, payload.ErrorCode = "failed", "contact_mismatch"
 		return s.finishSession(ctx, session, payload)
 	}
+	payload.Reg.Progress = func(step string) {
+		if eventLabels[step] != "" {
+			payload.Events = append(payload.Events, sessionEvent{State: step, At: s.now()})
+		}
+		s.progress(session.AdminID, payload.RecordID)(step)
+	}
 	rebindResult, rebindErr := registrar.CompleteRebind(ctx, payload.Reg, code, discardProviderLog)
 	if rebindErr != nil {
 		payload.failProvider(rebindErr, "muse_rebind_failed")
 		return s.finishSession(ctx, session, payload)
 	}
-	if state == nil {
-		state = map[string]string{}
-	}
-	state["bound_email"] = rebindResult.BoundEmail
-	if state["frl_access_token"] == "" {
-		state["frl_access_token"] = payload.Reg.FrlAccessToken
-	}
-	if metaJSON := museregister.MetaCookiesJSON(payload.Reg); metaJSON != "" && metaJSON != "[]" {
-		state["meta_cookies"] = metaJSON
-	}
-	jar, expires, err := payload.Reg.MuseSession()
-	if err != nil {
-		payload.Status, payload.ErrorCode = "failed", "rebind_session_invalid"
-		return s.finishSession(ctx, session, payload)
-	}
-	commit := accountdomain.MuseBindingCommit{OldEmail: rebindResult.OldEmail, NewEmail: rebindResult.BoundEmail, Owner: payload.Reservation, KeepOld: payload.Reg.ACS.KeepOld, ExpiresAt: expires}
-	if err := s.accounts.CommitMuseBinding(ctx, expected, commit, state, jar); err != nil {
-		payload.Status = "failed"
-		payload.ErrorCode = "account_save_failed"
+	commit := accountdomain.MuseBindingCommit{OldEmail: rebindResult.OldEmail, NewEmail: rebindResult.BoundEmail, Owner: payload.Reservation, KeepOld: payload.Reg.ACS.KeepOld}
+	if err := s.saveBinding(ctx, expected, state, payload.Reg, commit); err != nil {
+		payload.failProvider(err, "account_save_failed")
 		return s.finishSession(ctx, session, payload)
 	}
 	payload.Reservation = ""
@@ -367,22 +377,39 @@ type BindingCheck struct {
 	Emails         []museregister.EmailBinding `json:"emails"`
 }
 
-func (s *Service) CheckBinding(ctx context.Context, id uint64) (BindingCheck, error) {
+func (s *Service) readBinding(ctx context.Context, c accountdomain.Credential, state map[string]string) (*museregister.RegistrationState, []museregister.EmailBinding, error) {
 	cfg, registrar := s.snapshot()
+	reg, err := registrar.NewRebindState(c, s.cipher, state["frl_access_token"], state["meta_cookies"], state["browser"],
+		cmp.Or(state["muse_login_lang"], cfg.DefaultLang), cmp.Or(state["muse_login_region"], cfg.DefaultRegion), c.EgressNodeID, uuid.NewString())
+	if err != nil {
+		return nil, nil, InputError(errorMessages["rebind_no_session"])
+	}
+	if err := s.applyLoginRoute(ctx, reg, state); err != nil {
+		return nil, nil, err
+	}
+	emails, err := registrar.CheckBindings(ctx, reg)
+	if err != nil {
+		return nil, nil, classifyProviderFailure(err, "muse_rebind_failed")
+	}
+	return reg, emails, nil
+}
+
+func (s *Service) CheckBinding(ctx context.Context, id uint64) (BindingCheck, error) {
+	ctx, cancel := context.WithTimeout(ctx, confirmationBudget)
+	defer cancel()
 	c, state, err := s.accounts.GetCredentialState(ctx, id)
+	if errors.Is(err, accountapp.ErrNotFound) {
+		return BindingCheck{}, &StartFailure{code: "rebind_account_missing"}
+	}
 	if err != nil {
 		return BindingCheck{}, err
 	}
 	if c.Provider != accountdomain.ProviderMuse {
 		return BindingCheck{}, InputError("只能核对 Muse 账号")
 	}
-	reg, err := registrar.NewRebindState(c, s.cipher, state["frl_access_token"], state["meta_cookies"], state["browser"], cfg.DefaultLang, cfg.DefaultRegion, c.EgressNodeID, uuid.NewString())
+	_, emails, err := s.readBinding(ctx, c, state)
 	if err != nil {
-		return BindingCheck{}, InputError("登录会话不可用，请重新登录后核对")
-	}
-	emails, err := registrar.CheckBindings(ctx, reg)
-	if err != nil {
-		return BindingCheck{}, classifyProviderFailure(err, "muse_rebind_failed")
+		return BindingCheck{}, err
 	}
 	result := BindingCheck{LocalEmail: cmp.Or(strings.TrimSpace(state["bound_email"]), strings.TrimSpace(c.Email)), Emails: emails}
 	for _, v := range emails {
@@ -391,4 +418,115 @@ func (s *Service) CheckBinding(ctx context.Context, id uint64) (BindingCheck, er
 		}
 	}
 	return result, nil
+}
+
+// SyncBinding is a local repair, never an upstream add, verification or
+// deletion. A stale dialog or an incomplete remote list cannot change state.
+func (s *Service) SyncBinding(ctx context.Context, id uint64, oldEmail, newEmail string) (BindingCheck, error) {
+	ctx, cancel := context.WithTimeout(ctx, confirmationBudget)
+	defer cancel()
+	oldEmail, newEmail = strings.TrimSpace(oldEmail), strings.TrimSpace(newEmail)
+	if id == 0 || oldEmail == "" || !batchEmailRe.MatchString(newEmail) || strings.EqualFold(oldEmail, newEmail) {
+		return BindingCheck{}, InputError("请选择另一个已验证邮箱")
+	}
+	c, state, err := s.accounts.GetCredentialState(ctx, id)
+	if err != nil || c.Provider != accountdomain.ProviderMuse || !strings.EqualFold(cmp.Or(state["bound_email"], c.Email), oldEmail) {
+		return BindingCheck{}, InputError(errorMessages["account_state_failed"])
+	}
+	reg, emails, err := s.readBinding(ctx, c, state)
+	if err != nil {
+		return BindingCheck{}, err
+	}
+	var target string
+	keep := false
+	for _, v := range emails {
+		if strings.EqualFold(v.Email, newEmail) && v.Confirmed {
+			target = v.Email
+		}
+		if strings.EqualFold(v.Email, oldEmail) {
+			keep = true
+		}
+	}
+	if target == "" {
+		return BindingCheck{}, InputError("目标邮箱尚未确认，未修改本地绑定")
+	}
+	commit := accountdomain.MuseBindingCommit{OldEmail: oldEmail, NewEmail: target, KeepOld: keep, SyncConfirmed: true}
+	if err := s.saveBinding(ctx, c, state, reg, commit); err != nil {
+		return BindingCheck{}, InputError("账号或邮箱占用已变化，未同步绑定，请重新核对")
+	}
+	return BindingCheck{LocalEmail: target, LocalConfirmed: true, Emails: emails}, nil
+}
+
+func (s *Service) saveBinding(ctx context.Context, expected accountdomain.Credential, state map[string]string, reg *museregister.RegistrationState, commit accountdomain.MuseBindingCommit) error {
+	if state == nil {
+		state = map[string]string{}
+	}
+	rememberLoginRoute(state, reg)
+	state["bound_email"] = commit.NewEmail
+	if state["frl_access_token"] == "" {
+		state["frl_access_token"] = reg.FrlAccessToken
+	}
+	if metaJSON := museregister.MetaCookiesJSON(reg); metaJSON != "" && metaJSON != "[]" {
+		state["meta_cookies"] = metaJSON
+	} else if reg.ACS != nil && reg.ACS.Cookies != nil {
+		delete(state, "meta_cookies")
+	}
+	jar, expires, err := reg.MuseSession()
+	if err != nil {
+		return &StartFailure{code: "rebind_session_invalid"}
+	}
+	commit.ExpiresAt = expires
+	return s.accounts.CommitMuseBinding(ctx, expected, commit, state, jar)
+}
+
+// Retain only the route reference and affinity with the encrypted login,
+// never copy proxy credentials or rotation permissions into the account.
+func rememberLoginRoute(state map[string]string, reg *museregister.RegistrationState) {
+	state["muse_login_lang"] = reg.Lang
+	state["muse_login_region"] = reg.Region
+	delete(state, "muse_login_proxy")
+	delete(state, "muse_login_affinity")
+	if reg.TaskProxy != nil && reg.TaskProxy.GroupID != "" {
+		state["muse_login_proxy"] = reg.TaskProxy.GroupID
+		state["muse_login_affinity"] = reg.EgressAffinity
+	}
+}
+
+func (s *Service) applyLoginRoute(ctx context.Context, reg *museregister.RegistrationState, state map[string]string) error {
+	if reg.TaskProxy == nil && reg.EgressNodeID != 0 {
+		return nil
+	}
+	group, affinity := state["muse_login_proxy"], state["muse_login_affinity"]
+	if group == "" {
+		if routes, ok := s.sessions.(interface {
+			CurrentMuseLoginRoute(context.Context, uint64) (string, string, error)
+		}); ok {
+			var err error
+			group, affinity, err = routes.CurrentMuseLoginRoute(ctx, reg.RebindAccountID)
+			if err != nil {
+				return InputError("无法读取登录出口")
+			}
+		}
+	}
+	if group == "" || affinity == "" {
+		return nil
+	}
+	if group == "direct" && reg.TaskProxy == nil {
+		reg.TaskProxy = &museregister.TaskProxy{GroupID: "direct"}
+	}
+	if reg.TaskProxy == nil {
+		id, err := strconv.ParseUint(group, 10, 64)
+		if err != nil || id == 0 {
+			return InputError("登录代理编号无效")
+		}
+		route, err := s.taskProxy(ctx, id)
+		if err != nil {
+			return err
+		}
+		reg.TaskProxy = &route
+	}
+	if reg.TaskProxy.GroupID == group {
+		reg.EgressAffinity = affinity
+	}
+	return nil
 }

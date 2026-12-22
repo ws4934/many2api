@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -56,6 +57,8 @@ func TestAccountsCenterRebindFlowWithFakeServer(t *testing.T) {
 			var vars map[string]any
 			_ = json.Unmarshal([]byte(form.Get("variables")), &vars)
 			switch op {
+			case "useFXSettingsUpdateReviewTimesMutation":
+				_, _ = io.WriteString(w, `{"data":{"xfb_meta_security_checkup_update_review_times":{"success":true}}}`)
 			case "FXAccountsCenterUnifiedAddContactPointMutation":
 				addVars = vars
 				_, _ = io.WriteString(w, `{"data":{"xfb_add_feta_contact_point":{"success":true,"error_text":""}}}`)
@@ -134,11 +137,19 @@ func TestAccountsCenterRebindFlowWithFakeServer(t *testing.T) {
 	mu.Lock()
 	ops := append([]string(nil), graphqlOps...)
 	mu.Unlock()
-	joined := strings.Join(ops, ",")
-	for _, op := range []string{"FXAccountsCenterUnifiedContactPointRootQuery", "useFXSettingsUpdateReviewTimesMutation", "FXAccountsCenterUnifiedAddContactPointQuery", "FXAccountsCenterUnifiedAddContactPointMutation", "FXAccountsCenterUnifiedVerifyContactPointMutation", "FXAccountsCenterUnifiedDeleteContactPointMutation"} {
-		if !strings.Contains(joined, op) {
-			t.Fatalf("graphql ops = %v missing %s", ops, op)
-		}
+	contacts := []string{
+		"FXAccountsCenterAccountOverviewContactPointsRouteResolverQuery",
+		"FXAccountsCenterUnifiedContactPointManageDefaultQuery",
+		"FXAccountsCenterUnifiedContactPointRootQuery",
+	}
+	want := append([]string{}, contacts...)
+	want = append(want, "useFXSettingsUpdateReviewTimesMutation", "FXAccountsCenterUnifiedAddContactPointQuery", "FXAccountsCenterUnifiedAddContactPointMutation",
+		"FXAccountsCenterUnifiedVerifyContactPointQuery", "FXAccountsCenterUnifiedVerifyContactPointMutation")
+	want = append(want, contacts...)
+	want = append(want, "FXAccountsCenterUnifiedDeleteContactPointMutation")
+	want = append(want, contacts...)
+	if !slices.Equal(ops, want) {
+		t.Fatalf("unexpected protocol order %v", ops)
 	}
 }
 
@@ -169,6 +180,8 @@ func TestRebindWithMetaSessionCookiesWithoutFRL(t *testing.T) {
 			switch op {
 			case "FXAccountsCenterUnifiedContactPointRootQuery":
 				_, _ = io.WriteString(w, `{"data":{"fxcal_settings":{"node":{"all_contact_points":[{"contact_point_type":"EMAIL","normalized_contact_point":"old@example.com","contact_point_status":"CONFIRMED"}]}}}}`)
+			case "useFXSettingsUpdateReviewTimesMutation":
+				_, _ = io.WriteString(w, `{"data":{"xfb_meta_security_checkup_update_review_times":{"success":true}}}`)
 			case "FXAccountsCenterUnifiedAddContactPointMutation":
 				mu.Lock()
 				added = true
@@ -205,5 +218,126 @@ func TestRebindWithMetaSessionCookiesWithoutFRL(t *testing.T) {
 	}
 	if !added {
 		t.Fatal("add_email was not called")
+	}
+}
+
+func TestCenterCookieScopeRotationAndResume(t *testing.T) {
+	const center = "https://accountscenter.meta.com/"
+	const auth = "https://auth.meta.com/"
+	reg := &RegistrationState{Cookies: []cookie{
+		{Name: "device", Value: "old", Domain: ".meta.com", Path: "/"},
+		{Name: "device", Value: "new", Domain: ".meta.com", Path: "/"},
+		{Name: "device", Value: "api", Domain: ".meta.com", Path: "/api"},
+		{Name: "expired", Value: "x", Domain: ".meta.com", Expires: 1},
+		{Name: "other", Value: "x", Domain: ".other.meta.com"},
+		{Name: "__Host-private", Value: "auth", Domain: "auth.meta.com", HostOnly: true},
+		{Name: "muse", Value: "x", Domain: ".muse.ai"},
+	}}
+	_, _, err := navigateForTest(t, reg, center, "accountscenter_html", func(req *http.Request, external bool) *http.Response {
+		got := req.Header.Get("Cookie")
+		switch req.URL.String() {
+		case center:
+			if got != "device=new" {
+				t.Errorf("initial cookies: %q", got)
+			}
+			return &http.Response{StatusCode: 302, Header: http.Header{"Location": {auth}}}
+		case auth:
+			if !strings.Contains(got, "__Host-private=auth") || !strings.Contains(got, "device=new") || req.Header.Get("Sec-Fetch-Site") != "same-site" {
+				t.Errorf("auth hop: %q", got)
+			}
+			return &http.Response{StatusCode: 302, Header: http.Header{"Location": {center + "return"}, "Set-Cookie": {
+				"device=updated; Domain=.meta.com; Path=/; Secure",
+				"bad=foreign; Domain=accountscenter.meta.com; Path=/",
+			}}}
+		default:
+			if got != "device=updated" {
+				t.Errorf("return cookies: %q", got)
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok"))}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(reg)
+	var resumed RegistrationState
+	if err != nil || json.Unmarshal(raw, &resumed) != nil || resumed.ACS == nil {
+		t.Fatal("lost session")
+	}
+	if got := requestCookieHeader(resumed.ACS.Cookies, "accountscenter.meta.com", "/api/graphql/"); got != "device=api" {
+		t.Fatal(got)
+	}
+	if got := requestCookieHeader(resumed.Cookies, "accountscenter.meta.com", "/"); got != "device=new" {
+		t.Fatal("modified login jar", got)
+	}
+}
+
+func TestCenterRejectionNeverRemovesOriginal(t *testing.T) {
+	for _, tc := range []struct{ name, reply, want string }{
+		{"explicit", `{"success":false,"data":null}`, "accountscenter_rejected"},
+		{"business error", `{"error":{"code":"DENIED"},"data":null}`, "accountscenter_rejected"},
+		{"partial rejection", `{"data":{"xfb_verify_feta_contact_point":{"success":false}},"hasNext":true}`, "accountscenter_rejected"},
+		{"expired", `{"errors":[{"extensions":{"code":"UNAUTHENTICATED"}}]}`, "accountscenter_login_required"},
+		{"mixed", `{"data":{"xfb_verify_feta_contact_point":{"success":true}},"errors":[{"message":"Permission denied"}]}`, "accountscenter_rejected"},
+		{"verify refused", `{"data":{"xfb_verify_feta_contact_point":{"success":false}}}`, "accountscenter_verify_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := pageTestRegistrar(t, func(w http.ResponseWriter, req *http.Request) {
+				switch op := req.FormValue("fb_api_req_friendly_name"); op {
+				case "FXAccountsCenterUnifiedVerifyContactPointQuery":
+					io.WriteString(w, `{"data":{}}`)
+				case "FXAccountsCenterUnifiedVerifyContactPointMutation":
+					io.WriteString(w, tc.reply)
+				default:
+					t.Error("unexpected follow-up after rejection", op)
+					w.WriteHeader(400)
+				}
+			})
+			r.accountsCenterURL = r.siteURL
+			reg := &RegistrationState{Email: "new@example.org", ACS: &AccountsCenterState{NewEmail: "new@example.org", OldEmail: "old@example.org"}}
+			_, err := r.CompleteRebind(t.Context(), reg, "123456", nil)
+			if e, ok := err.(*RegistrationError); !ok || e.Code != tc.want {
+				t.Fatalf("want %s, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+func TestCenterReadUsesOnlyCompleteSnapshot(t *testing.T) {
+	const valid = `{"all_contact_points":[{"contact_point_type":"EMAIL","normalized_contact_point":"new@example.org","contact_point_status":"CONFIRMED"}]}`
+	for _, tc := range []struct {
+		name, root, manage string
+		want               int
+	}{
+		{"null", `{"contact_point_node":{"all_contact_points":null}}`, valid, 1},
+		{"second node", `{"contact_point_node":{"all_contact_points":null},"node":` + valid + `}`, `{}`, 1},
+		{"partial", `{"node":{"all_contact_points":[null]}}`, valid, 1},
+		{"paged", `{"node":{"all_contact_points":[],"page_info":{"has_next_page":true}}}`, valid, 1},
+		{"empty is complete", `{"node":{"all_contact_points":[]}}`, valid, 0},
+		{"neither complete", `{"node":{"all_contact_points":[null]}}`, `{"all_contact_points":null}`, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := pageTestRegistrar(t, func(w http.ResponseWriter, req *http.Request) {
+				switch op := req.FormValue("fb_api_req_friendly_name"); op {
+				case "FXAccountsCenterAccountOverviewContactPointsRouteResolverQuery":
+					io.WriteString(w, `{"data":{}}`)
+				case "FXAccountsCenterUnifiedContactPointManageDefaultQuery":
+					io.WriteString(w, `{"data":{"fxcal_settings":{"node":`+tc.manage+`}}}`)
+				case "FXAccountsCenterUnifiedContactPointRootQuery":
+					io.WriteString(w, `{"data":{"fxcal_settings":`+tc.root+`}}`)
+				default:
+					t.Error("unexpected operation", op)
+				}
+			})
+			r.accountsCenterURL = r.siteURL
+			points, err := r.FetchContactPoints(t.Context(), &RegistrationState{ACS: &AccountsCenterState{}})
+			if tc.want < 0 {
+				if !incompleteResponse(err) || points != nil {
+					t.Fatal(points, err)
+				}
+			} else if err != nil || len(points) != tc.want {
+				t.Fatal(points, err)
+			}
+		})
 	}
 }

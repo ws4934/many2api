@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -88,10 +89,10 @@ func upsertRegistrationCookie(jar []cookie, value cookie) []cookie {
 	return append(out, value)
 }
 
-func removeRegistrationCookie(jar []cookie, name, domain string, hostOnly bool) []cookie {
+func removeRegistrationCookie(jar []cookie, name, domain, path string, hostOnly bool) []cookie {
 	out := jar[:0]
 	for _, existing := range jar {
-		if existing.Name == name && existing.Domain == domain && existing.HostOnly == hostOnly {
+		if existing.Name == name && existing.Domain == domain && existing.HostOnly == hostOnly && existing.Path == path {
 			continue
 		}
 		// Deletions of __Host-/auth cookies are domain-specific; also remove a
@@ -128,6 +129,11 @@ func applyRegistrationSetCookies(jar []cookie, lines []string, requestHost strin
 			item.Path = "/"
 		}
 		domain := strings.ToLower(strings.TrimPrefix(c.Domain, "."))
+		if strings.HasSuffix(requestHost, ".meta.com") && c.Domain != "" {
+			if (domain != requestHost && domain != "meta.com") || strings.HasPrefix(c.Name, "__Host-") {
+				continue
+			}
+		}
 		if strings.HasSuffix(requestHost, ".muse.ai") && c.Domain != "" {
 			shared := !isolatedMuseHost(requestHost) && domain == "muse.ai"
 			if (domain != requestHost && !shared) || strings.HasPrefix(c.Name, "__Host-") {
@@ -156,7 +162,7 @@ func applyRegistrationSetCookies(jar []cookie, lines []string, requestHost strin
 			expired = true
 		}
 		if expired {
-			jar = removeRegistrationCookie(jar, item.Name, item.Domain, item.HostOnly)
+			jar = removeRegistrationCookie(jar, item.Name, item.Domain, item.Path, item.HostOnly)
 			continue
 		}
 		if c.MaxAge > 0 {
@@ -169,20 +175,14 @@ func applyRegistrationSetCookies(jar []cookie, lines []string, requestHost strin
 	return jar
 }
 
-func (r *Registrar) requestCookieHeader(jar []cookie, target *url.URL, kind string) string {
-	if strings.HasPrefix(kind, "accountscenter") {
-		return metaCookieHeader(jar)
-	}
-	host := strings.ToLower(cmp.Or(r.cookieHost, target.Hostname()))
+func matchingCookies(jar []cookie, host, path string) []cookie {
+	host = strings.ToLower(host)
 	isolated := isolatedMuseHost(host)
-	path := cmp.Or(target.EscapedPath(), "/")
+	path = cmp.Or(path, "/")
 	now := time.Now().Unix()
-	parts := make([]string, 0, len(jar))
+	var matches []cookie
 	for _, c := range jar {
-		if c.Name == "" || c.Value == "" {
-			continue
-		}
-		if c.Expires > 0 && int64(c.Expires) < now {
+		if c.Name == "" || c.Value == "" || (c.Expires > 0 && int64(c.Expires) <= now) {
 			continue
 		}
 		domain := strings.ToLower(strings.TrimPrefix(c.Domain, "."))
@@ -199,6 +199,28 @@ func (r *Registrar) requestCookieHeader(jar []cookie, target *url.URL, kind stri
 		if c.Path != "" && path != c.Path && !strings.HasPrefix(path, strings.TrimSuffix(c.Path, "/")+"/") {
 			continue
 		}
+		matches = append(matches, c)
+	}
+	if strings.HasSuffix(host, ".meta.com") {
+		// Prefer the most specific matching cookie, then the last update.
+		slices.Reverse(matches)
+		slices.SortStableFunc(matches, func(a, b cookie) int {
+			return cmp.Or(cmp.Compare(len(b.Path), len(a.Path)), cmp.Compare(len(strings.TrimPrefix(b.Domain, ".")), len(strings.TrimPrefix(a.Domain, "."))))
+		})
+		seen := make(map[string]bool)
+		matches = slices.DeleteFunc(matches, func(c cookie) bool {
+			duplicate := seen[c.Name]
+			seen[c.Name] = true
+			return duplicate
+		})
+	}
+	return matches
+}
+
+func requestCookieHeader(jar []cookie, host, path string) string {
+	matches := matchingCookies(jar, host, path)
+	parts := make([]string, 0, len(matches))
+	for _, c := range matches {
 		parts = append(parts, c.Name+"="+c.Value)
 	}
 	return strings.Join(parts, "; ")
@@ -227,26 +249,65 @@ func metaCookies(jar []cookie) []cookie {
 	return out
 }
 
-// metaCookieHeader sends cookies from any meta.com domain (including
-// auth.meta.com) to accountscenter.meta.com, matching how the browser's
-// .meta.com session cookies are reused by the Accounts Center client.
-func metaCookieHeader(jar []cookie) string {
+// The Accounts Center session owns a snapshot, not the Muse login jar.
+// Only the two participating hosts can use it. Keep host-only and __Host-
+// cookies scoped to their issuer, even on a return from a sign-in relay.
+func accountsCenterCookies(jar []cookie) []cookie {
+	out := make([]cookie, 0)
 	now := time.Now().Unix()
-	parts := make([]string, 0, len(jar))
-	for _, c := range jar {
-		if c.Name == "" || c.Value == "" {
-			continue
-		}
-		if c.Expires > 0 && int64(c.Expires) < now {
+	for _, c := range metaCookies(jar) {
+		if c.Expires > 0 && int64(c.Expires) <= now {
 			continue
 		}
 		domain := strings.ToLower(strings.TrimPrefix(c.Domain, "."))
-		if domain != "meta.com" && !strings.HasSuffix(domain, ".meta.com") {
+		switch domain {
+		case "meta.com", "auth.meta.com", "accountscenter.meta.com":
+		default:
 			continue
 		}
-		parts = append(parts, c.Name+"="+c.Value)
+		if c.HostOnly || strings.HasPrefix(c.Name, "__Host-") {
+			c.Domain, c.HostOnly = domain, true
+		} else {
+			// The device cookie can be issued on the auth subdomain.
+			if domain == "auth.meta.com" && c.Name == "datr" {
+				domain = "meta.com"
+			}
+			c.Domain = "." + domain
+		}
+		out = upsertRegistrationCookie(out, c)
 	}
-	return strings.Join(parts, "; ")
+	return out
+}
+
+// The provider's Accounts Center client takes a separate Meta session
+// snapshot after bootstrap. Limit that handoff to its two first-party
+// endpoints; never change the saved jar, a redirect, or a host-only cookie.
+func centerRequestCookies(jar []cookie, target *url.URL) []cookie {
+	if target.Scheme != "https" || target.Host != "accountscenter.meta.com" || target.User != nil ||
+		(target.EscapedPath() != "/" && target.EscapedPath() != "/api/graphql/") {
+		return jar
+	}
+	direct := matchingCookies(jar, target.Host, target.EscapedPath())
+	out := jar
+	for _, c := range jar {
+		if c.HostOnly || c.Domain != ".auth.meta.com" || !c.Secure {
+			continue
+		}
+		switch c.Name {
+		case "fs", "meta_csrf", "ps_l", "ps_n":
+		default:
+			continue
+		}
+		if slices.ContainsFunc(direct, func(v cookie) bool { return v.Name == c.Name }) {
+			continue
+		}
+		if len(out) == len(jar) {
+			out = slices.Clone(jar)
+		}
+		c.Domain, c.HostOnly = target.Host, true
+		out = append(out, c)
+	}
+	return out
 }
 
 var (

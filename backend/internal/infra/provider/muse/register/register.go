@@ -61,9 +61,6 @@ func NewRegistrar(egress *infraegress.Manager, cfg RegisterConfig) *Registrar {
 	if strings.TrimSpace(cfg.ChromeVersion) == "" {
 		cfg.ChromeVersion = defaultChromeVersion
 	}
-	if cfg.Timeout <= 0 {
-		cfg.Timeout = 30 * time.Second
-	}
 	return &Registrar{
 		egress: egress, cfg: cfg,
 		siteURL:           strings.TrimRight(strings.TrimSpace(cfg.SiteURL), "/"),
@@ -267,7 +264,12 @@ func MetaCookiesJSON(reg *RegistrationState) string {
 	if reg == nil {
 		return ""
 	}
-	data, _ := json.Marshal(metaCookies(reg.Cookies))
+	jar := reg.Cookies
+	if reg.ACS != nil && reg.ACS.Cookies != nil {
+		// The isolated jar contains subsequent rotations and deletions.
+		jar = reg.ACS.Cookies
+	}
+	data, _ := json.Marshal(metaCookies(jar))
 	return string(data)
 }
 
@@ -416,12 +418,17 @@ func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, targ
 		return nil, nil, err
 	}
 	defer lease.Release()
-	requestCtx := ctx
-	if r.cfg.Timeout > 0 {
-		var cancel context.CancelFunc
-		requestCtx, cancel = context.WithTimeout(ctx, r.cfg.Timeout)
-		defer cancel()
+	timeout := r.cfg.Timeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+		// These document GETs share one deadline across the entire sign-in
+		// relay chain. Keep submissions and GraphQL on the shorter budget.
+		if method == http.MethodGet && (kind == "accountscenter_html" || kind == "html_cross") {
+			timeout = time.Minute
+		}
 	}
+	requestCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	request, err := http.NewRequestWithContext(requestCtx, method, target, bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, err
@@ -471,12 +478,16 @@ func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, targ
 		request.Header.Set("Sec-Fetch-Dest", "document")
 		request.Header.Set("Upgrade-Insecure-Requests", "1")
 	case "accountscenter_html":
+		request.Header.Set("Sec-CH-Prefers-Color-Scheme", "light")
+		request.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
 		request.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8")
 		request.Header.Set("Sec-Fetch-Site", "none")
 		request.Header.Set("Sec-Fetch-Mode", "navigate")
 		request.Header.Set("Sec-Fetch-Dest", "document")
 		request.Header.Set("Upgrade-Insecure-Requests", "1")
 	case "accountscenter_graphql":
+		request.Header.Set("Sec-CH-Prefers-Color-Scheme", "light")
+		request.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
 		request.Header.Set("Accept", "*/*")
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		request.Header.Set("Origin", "https://accountscenter.meta.com")

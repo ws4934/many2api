@@ -47,6 +47,7 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 
 	accountGroup := router.Group("/muse/accounts", noStore)
 	accountGroup.GET("/:id/binding", middleware.WithAdminID(h.checkBinding))
+	accountGroup.POST("/:id/binding/sync", middleware.WithAdminID(h.syncBinding))
 	accountGroup.GET("/:id/invite", middleware.WithAdminID(h.accountInvite))
 	accountGroup.POST("/:id/invite/redeem", middleware.WithAdminID(h.accountRedeemInvite))
 
@@ -171,6 +172,27 @@ func (h *Handler) checkBinding(c *gin.Context, _ uint64) {
 			return
 		}
 		response.Error(c, http.StatusBadGateway, "museBindingUnavailable", "未能确认完整绑定信息，未修改账号或邮箱池")
+		return
+	}
+	response.Success(c, http.StatusOK, result)
+}
+
+func (h *Handler) syncBinding(c *gin.Context, _ uint64) {
+	id, ok := parseAccountID(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		LocalEmail string `json:"localEmail"`
+		NewEmail   string `json:"newEmail"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, 400, "invalidRequest", "请指定要同步的邮箱")
+		return
+	}
+	result, err := h.service.SyncBinding(c.Request.Context(), id, req.LocalEmail, req.NewEmail)
+	if err != nil {
+		h.writeSession(c, 400, museregapp.SessionView{}, err)
 		return
 	}
 	response.Success(c, http.StatusOK, result)

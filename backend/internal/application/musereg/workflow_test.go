@@ -343,6 +343,8 @@ func accountFlowFixture(t *testing.T, destination string, override func(http.Res
 					points = append(points, map[string]string{"contact_point_type": "EMAIL", "contact_point_status": "CONFIRMED", "normalized_contact_point": name})
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"fxcal_settings": map[string]any{"node": map[string]any{"all_contact_points": points}}}})
+			case "useFXSettingsUpdateReviewTimesMutation":
+				_, _ = io.WriteString(w, `{"data":{"xfb_meta_security_checkup_update_review_times":{"success":true}}}`)
 			case "FXAccountsCenterUnifiedAddContactPointMutation":
 				additions.Add(1)
 				io.WriteString(w, `{"data":{"xfb_add_feta_contact_point":{"success":true}}}`)
