@@ -35,6 +35,7 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 	group.POST("/rebind", middleware.WithAdminID(h.startRebind))
 	group.GET("/:id", middleware.WithAdminID(h.get))
 	group.POST("/:id/otp", middleware.WithAdminID(h.submitOTP))
+	group.POST("/:id/select-account", middleware.WithAdminID(h.selectAccount))
 	group.POST("/:id/login", middleware.WithAdminID(h.continueLogin))
 	group.POST("/:id/resend", middleware.WithAdminID(h.resend))
 	group.DELETE("/:id", middleware.WithAdminID(h.cancel))
@@ -43,6 +44,7 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 	loginGroup.POST("", middleware.WithAdminID(h.startLogin))
 	loginGroup.GET("/:id", middleware.WithAdminID(h.get))
 	loginGroup.POST("/:id/otp", middleware.WithAdminID(h.submitOTP))
+	loginGroup.POST("/:id/select-account", middleware.WithAdminID(h.selectAccount))
 	loginGroup.POST("/:id/resend", middleware.WithAdminID(h.resend))
 	loginGroup.DELETE("/:id", middleware.WithAdminID(h.cancel))
 
@@ -466,6 +468,18 @@ func (h *Handler) submitOTP(c *gin.Context, adminID uint64) {
 		return
 	}
 	view, err := h.service.SubmitOTP(c.Request.Context(), c.Param("id"), adminID, request.Code)
+	h.writeOTPResponse(c, view, err)
+}
+
+func (h *Handler) selectAccount(c *gin.Context, adminID uint64) {
+	var req struct {
+		MetaAccountID string `json:"metaAccountId" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "invalidRequest", "请选择 Meta 账号")
+		return
+	}
+	view, err := h.service.SelectAccount(c.Request.Context(), c.Param("id"), adminID, req.MetaAccountID)
 	h.writeOTPResponse(c, view, err)
 }
 

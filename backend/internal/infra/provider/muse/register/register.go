@@ -164,6 +164,7 @@ func waitForProxyRotation(ctx context.Context) bool {
 
 // RegistrationState is the encrypted state persisted between registration API calls.
 type RegistrationState struct {
+	MetaAccounts []MetaAccount `json:"metaAccounts,omitempty"`
 	savedLogin   bool
 	homeReady    bool   // One-shot preflight; never persisted or reused after initialization.
 	SavedLoginID string `json:"savedLoginId,omitempty"`

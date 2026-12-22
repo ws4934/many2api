@@ -147,6 +147,13 @@ func (r *Registrar) confirmOTP(ctx context.Context, reg *RegistrationState, code
 	if hasVerificationStep(out["challenge"]) || hasVerificationStep(out["checkpoint"]) {
 		return nil, regErr(http.StatusConflict, "muse_confirm_challenge", "需要额外验证", false).withResponse(resp, data)
 	}
+	if out["registration_state"] == "account_selection_required" {
+		if out["auth_meta_session"] != nil {
+			return nil, regErr(http.StatusConflict, "muse_confirm_conflict", "账号选择与登录会话冲突", false).withResponse(resp, data)
+		}
+		reg.MetaAccounts = metaAccounts(out)
+		return nil, regErr(http.StatusConflict, "muse_account_selection_required", "Muse 要求选择账号", false).withResponse(resp, data)
+	}
 	if out["auth_meta_session"] != nil {
 		if err := reg.captureLogin(out); err != nil {
 			return nil, err.withResponse(resp, data)

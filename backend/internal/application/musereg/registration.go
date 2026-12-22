@@ -359,7 +359,7 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 	return s.view(session, payload), nil
 }
 
-func (s *Service) confirmRegistration(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload, registrar *museregister.Registrar, code string) (SessionView, error) {
+func (s *Service) confirmRegistration(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload, registrar *museregister.Registrar, input loginInput) (SessionView, error) {
 	progress := s.batchProgress(session.AdminID, payload.RecordID)
 	payload.Reg.Progress = progress.step
 	payload.Reg.ProxySIDRotated = func(proxy museregister.TaskProxy, reason string) {
@@ -372,15 +372,18 @@ func (s *Service) confirmRegistration(ctx context.Context, session accountdomain
 	var result *museregister.RegistrationResult
 	var err error
 	switch {
-	case payload.LoginApproved && payload.Reg.Existing:
+	case payload.LoginApproved && payload.Reg.Existing && input.metaID == "":
 		result, err = registrar.FinishLogin(ctx, payload.Reg, discardProviderLog)
 	case payload.LoginApproved:
-		result, err = registrar.ConfirmLogin(ctx, payload.Reg, code, discardProviderLog)
+		result, err = input.finish(ctx, registrar, payload.Reg)
 	default:
-		result, err = registrar.ConfirmAndComplete(ctx, payload.Reg, code, payload.Profile, payload.InviteCodes, discardProviderLog)
+		result, err = registrar.ConfirmAndComplete(ctx, payload.Reg, input.code, payload.Profile, payload.InviteCodes, discardProviderLog)
 	}
 	progress.flush()
 	if err != nil {
+		if len(payload.Reg.MetaAccounts) > 0 && (session.TaskType == "register" || session.TaskType == "login") {
+			return s.awaitAccountSelection(ctx, session, payload, err)
+		}
 		if !payload.LoginApproved && payload.Reg.Existing && session.TaskType == "register" {
 			payload.awaitLogin()
 			if err := s.saveSession(ctx, session, payload); err != nil {

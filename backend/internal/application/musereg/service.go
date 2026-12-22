@@ -160,6 +160,7 @@ type ResultView struct {
 }
 
 type SessionView struct {
+	MetaAccounts       []museregister.MetaAccount     `json:"metaAccounts,omitempty"`
 	BindingReview      bool                           `json:"bindingReview,omitempty"`
 	Startup            *StartupTiming                 `json:"startup,omitempty"`
 	Upstream           *museregister.UpstreamResponse `json:"upstream,omitempty"`

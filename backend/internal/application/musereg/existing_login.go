@@ -3,7 +3,9 @@ package musereg
 import (
 	"context"
 	"strings"
+	"time"
 
+	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
 )
 
@@ -56,11 +58,78 @@ func (s *Service) ContinueLogin(ctx context.Context, id string, adminID uint64) 
 		defer unlock()
 		ctx, cancel := context.WithTimeout(ctx, min(confirmationBudget, session.ExpiresAt.Sub(s.now())))
 		defer cancel()
-		return s.confirmRegistration(ctx, session, p, registrar, "")
+		return s.confirmRegistration(ctx, session, p, registrar, loginInput{})
 	}
 	unlock()
 	if p.Status == "auto_waiting" {
 		s.resumeMailbox(ctx, session, p)
 	}
 	return s.view(session, p), nil
+}
+
+// loginInput is transient. Neither the OTP nor a pending user action is
+// replayed from a stored task after a restart.
+type loginInput struct {
+	code   string
+	metaID string
+}
+
+func (in loginInput) finish(ctx context.Context, r *museregister.Registrar, reg *museregister.RegistrationState) (*museregister.RegistrationResult, error) {
+	if in.metaID != "" {
+		return r.SelectAccount(ctx, reg, in.metaID)
+	}
+	return r.ConfirmLogin(ctx, reg, in.code, discardProviderLog)
+}
+
+func (s *Service) awaitAccountSelection(ctx context.Context, session account.AuthSession, p *sessionPayload, err error) (SessionView, error) {
+	p.awaitLogin()
+	p.Status = "awaiting_account_selection"
+	p.Baseline = nil
+	p.ManualFallback = false
+	p.Upstream = classifyProviderFailure(err, "muse_account_selection_required").upstream
+	if p.Startup != nil {
+		p.Startup.Sent = true
+		p.Startup.DispatchPending = false
+	}
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.saveSession(saveCtx, session, p); err != nil {
+		return SessionView{}, err
+	}
+	s.trace(session.AdminID, p.RecordID, p.Status, account.MuseRecordUpdate{LoginOnly: true})
+	s.stopPolling(session.ID, nil)
+	return s.view(session, p), nil
+}
+
+// SelectAccount accepts only the current owner's explicit choice from the
+// stored challenge. Checkpoint before the POST, as for OTP confirmation.
+func (s *Service) SelectAccount(ctx context.Context, id string, admin uint64, metaID string) (SessionView, error) {
+	unlock := s.sessionLock(id)
+	defer unlock()
+	session, p, err := s.loadSession(ctx, id, admin)
+	if err != nil {
+		return SessionView{}, err
+	}
+	if p.Status != "awaiting_account_selection" || (p.Kind != "login" && session.TaskType != "register") {
+		return s.view(session, p), ErrSessionDone
+	}
+	if !p.Reg.CanSelectMetaAccount(metaID) {
+		return s.view(session, p), InputError("请选择本次会话中的 Meta 账号")
+	}
+	if p.Kind == "register" {
+		p.LoginApproved = true
+	}
+	p.Status, p.Upstream, p.ErrorCode = "confirming", nil, ""
+	ctx, cancel := context.WithTimeout(ctx, min(confirmationBudget, session.ExpiresAt.Sub(s.now())))
+	defer cancel()
+	if err := s.saveSession(ctx, session, p); err != nil {
+		return SessionView{}, err
+	}
+	s.progress(admin, p.RecordID)("selecting_account")
+	_, r := s.snapshot()
+	input := loginInput{metaID: metaID}
+	if p.AccountID != 0 {
+		return s.confirmLogin(ctx, session, p, r, input)
+	}
+	return s.confirmRegistration(ctx, session, p, r, input)
 }

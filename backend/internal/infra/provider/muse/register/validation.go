@@ -25,6 +25,17 @@ func (r *Registrar) checkRegistrationAccess(ctx context.Context, reg *Registrati
 	}
 	dest, status := parseAccessStatus(string(body))
 	dest = strings.ToLower(strings.TrimSpace(dest))
+	// A verified login can resolve explicitly to the waitlist with CCV
+	// still pending and terms unaccepted. Preserve both facts, without
+	// treating it as activation, an age check, or a reason to retry.
+	if reg.Existing && (dest == "waitlist" || dest == "waitlist_joined") &&
+		status["hasHatchAccess"] == false && validAccessSnapshot(dest, status) {
+		check := checkpointType(dest, status)
+		if check == "" || check == "checkpoint" {
+			reg.Outcome, reg.Checkpoint = account.MuseWaitlist, check
+			return nil
+		}
+	}
 	if isGeoBlocked(dest, status) {
 		reg.Outcome, reg.Checkpoint = accessOutcome(dest, status), checkpointType(dest, status)
 		return regErr(http.StatusForbidden, "geo_blocked", "账号访问受限", true).withResponse(resp, body)

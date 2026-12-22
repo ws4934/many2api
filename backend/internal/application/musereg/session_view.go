@@ -19,39 +19,43 @@ type sessionEvent struct {
 }
 
 var eventLabels = map[string]string{
-	"starting":             "正在准备登录会话和邮箱",
-	"sending_otp":          "正在发送验证码",
-	"account_not_found":    "已确认此邮箱未注册 Muse 账号",
-	"opening_verification": "加载邮箱验证表单",
-	"verifying_target":     "提交新邮箱验证码",
-	"checking_target":      "核对新旧邮箱的验证状态",
-	"target_verified":      "已确认新邮箱",
-	"removing_original":    "请求移除原邮箱",
-	"removal_acknowledged": "账号中心已确认本次移除请求",
-	"binding_by_receipt":   "账号中心会话已结束，按已验证的新邮箱和移除回执同步",
-	"checking_again":       "等待绑定状态更新，再次读取邮箱列表",
-	"binding_review":       "新邮箱已验证，最终绑定状态待核对",
-	"checking_final":       "复核最终绑定列表",
-	"original_removed":     "已确认原邮箱移除",
-	"binding_verified":     "已核实邮箱绑定",
-	"awaiting_login":       "邮箱已注册，等待选择登录或取消",
-	"login_approved":       "已选择登录并检查权限",
-	"manual_required":      "自动收码未完成，等待手动输入",
-	"resending":            "重发验证码",
-	"rebind_pending":       "账号已保存，等待换绑",
-	"rebind_starting":      "正在发起换绑",
-	"awaiting_otp":         "等待验证码",
-	"auto_waiting":         "等待验证码",
-	"confirming":           "正在确认",
-	"done":                 "会话已完成",
-	"waitlist":             "等待放行，未更新登录凭据",
-	"age":                  "需要年龄验证，未更新登录凭据",
-	"face":                 "需要人脸验证，未更新登录凭据",
-	"checkpoint":           "需要进一步验证，未更新登录凭据",
-	"cancelled":            "会话已取消",
-	"blocked":              "请求被拒绝",
-	"failed":               "会话失败",
-	"muse_resend_failed":   "验证码重发失败",
+	"waitlist_verification":      "Muse 仍要求额外验证（CCV），未放行",
+	"starting":                   "正在准备登录会话和邮箱",
+	"sending_otp":                "正在发送验证码",
+	"account_not_found":          "已确认此邮箱未注册 Muse 账号",
+	"opening_verification":       "加载邮箱验证表单",
+	"verifying_target":           "提交新邮箱验证码",
+	"checking_target":            "核对新旧邮箱的验证状态",
+	"target_verified":            "已确认新邮箱",
+	"removing_original":          "请求移除原邮箱",
+	"removal_acknowledged":       "账号中心已确认本次移除请求",
+	"binding_by_receipt":         "账号中心会话已结束，按已验证的新邮箱和移除回执同步",
+	"checking_again":             "等待绑定状态更新，再次读取邮箱列表",
+	"binding_review":             "新邮箱已验证，最终绑定状态待核对",
+	"checking_final":             "复核最终绑定列表",
+	"original_removed":           "已确认原邮箱移除",
+	"binding_verified":           "已核实邮箱绑定",
+	"awaiting_login":             "邮箱已注册，等待选择登录或取消",
+	"account_selection_required": "Muse 要求选择账号，原会话已结束",
+	"awaiting_account_selection": "验证码已确认，等待选择 Meta 账号",
+	"selecting_account":          "正在使用所选 Meta 账号登录",
+	"login_approved":             "已选择登录并检查权限",
+	"manual_required":            "自动收码未完成，等待手动输入",
+	"resending":                  "重发验证码",
+	"rebind_pending":             "账号已保存，等待换绑",
+	"rebind_starting":            "正在发起换绑",
+	"awaiting_otp":               "等待验证码",
+	"auto_waiting":               "等待验证码",
+	"confirming":                 "正在确认",
+	"done":                       "会话已完成",
+	"waitlist":                   "等待放行，未更新登录凭据",
+	"age":                        "需要年龄验证，未更新登录凭据",
+	"face":                       "需要人脸验证，未更新登录凭据",
+	"checkpoint":                 "需要进一步验证，未更新登录凭据",
+	"cancelled":                  "会话已取消",
+	"blocked":                    "请求被拒绝",
+	"failed":                     "会话失败",
+	"muse_resend_failed":         "验证码重发失败",
 }
 
 var errorMessages = map[string]string{
@@ -110,7 +114,9 @@ var errorMessages = map[string]string{
 	"accountscenter_graphql_failed":   "无法读取账号中心结果，未释放原邮箱，请核对绑定状态",
 	"rebind_session_invalid":          "无法确认换绑后的会话，已保留原凭据和邮箱占用，请核对绑定状态",
 	"muse_send_otp_failed":            "未能确认验证码已发送，请核对邮箱",
-	"muse_confirm_conflict":           "Muse 同时返回登录会话和待注册状态，已停止处理，不会创建或覆盖账号。",
+	"muse_account_select_failed":      "Muse 未确认所选账号的登录会话，未保存账号。",
+	"muse_account_selection_required": "Muse 要求选择 Meta 账号，但本次会话无法继续。请重新登录并选择账号。",
+	"muse_confirm_conflict":           "Muse 返回的登录状态互相冲突，未创建或覆盖账号。",
 	"muse_confirm_challenge":          "Muse 要求额外验证，请在官网完成验证后重新登录。",
 	"muse_confirm_redirect":           "验证码确认返回了跳转，但没有登录会话。请在 Muse 官网检查是否需要额外验证。",
 	"muse_confirm_incomplete":         "Muse 未返回登录会话或继续注册的明确状态，未保存账号。",
@@ -170,7 +176,7 @@ func (p *sessionPayload) stripPrivateData() {
 		p.ManualReason = ""
 	}
 	known := knownFailure(p.ErrorCode)
-	if p.Status == "done" || p.Status == "cancelled" || !known {
+	if p.Status == "done" || p.Status == "cancelled" || (!known && p.Status != "awaiting_account_selection") {
 		p.Upstream = nil
 	} else {
 		p.Upstream = p.Upstream.Safe()
@@ -214,6 +220,9 @@ func (p *sessionPayload) stripPrivateData() {
 
 func (p *sessionPayload) recordEvent() {
 	state := p.Status
+	if state == "confirming" && p.Reg != nil && len(p.Reg.MetaAccounts) != 0 {
+		state = "selecting_account"
+	}
 	if state == "starting" && p.Kind == "rebind" {
 		state = "rebind_starting"
 	}
@@ -258,9 +267,17 @@ func (p *sessionPayload) bindingReview() bool {
 
 func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) SessionView {
 	bindingReview := p.bindingReview()
+	code := confirmationCode(p.ErrorCode, p.Upstream)
+	status := p.Status
+	if code == "muse_account_selection_required" {
+		status = "blocked"
+	}
 	logs := make([]string, 0, len(p.Events))
 	for _, event := range p.Events {
 		state := event.State
+		if (state == "failed" || state == "blocked") && code == "muse_account_selection_required" {
+			state = "account_selection_required"
+		}
 		if state == "failed" && bindingReview {
 			state = "binding_review"
 		}
@@ -284,10 +301,14 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 		timing.ObservedAt = s.now().UnixMilli()
 		startup = &timing
 	}
-	return SessionView{BindingReview: bindingReview, Startup: startup, Upstream: p.Upstream, ManualReason: manualReasons[p.ManualReason], ManualFallback: p.ManualFallback && p.Status == "awaiting_otp", RegistrationResult: p.RegistrationResult, MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
-		SessionID: session.ID, Kind: p.Kind, AccountID: p.AccountID, State: p.Status,
+	var choices []museregister.MetaAccount
+	if status == "awaiting_account_selection" {
+		choices = p.Reg.MetaAccounts
+	}
+	return SessionView{MetaAccounts: choices, BindingReview: bindingReview, Startup: startup, Upstream: p.Upstream, ManualReason: manualReasons[p.ManualReason], ManualFallback: p.ManualFallback && p.Status == "awaiting_otp", RegistrationResult: p.RegistrationResult, MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
+		SessionID: session.ID, Kind: p.Kind, AccountID: p.AccountID, State: status,
 		Email: p.Reg.Email, Mailbox: p.Reg.Mailbox, EmailProvider: p.EmailProvider,
 		ExpiresAt: session.ExpiresAt, Logs: logs, Result: p.Result,
-		ErrorCode: p.ErrorCode, ErrorMessage: failureMessage(p.ErrorCode, p.Upstream.HTTPStatus()),
+		ErrorCode: code, ErrorMessage: failureMessage(code, p.Upstream.HTTPStatus()),
 	}
 }

@@ -218,6 +218,12 @@ func terminalRecord(p *sessionPayload) account.MuseRecordUpdate {
 			change.GroupID, change.GroupName = p.Reg.TaskProxy.GroupID, p.Reg.TaskProxy.GroupName
 		}
 	}
+	if n := len(p.Events); n > 0 && p.Events[n-1].State == "waitlist_verification" {
+		change.Earlier = append(change.Earlier, account.MuseRecordEvent{Step: "waitlist_verification", At: p.Events[n-1].At})
+	}
+	if p.ErrorCode == "muse_account_selection_required" {
+		step = "account_selection_required"
+	}
 	change.Event.Step = step
 	return change
 }
@@ -243,12 +249,18 @@ func (s *Service) recordView(row account.MuseRegistrationRecord) (RecordView, er
 	if row.Timeline != "" {
 		if v.ErrorCode != "" {
 			v.Upstream = s.openUpstream(row.EncryptedUpstream)
+			if code := confirmationCode(v.ErrorCode, v.Upstream); code != v.ErrorCode {
+				v.ErrorCode, v.ErrorMessage = code, failureMessage(code, row.UpstreamStatus)
+			}
 		}
 		if err = json.Unmarshal([]byte(row.Timeline), &v.Timeline); err != nil {
 			return RecordView{}, err
 		}
 		for i := range v.Timeline {
 			event := &v.Timeline[i]
+			if i == len(v.Timeline)-1 && v.ErrorCode == "muse_account_selection_required" && event.Step == "failed" {
+				event.Step, v.LastStep = "account_selection_required", "account_selection_required"
+			}
 			switch event.Step {
 			case "proxy_rotated":
 				event.Reason = failureMessage(event.Reason, 0)

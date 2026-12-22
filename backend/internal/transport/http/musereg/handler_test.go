@@ -339,3 +339,36 @@ func TestAccountBindingRequiresAdmin(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectMetaAccountRoutes(t *testing.T) {
+	ctx := t.Context()
+	db, err := relational.OpenSQLite(ctx, filepath.Join(t.TempDir(), "choose.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.InitializeSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	router := gin.New()
+	router.Use(func(c *gin.Context) { c.Set(middleware.AdminKey, admin.Admin{ID: 1}) })
+	NewHandler(museregapp.NewService(nil, nil, nil, nil, relational.NewMuseTaskStore(db), nil, museregapp.Config{})).Register(router.Group(""))
+	for _, group := range []string{"logins", "registrations"} {
+		for _, tc := range []struct {
+			body   string
+			status int
+		}{
+			{`{"metaAccountId":"0"}`, http.StatusNotFound},
+			{`{"metaAccountId":0}`, http.StatusBadRequest},
+			{`{}`, http.StatusBadRequest},
+		} {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/muse/"+group+"/unknown/select-account", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			router.ServeHTTP(rec, req)
+			if rec.Code != tc.status || rec.Header().Get("Cache-Control") != "private, no-store" || tc.status == 404 && !strings.Contains(rec.Body.String(), "museRegistrationNotFound") {
+				t.Fatal(group, rec.Code, rec.Body.String())
+			}
+		}
+	}
+}

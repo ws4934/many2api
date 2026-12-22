@@ -116,16 +116,16 @@ func (s *Service) completeSession(ctx context.Context, sessionID string, adminID
 	switch payload.Kind {
 	case "login":
 		if payload.LoginApproved && payload.AccountID == 0 {
-			return s.confirmRegistration(ctx, session, payload, registrar, code)
+			return s.confirmRegistration(ctx, session, payload, registrar, loginInput{code: code})
 		}
-		return s.confirmLogin(ctx, session, payload, registrar, code)
+		return s.confirmLogin(ctx, session, payload, registrar, loginInput{code: code})
 	case "rebind":
 		return s.confirmRebind(ctx, session, payload, registrar, code)
 	case "register":
 		if payload.LoginApproved && payload.AccountID != 0 {
-			return s.confirmLogin(ctx, session, payload, registrar, code)
+			return s.confirmLogin(ctx, session, payload, registrar, loginInput{code: code})
 		}
-		return s.confirmRegistration(ctx, session, payload, registrar, code)
+		return s.confirmRegistration(ctx, session, payload, registrar, loginInput{code: code})
 	default:
 		return SessionView{}, ErrSessionStorage
 	}
@@ -153,6 +153,9 @@ func (s *Service) finishSession(ctx context.Context, session accountdomain.AuthS
 		payload.RegistrationResult = recordResult(reg, false)
 	} else if payload.trackedAccess() && payload.Registered == nil && payload.Status == "cancelled" {
 		payload.RegistrationResult = "cancelled"
+	}
+	if payload.RegistrationResult == "waitlist" && reg.Checkpoint == "checkpoint" {
+		payload.Events = append(payload.Events, sessionEvent{State: "waitlist_verification", At: s.now()})
 	}
 	if err := s.saveSession(saveCtx, session, payload); err != nil {
 		return SessionView{}, err

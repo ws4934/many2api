@@ -132,7 +132,7 @@ func (s *Service) StartLogin(ctx context.Context, adminID uint64, input LoginInp
 	}
 	now := s.now()
 	session := accountdomain.AuthSession{
-		ID: sessionID, Provider: accountdomain.ProviderMuse, AdminID: adminID, Kind: sessionKind,
+		ID: sessionID, Provider: accountdomain.ProviderMuse, AdminID: adminID, Kind: sessionKind, TaskType: "login",
 		Interval: 2 * time.Second, NextPollAt: now.Add(2 * time.Second), ExpiresAt: now.Add(cfg.SessionTTL).Truncate(time.Microsecond),
 	}
 	payload.Deadline = now.Add(min(cfg.OTPTimeout, cfg.SessionTTL))
@@ -169,7 +169,7 @@ func sameLoginIdentity(vm, frl string, result *museregister.RegistrationResult) 
 	return matched || (vm == "" && frl == "")
 }
 
-func (s *Service) confirmLogin(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload, registrar *museregister.Registrar, code string) (SessionView, error) {
+func (s *Service) confirmLogin(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload, registrar *museregister.Registrar, input loginInput) (SessionView, error) {
 
 	expected, state, stateErr := s.accounts.GetCredentialState(ctx, payload.AccountID)
 	currentEmail := strings.TrimSpace(state["bound_email"])
@@ -184,12 +184,16 @@ func (s *Service) confirmLogin(ctx context.Context, session accountdomain.AuthSe
 		payload.ErrorCode = "account_state_failed"
 		return s.finishSession(ctx, session, payload)
 	}
-	loginResult, loginErr := registrar.ConfirmLogin(ctx, payload.Reg, code, discardProviderLog)
+	loginResult, loginErr := input.finish(ctx, registrar, payload.Reg)
 	if loginErr != nil {
+		if len(payload.Reg.MetaAccounts) > 0 {
+			return s.awaitAccountSelection(ctx, session, payload, loginErr)
+		}
 		payload.failProvider(loginErr, "muse_login_failed")
-		if payload.LoginApproved && payload.ErrorCode == "muse_login_access_failed" &&
+		if (payload.LoginApproved || input.metaID != "") && payload.ErrorCode == "muse_login_access_failed" &&
 			(payload.Reg.Outcome == accountdomain.MuseWaitlist || payload.Reg.Outcome == accountdomain.MuseCheckpoint) {
 			payload.Status = "done"
+			payload.RegistrationResult = recordResult(payload.Reg, false)
 		}
 		return s.finishSession(ctx, session, payload)
 	}

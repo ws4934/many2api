@@ -106,6 +106,9 @@ func classifyProviderFailure(err error, fallback string) *StartFailure {
 func (p *sessionPayload) failProvider(err error, fallback string) {
 	cause := classifyProviderFailure(err, fallback)
 	p.Status, p.ErrorCode, p.Upstream = "failed", cause.code, cause.upstream
+	if p.ErrorCode == "muse_account_selection_required" {
+		p.Status = "blocked"
+	}
 	p.failedPhases = cause.phases
 }
 
@@ -138,4 +141,19 @@ func (s *Service) openUpstream(sealed string) *museregister.UpstreamResponse {
 		return nil
 	}
 	return safe.Safe()
+}
+
+// Tasks saved before the account selection step was recognized still have
+// the upstream state in their encrypted response. Reclassify on read only.
+func confirmationCode(code string, reply *museregister.UpstreamResponse) string {
+	if code != "muse_confirm_incomplete" || reply.HTTPStatus() != 200 || reply.Format != "json" {
+		return code
+	}
+	var body struct {
+		State string `json:"registration_state"`
+	}
+	if json.Unmarshal([]byte(reply.Body), &body) == nil && body.State == "account_selection_required" {
+		return "muse_account_selection_required"
+	}
+	return code
 }
