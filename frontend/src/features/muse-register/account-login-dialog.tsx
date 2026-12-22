@@ -19,7 +19,8 @@ import { UpstreamButton, VerificationNotice } from "./upstream-response";
 import { privateMutation, resultLabelKey, stateLabel } from "./queries";
 import { museFailure, startMuseLogin } from "./muse-register-api";
 
-export function MuseLoginDialog({ accountId, label, onClose, onCheck }: {
+export function MuseLoginDialog({ accountId, label, onClose, onCheck, nodeId }: {
+  nodeId?: string;
   accountId: string;
   label: string;
   onClose: () => void;
@@ -38,7 +39,7 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck }: {
     onMutate: () => setSessionId(null),
     mutationFn: () => startMuseLogin({
       accountId: Number(accountId), emailProvider: mode === "saved" ? "manual" : mode,
-      savedAccount: mode === "saved" || undefined,
+      savedAccount: mode === "saved" || undefined, egressNodeId: nodeId ? Number(nodeId) : undefined,
     }),
     onSuccess: (data) => {
       setSessionId(data.sessionId);

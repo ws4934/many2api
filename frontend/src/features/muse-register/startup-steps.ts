@@ -7,6 +7,8 @@ type StartupStep = {
   warning?: boolean;
   name?: string;
   errorCode?: string;
+  exitIp?: string;
+  country?: string;
 };
 
 function networkSteps(timing: StartupTiming): StartupStep[] {
@@ -32,6 +34,7 @@ function networkSteps(timing: StartupTiming): StartupStep[] {
       label: check.sidChanged ? "probeSID" : i ? "probeBackup" : "probe",
       start: check.startedAt, end: check.finishedAt, name: check.name,
       warning: !!check.errorCode, errorCode: check.errorCode,
+      exitIp: check.exitIp, country: check.country,
     });
     if (check.errorCode || !check.finishedAt) continue;
 

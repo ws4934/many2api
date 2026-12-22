@@ -17,6 +17,7 @@ import { clampPage } from "@/shared/lib/pagination";
 import { cn } from "@/shared/lib/cn";
 import { clearRegistrationRecords, getRegistrationRecord, listRegistrationRecords, recordStates, type RegistrationRecord, type RecordStatus } from "./muse-register-api";
 import { UpstreamButton, VerificationNotice } from "./upstream-response";
+import { ProxyExit } from "./proxy-exit";
 import { CheckBindingButton } from "./binding-dialog";
 import { privateMutation, resultLabelKey } from "./queries";
 
@@ -139,6 +140,7 @@ function RecordDetails({ id }: { id: string }) {
                   event.step === "blocked" || event.step === "proxy_unavailable" ? "bg-orange-500" : event.step.includes("failed") ? "bg-red-500" : !record.finishedAt && "group-last:bg-primary")} />
                 <div className="min-w-0 flex-1">
                   <p className="text-sm leading-5">{stepText(t, event.step === "proxy_check" && !event.toProxy ? "legacy_proxy_check" : event.step, record.verificationKind)}</p>
+                  {event.exitIp && <ProxyExit exitIp={event.exitIp} country={event.country} />}
                   {event.toProxy && (event.fromProxy || event.step === "proxy_check" || event.step === "proxy_sid_retry") && (
                     <p className="break-words text-xs leading-5">{event.fromProxy && event.fromProxy + " → "}{event.toProxy}</p>
                   )}

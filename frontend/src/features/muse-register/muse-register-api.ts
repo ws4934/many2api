@@ -134,6 +134,8 @@ export type StartupTiming = {
     startedAt: number;
     finishedAt?: number;
     name?: string;
+    exitIp?: string;
+    country?: string;
     sidChanged?: boolean;
     errorCode?: string;
   }[];
@@ -149,6 +151,7 @@ export type StartupTiming = {
 };
 
 export type MuseRegistrationSessionDTO = TaskPrompt & {
+  egressNodeId?: number;
   bindingReview?: boolean;
   startup?: StartupTiming;
   manualReason?: string;
@@ -254,12 +257,13 @@ const promptFields = {
 
 const decodeSession = createObjectDecoder<MuseRegistrationSessionDTO>("muse registration session", {
   ...promptFields,
-  bindingReview: isOptional(isBoolean),
+  bindingReview: isOptional(isBoolean), egressNodeId: isOptional(isNumber),
   startup: isOptional(hasShape({
     dispatchPending: isOptional(isBoolean),
     homeRetryReason: isOptional(isOneOf("timeout", "eof")),
     proxyChecks: isOptional(isArrayOf(hasShape({
       startedAt: isNumber, finishedAt: isOptional(isNumber), name: isOptional(isString),
+      exitIp: isOptional(isString), country: isOptional(isString),
       sidChanged: isOptional(isBoolean), errorCode: isOptional(isString),
     }))),
     proxyCheck: isOptional(isBoolean), homeRetryAt: isOptional(isNumber), sidChanged: isOptional(isBoolean),
@@ -392,14 +396,18 @@ const decodeDomains = createObjectDecoder<{ domains: string[]; defaultDomain: st
   domains: isArrayOf(isString), defaultDomain: isString,
 });
 
-export function listOmniMailDomains(signal?: AbortSignal) {
-  return apiRequest("/api/admin/v1/muse/registrations/omnimail-domains", { signal }, decodeDomains);
+type DomainRoute = { proxyProfileId?: string; accountId?: string; egressNodeId?: string };
+
+export function listOmniMailDomains(signal?: AbortSignal, route: DomainRoute = {}) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(route)) if (value) query.set(key, value);
+  return apiRequest("/api/admin/v1/muse/registrations/omnimail-domains" + (query.size ? "?" + query : ""), { signal }, decodeDomains);
 }
 
-export function useOmniMailDomains(enabled: boolean) {
+export function useOmniMailDomains(enabled: boolean, route: DomainRoute = {}) {
   return useQuery({
-    queryKey: ["muse-registration-options", "omnimail-domains"],
-    queryFn: ({ signal }) => listOmniMailDomains(signal),
+    queryKey: ["muse-registration-options", "omnimail-domains", route],
+    queryFn: ({ signal }) => listOmniMailDomains(signal, route),
     enabled, staleTime: 30_000, retry: false,
   });
 }
@@ -421,13 +429,13 @@ const decodeBinding = createObjectDecoder<MuseBinding>("Muse email binding", {
   localEmail: isString, localConfirmed: isBoolean, emails: isArrayOf(hasShape({ email: isString, confirmed: isBoolean })),
 });
 
-export function checkMuseBinding(accountId: string, signal: AbortSignal) {
-  return apiRequest(`/api/admin/v1/muse/accounts/${encodeURIComponent(accountId)}/binding`, { signal }, decodeBinding);
+export function checkMuseBinding(accountId: string, signal: AbortSignal, nodeId?: string) {
+  return apiRequest(`/api/admin/v1/muse/accounts/${encodeURIComponent(accountId)}/binding` + (nodeId ? "?egressNodeId=" + encodeURIComponent(nodeId) : ""), { signal }, decodeBinding);
 }
 
-export function syncMuseBinding(accountId: string, localEmail: string, newEmail: string) {
+export function syncMuseBinding(accountId: string, localEmail: string, newEmail: string, nodeId?: string) {
   return apiRequest(`/api/admin/v1/muse/accounts/${encodeURIComponent(accountId)}/binding/sync`, {
-    method: "POST", retryAuth: false, body: { localEmail, newEmail },
+    method: "POST", retryAuth: false, body: { localEmail, newEmail, egressNodeId: nodeId ? Number(nodeId) : undefined },
   }, decodeBinding);
 }
 
@@ -557,14 +565,14 @@ export type RegistrationRecord = MuseDiagnostic & {
   errorMessage?: string;
   createdAt: string;
   finishedAt?: string;
-  timeline?: { step: string; at: string; reason?: string; fromProxy?: string; toProxy?: string; phases?: ConnectionPhase[] }[];
+  timeline?: { step: string; at: string; reason?: string; fromProxy?: string; toProxy?: string; exitIp?: string; country?: string; phases?: ConnectionPhase[] }[];
 };
 
 const validRecord = hasShape({
   verificationKind: isOptional(isString),
   id: isString, email: isString, proxy: isString, batch: isBoolean, loginOnly: isOptional(isBoolean), target: isOptional(isString), accountId: isOptional(isString),
   status: isOneOf(...recordStates), result: registrationResult, lastStep: isString, ...diagnosticFields, errorMessage: isOptional(isString),
-  createdAt: isString, finishedAt: isOptional(isString), timeline: isOptional(isArrayOf(hasShape({ step: isString, at: isString, reason: isOptional(isString), fromProxy: isOptional(isString), toProxy: isOptional(isString), phases: isOptional(isConnectionPhases) }))),
+  createdAt: isString, finishedAt: isOptional(isString), timeline: isOptional(isArrayOf(hasShape({ step: isString, at: isString, reason: isOptional(isString), fromProxy: isOptional(isString), toProxy: isOptional(isString), exitIp: isOptional(isString), country: isOptional(isString), phases: isOptional(isConnectionPhases) }))),
 });
 const decodeRecords = createPaginatedDecoder<RegistrationRecord>(validRecord);
 const decodeRecord = createValidatedDecoder<RegistrationRecord>("registration record", validRecord);

@@ -1,6 +1,7 @@
 import { canAct } from "./task-actions";
 import { useTaskCommand } from "./use-task-command";
 import { TaskPrompt } from "./task-prompt";
+import { ProxyExit } from "./proxy-exit";
 import { StartupProgress } from "./startup-progress";
 import { UpstreamButton, VerificationNotice } from "./upstream-response";
 import { CheckBindingButton } from "./binding-dialog";
@@ -150,6 +151,7 @@ export function SessionDetails({ onOpenChild, bindingBusy, session, command, onR
   const result = session.result;
   const accessSession = session.kind === "register" || session.kind === "login";
   const notActivated = accessSession && session.registrationResult && session.registrationResult !== "success";
+  const rebindProbe = session.kind === "rebind" && session.startup?.proxyChecks?.at(-1);
   const rebindId = accessSession && !notActivated && !session.nextSessionId ? result?.accountId : undefined;
   const route = session.mailRoute;
   const channel = route?.delivery === "omnimail" ? (route.source === "icloud" ? "icloud" : "omnimail") : route?.delivery || session.emailProvider || "manual";
@@ -163,7 +165,8 @@ export function SessionDetails({ onOpenChild, bindingBusy, session, command, onR
         {session.mailbox && session.mailbox !== session.email ? <InfoRow label={t("museRegister.forwardTarget")} value={session.mailbox} /> : null}
         <InfoRow label={t("museRegister.expiresAt")} value={new Date(session.expiresAt).toLocaleString()} />
       </div>
-      {session.startup && <StartupProgress timing={session.startup} />}
+      {session.kind !== "rebind" && session.startup && <StartupProgress timing={session.startup} />}
+      {rebindProbe && rebindProbe.exitIp && <ProxyExit exitIp={rebindProbe.exitIp} country={rebindProbe.country} />}
       {session.kind === "rebind" && (session.state === "starting" || session.state === "sending_otp") && (
         <div role="status" className="flex items-start gap-2 rounded-lg border border-border/70 bg-secondary/20 p-3 text-sm">
           <Spinner className="mt-0.5 size-4 shrink-0" />
@@ -207,7 +210,7 @@ export function SessionDetails({ onOpenChild, bindingBusy, session, command, onR
         </div>
       ) : null}
       {session.accountId && Number.isSafeInteger(session.accountId) && ["failed", "cancelled", "blocked"].includes(session.state) ? (
-        <CheckBindingButton accountId={String(session.accountId)} />
+        <CheckBindingButton accountId={String(session.accountId)} nodeId={session.egressNodeId?.toString()} />
       ) : null}
       {session.state === "done" && result && (!notActivated || result.accountId) ? (
         <div className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs">

@@ -115,7 +115,12 @@ export function MuseRegisterPage() {
   const draft = mode === "rebind" || afterLogin ? rebindDraft : followUpDraft;
   const provider = draft.provider ?? optionsQuery.data?.defaultRebindEmailProvider ?? "manual";
   const createMailbox = (mode === "rebind" || afterLogin !== undefined || (mode === "register" && !manual && !reviewMode && autoRebind)) && provider === "omnimail" && !draft.email.trim();
-  const domains = useOmniMailDomains(createMailbox);
+  const [proxyProfileId, setProxyProfileId] = useState(saved.proxyProfileId);
+  const [rebindNodeId, setRebindNodeId] = useState(saved.rebindNodeId);
+  const domainRoute = afterLogin ? { accountId: String(afterLogin.id) }
+    : mode === "rebind" ? { accountId: rebindAccountId, egressNodeId: rebindNodeId }
+    : { proxyProfileId };
+  const domains = useOmniMailDomains(createMailbox && (mode !== "rebind" || accountReady), domainRoute);
   const domain = draft.domain ?? domains.data?.defaultDomain ?? "";
   const invalidDomain = createMailbox && (domains.isError || !domains.data?.domains.length || (domain !== "" && !domains.data.domains.includes(domain)));
   const rebind = { ...draft, provider, domain };
@@ -136,7 +141,6 @@ export function MuseRegisterPage() {
   const inviteCodes = invites.mode === "custom"
     ? invites.text.split(/[\n,;]+/).map((code) => code.trim()).filter(Boolean)
     : undefined;
-  const [proxyProfileId, setProxyProfileId] = useState(saved.proxyProfileId);
   const [autoRotateProxy, setAutoRotateProxy] = useState(saved.autoRotateProxy);
   const [retryLoginSid, setRetryLoginSid] = useState(saved.retryLoginSid);
   const [backupProxyIds, setBackupProxyIds] = useState(saved.backupProxyIds);
@@ -157,7 +161,6 @@ export function MuseRegisterPage() {
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [dateOfBirth, setDateOfBirth] = useState("");
-  const [rebindNodeId, setRebindNodeId] = useState(saved.rebindNodeId);
   const [batchLines, setBatchLines] = useState("");
   const [usePool, setUsePool] = useState(saved.usePool);
   const tab: TaskTab = mode === "login" || mode === "batch" || mode === "rebind" ? mode : "register";
@@ -403,7 +406,7 @@ export function MuseRegisterPage() {
                 <div className="space-y-1.5 sm:col-span-2">
                   <div className="flex items-center justify-between gap-2">
                     <Label htmlFor="muse-rebind-account">{t("museRegister.rebindAccount")}</Label>
-                    {accountReady && <CheckBindingButton accountId={rebindAccountId} />}
+                    {accountReady && <CheckBindingButton accountId={rebindAccountId} nodeId={rebindNodeId} />}
                   </div>
                   <AccountPicker value={selectedAccount?.id ?? ""}
                     label={selectedAccount ? `${selectedAccount.email || selectedAccount.name} · ${selectedAccount.id}` : rebindLookup.isFetching ? t("common.loading") : undefined}
@@ -478,7 +481,7 @@ export function MuseRegisterPage() {
               </>
             ) : null}
             {(registrationMode || domainLogin) && (
-              <RegistrationProxy login={domainLogin} value={proxyProfileId} onChange={(id) => {
+              <RegistrationProxy login={domainLogin || reviewMode} value={proxyProfileId} onChange={(id) => {
                 if (id === proxyProfileId) return;
                 setProxyProfileId(id);
                 setBackupProxyIds([]);
@@ -648,7 +651,7 @@ export function MuseRegisterPage() {
         </DialogContent>}
       </Dialog>
       {mode === "pool" ? <MuseEmailPoolPanel onLogin={handleReviewLogin} loginDisabled={busy} loginProbeOption={loginProbeOption}
-        loginRoute={proxyProfileId ? primaryProfileQuery.data?.name : t("museRegister.direct")} /> : null}
+        loginRoute={proxyProfileId ? primaryProfileQuery.data?.name : t("museRegister.loginDefaultRoute")} /> : null}
       {mode === "records" && <RegistrationRecords />}
       {mode === "stats" && <RegistrationStats />}
     </div>

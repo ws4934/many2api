@@ -49,3 +49,12 @@ test("direct and old combined homepage measurements retain their original meanin
   const legacy = startupSteps({ ...starting, homeRetryAt: 200, sidChanged: true, homeAt: 400 });
   assert.deepEqual(legacy.slice(0, 2).map(({ label, start }) => [label, start]), [["proxyTimeout", 100], ["retrySID", 200]]);
 });
+
+test("each probe retains its own measured exit, including before a homepage retry", () => {
+  const checks = [
+    { startedAt: 100, finishedAt: 150, exitIp: "2001:db8::5", country: "JP" },
+    { ...ready, exitIp: "203.0.113.9", country: "SG" },
+  ];
+  const steps = startupSteps({ ...starting, proxyChecks: checks, homeAt: 280 });
+  assert.deepEqual(steps.filter((s) => s.exitIp).map((s) => [s.exitIp, s.country]), [["2001:db8::5", "JP"], ["203.0.113.9", "SG"]]);
+});

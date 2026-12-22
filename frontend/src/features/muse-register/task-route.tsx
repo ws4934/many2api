@@ -21,7 +21,7 @@ export function RegistrationProxy({ value, onChange, login }: { value: string; l
           {t("egressProxyProfiles.libraryTitle")}
         </Button>
       </div>
-      <ProxyProfilePicker id="muse-reg-proxy" usage="task" emptyLabel={t("museRegister.direct")} value={value}
+      <ProxyProfilePicker id="muse-reg-proxy" usage="task" emptyLabel={t(login ? "museRegister.loginDefaultRoute" : "museRegister.direct")} value={value}
         onChange={onChange} onCreate={() => setLibrary("create")} />
       {library && <EgressProxyProfiles open startCreating={library === "create"}
         onOpenChange={(open) => { if (!open) setLibrary(null); }}

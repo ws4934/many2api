@@ -12,7 +12,7 @@ import { VerificationNotice } from "./upstream-response";
 import { privateMutation } from "./queries";
 import { checkMuseBinding, museFailure, syncMuseBinding } from "./muse-register-api";
 
-export function CheckBindingButton({ accountId }: { accountId: string }) {
+export function CheckBindingButton({ accountId, nodeId }: { accountId: string; nodeId?: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   return (
@@ -20,35 +20,35 @@ export function CheckBindingButton({ accountId }: { accountId: string }) {
       <Button type="button" variant="outline" size="sm" onClick={() => setOpen(true)}>
         <MailCheck />{t("accounts.muse.checkBinding")}
       </Button>
-      {open && <BindingDialog accountId={accountId} onClose={() => setOpen(false)} />}
+      {open && <BindingDialog accountId={accountId} nodeId={nodeId} onClose={() => setOpen(false)} />}
     </>
   );
 }
 
-export function BindingDialog({ accountId, onClose }: { accountId: string; onClose: () => void }) {
+export function BindingDialog({ accountId, nodeId, onClose }: { accountId: string; nodeId?: string; onClose: () => void }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [target, setTarget] = useState("");
   const [login, setLogin] = useState(false);
   const sync = useMutation({
     ...privateMutation,
-    mutationFn: ({ oldEmail, newEmail }: { oldEmail: string; newEmail: string }) => syncMuseBinding(accountId, oldEmail, newEmail),
+    mutationFn: ({ oldEmail, newEmail }: { oldEmail: string; newEmail: string }) => syncMuseBinding(accountId, oldEmail, newEmail, nodeId),
     onSuccess: (updated) => {
-      queryClient.setQueryData(["muse-bindings", accountId], updated);
+      queryClient.setQueryData(["muse-bindings", accountId, nodeId], updated);
       void queryClient.invalidateQueries({ queryKey: ["accounts"] });
       void queryClient.invalidateQueries({ queryKey: ["muse-email-pool"] });
       setTarget("");
     },
   });
   const check = useQuery({
-    queryKey: ["muse-bindings", accountId], queryFn: ({ signal }) => checkMuseBinding(accountId, signal),
+    queryKey: ["muse-bindings", accountId, nodeId], queryFn: ({ signal }) => checkMuseBinding(accountId, signal, nodeId),
     enabled: !login, gcTime: 0, staleTime: 0, retry: false, refetchOnReconnect: false, refetchOnWindowFocus: false,
   });
   const data = check.data;
   const issue = museFailure(check.error);
   const needsLogin = issue?.errorCode === "accountscenter_login_required" || issue?.errorCode === "accountscenter_callback_failed";
   if (login) {
-    return <MuseLoginDialog accountId={accountId} label={`#${accountId}`} onClose={onClose} onCheck={() => setLogin(false)} />;
+    return <MuseLoginDialog accountId={accountId} nodeId={nodeId} label={`#${accountId}`} onClose={onClose} onCheck={() => setLogin(false)} />;
   }
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !sync.isPending) onClose(); }}>

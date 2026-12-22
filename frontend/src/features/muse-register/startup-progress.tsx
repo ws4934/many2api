@@ -5,12 +5,14 @@ import { useTranslation } from "react-i18next";
 
 import { Spinner } from "@/components/ui/spinner";
 import type { StartupTiming } from "./muse-register-api";
+import { ProxyExit } from "./proxy-exit";
 import { startupSteps } from "./startup-steps";
 
 function probeError(code: string, t: TFunction) {
   const status = /^muse_proxy_connect_(\d{3})$/.exec(code);
   if (status) return "CONNECT " + status[1];
   switch (code) {
+    case "muse_proxy_exit_unknown": return t("museRegister.startup.exitUnknown");
     case "muse_proxy_probe_timeout": return t("museRegister.startup.timeout");
     case "muse_proxy_probe_eof": return "EOF";
     case "muse_proxy_probe_reset": return t("museRegister.startup.reset");
@@ -38,6 +40,7 @@ export function StartupProgress({ timing }: { timing: StartupTiming }) {
   const steps = startupSteps(timing);
   const changes = timing.proxyChecks?.filter((check) => check.sidChanged).length ?? 0;
   const proxyFailed = finishedAt && timing.proxyChecks?.length && timing.proxyChecks.every((check) => check.errorCode);
+  const latest = timing.proxyChecks?.at(-1);
   const title = sent ? "complete" : dispatchPending ? "accepted" : proxyFailed ? "proxyStopped" : finishedAt ? "stopped" : "title";
   const heading = <>
     <span className="flex-1 font-medium">{t("museRegister.startup." + title)}</span>
@@ -46,7 +49,7 @@ export function StartupProgress({ timing }: { timing: StartupTiming }) {
   </>;
   const body = (
     <ol className="mt-2 space-y-2 border-t border-border/60 pt-2">
-      {steps.map(({ label, name, start, end, warning, errorCode }, index) => (
+      {steps.map(({ label, name, start, end, warning, errorCode, exitIp, country }, index) => (
         <li key={index} className={"flex items-center gap-2 " + (!start || end ? "text-muted-foreground" : "text-foreground")}>
           {warning ? <AlertCircle className="size-3.5 text-amber-600" /> :
             end ? <CheckCircle2 className="size-3.5 text-emerald-600" /> : !start ? <Circle className="size-3.5" /> :
@@ -54,6 +57,7 @@ export function StartupProgress({ timing }: { timing: StartupTiming }) {
           <span className="min-w-0 flex-1 wrap-anywhere leading-5">
             {t("museRegister.startup." + label)}
             {name && <span> · {name}</span>}
+            {exitIp && <ProxyExit exitIp={exitIp} country={country} />}
             {errorCode && <span className="ml-2 font-medium text-amber-700 dark:text-amber-400">{probeError(errorCode, t)}</span>}
           </span>
           <span className="shrink-0 tabular-nums">{start ? seconds((end ?? now) - start) : "—"}</span>
@@ -62,7 +66,7 @@ export function StartupProgress({ timing }: { timing: StartupTiming }) {
     </ol>
   );
   return <div className="rounded-lg border border-border/70 bg-secondary/20 px-3 py-2.5 text-xs">
-    {sent || dispatchPending ? <details className="group">
+    {sent || dispatchPending ? <details className="group peer">
       <summary className="flex cursor-pointer list-none items-center gap-2">
         {dispatchPending ? <AlertCircle className="size-3.5 text-amber-600" /> : <CheckCircle2 className="size-3.5 text-emerald-600" />}{heading}
         <ChevronDown className="size-3.5 group-open:rotate-180" />
@@ -73,5 +77,10 @@ export function StartupProgress({ timing }: { timing: StartupTiming }) {
       {!proxyCheck && !finishedAt && !inboxReadyAt && !homeAt && <p className="mt-1 text-muted-foreground">{t("museRegister.startup.parallel")}</p>}
       {body}
     </>}
+    {(sent || dispatchPending) && latest?.exitIp && (
+      <div className="mt-1 peer-open:hidden">
+        <ProxyExit exitIp={latest.exitIp} country={latest.country} />
+      </div>
+    )}
   </div>;
 }
