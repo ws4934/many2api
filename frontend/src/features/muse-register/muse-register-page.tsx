@@ -282,7 +282,8 @@ export function MuseRegisterPage() {
     mutationFn: (code: string) => (session?.kind === "login" ? submitMuseLoginOTP : submitMuseRegistrationOTP)(sessionId as string, code),
     onSuccess: (data) => {
       cacheSession(data);
-      if (data.state === "done" && data.registrationResult && data.registrationResult !== "success") {
+      if (data.bindingReview) toast.warning(t("museRegister.bindingReviewHelp"));
+      else if (data.state === "done" && data.registrationResult && data.registrationResult !== "success") {
         toast.info(t(`museRegister.records.status.${data.registrationResult}`));
       } else if (data.state === "done") toast.success(t(data.kind === "rebind" ? "museRegister.rebindDone" : data.result?.existing ? "museRegister.loginSaved" : "museRegister.done"));
       else if (data.state === "failed" || data.state === "blocked") toast.error(data.kind === "login" && data.errorCode === "account_not_found" ? t("museRegister.domainNotFound") : data.errorMessage || t("museRegister.failed"));
@@ -664,7 +665,9 @@ export function MuseRegisterPage() {
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <RefreshCw className="h-4 w-4 text-primary" />
             <h2 className="text-sm font-medium">{t(session?.kind === "login" || (domainLogin && !session) ? "museRegister.loginProgress" : session?.kind === "rebind" || mode === "rebind" ? "museRegister.rebindSession" : "museRegister.sessionTitle")}</h2>
-            {unregistered ? <Badge variant="secondary">{t("museRegister.unregistered")}</Badge> : completedResult && completedResult !== "success" ? (
+            {session?.bindingReview ? (
+              <Badge variant="outline" className="text-amber-700 dark:text-amber-400">{t("museRegister.poolFilters.review")}</Badge>
+            ) : unregistered ? <Badge variant="secondary">{t("museRegister.unregistered")}</Badge> : completedResult && completedResult !== "success" ? (
               <Badge variant="outline" className="gap-1 text-amber-700 dark:text-amber-400">
                 <AlertCircle className="size-3" />{t(`museRegister.records.status.${completedResult}`)}
               </Badge>

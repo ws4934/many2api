@@ -119,6 +119,7 @@ export type StartupTiming = {
 };
 
 export type MuseRegistrationSessionDTO = MuseDiagnostic & {
+  bindingReview?: boolean;
   startup?: StartupTiming;
   manualReason?: string;
   manualFallback?: boolean;
@@ -213,6 +214,7 @@ const resultValidator = hasShape({
 });
 
 const decodeSession = createObjectDecoder<MuseRegistrationSessionDTO>("muse registration session", {
+  bindingReview: isOptional(isBoolean),
   startup: isOptional(hasShape({
     proxyCheck: isOptional(isBoolean), homeRetryAt: isOptional(isNumber), sidChanged: isOptional(isBoolean),
     startedAt: isNumber, observedAt: isNumber, inboxReadyAt: isOptional(isNumber), homeAt: isOptional(isNumber),

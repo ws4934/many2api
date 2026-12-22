@@ -196,6 +196,11 @@ export function SessionDetails({ session, submitting, pending, onLogin, onCancel
             {t("museRegister.prepareRegistration")}
           </Button>
         </div>
+      ) : session.bindingReview ? (
+        <div role="status" className="space-y-2 rounded-lg border border-amber-500/25 bg-amber-500/5 p-3 text-sm leading-6">
+          <p>{t("museRegister.bindingReviewHelp")}</p>
+          <UpstreamButton diagnostic={session} />
+        </div>
       ) : session.errorMessage ? (
         <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
