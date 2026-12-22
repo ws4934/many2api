@@ -78,26 +78,35 @@ func newBrowserClient(proxyURL, userAgent string) (*browserClient, error) {
 		tlsclient.WithClientProfile(browserProfile(userAgent)),
 		tlsclient.WithNotFollowRedirects(),
 	}
-	// tls-client's own SOCKS and HTTP proxy dialers ignore the request context
-	// and dial under a client-wide lock, so one silent proxy would stall every
-	// request on the client. These dialers end with the request and bound the
-	// proxy handshake for HTTP and HTTPS proxies alike.
-	direct := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
-	connect, dial, err := tunnelproxy.Route(proxyURL, direct)
-	switch {
-	case err != nil:
-		return nil, fmt.Errorf("浏览器出口代理: %w", err)
-	case connect != nil:
-		dial = ConnectDialContext(connect, direct)
+	dial, err := browserProxyDialer(proxyURL)
+	if err != nil {
+		return nil, err
 	}
 	if dial != nil {
-		options = append(options, tlsclient.WithDialContext(traceProxyDial(dial)))
+		options = append(options, tlsclient.WithDialContext(dial))
 	}
 	client, err := tlsclient.NewHttpClient(tlsclient.NewNoopLogger(), options...)
 	if err != nil {
 		return nil, err
 	}
 	return &browserClient{inner: client}, nil
+}
+
+// The browser client and its route check use the same proxy negotiation.
+// The request context bounds both the dial and the proxy handshake.
+func browserProxyDialer(proxyURL string) (func(context.Context, string, string) (net.Conn, error), error) {
+	direct := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	connect, dial, err := tunnelproxy.Route(proxyURL, direct)
+	if err != nil {
+		return nil, fmt.Errorf("浏览器出口代理: %w", err)
+	}
+	if connect != nil {
+		dial = ConnectDialContext(connect, direct)
+	}
+	if dial == nil {
+		return nil, nil
+	}
+	return traceProxyDial(dial), nil
 }
 
 // ProxyConnectError reports a tunnel refusal, not an HTTP response from

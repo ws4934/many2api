@@ -28,8 +28,13 @@ type ConnectionTrace struct {
 }
 
 func TraceConnection(req *http.Request, proxyURL string) (*http.Request, *ConnectionTrace) {
+	ctx, trace := traceConnectionContext(req.Context(), proxyURL, req.URL.Scheme == "https")
+	return req.WithContext(ctx), trace
+}
+
+func traceConnectionContext(parent context.Context, proxyURL string, secure bool) (context.Context, *ConnectionTrace) {
 	t := &ConnectionTrace{since: time.Now(), stage: "connection", afterDial: "write"}
-	if req.URL.Scheme == "https" {
+	if secure {
 		t.afterDial = "tls"
 	}
 	afterTCP := t.afterDial
@@ -45,7 +50,7 @@ func TraceConnection(req *http.Request, proxyURL string) (*http.Request, *Connec
 	default:
 		afterTCP = "proxy"
 	}
-	ctx := context.WithValue(req.Context(), connectionTraceKey{}, t)
+	ctx := context.WithValue(parent, connectionTraceKey{}, t)
 	// Pinned HTTPS uses net/http; the browser transport uses fhttp. Both
 	// dial through net.Dialer, but their HTTP trace keys are distinct.
 	wrote := func(err error) {
@@ -89,7 +94,7 @@ func TraceConnection(req *http.Request, proxyURL string) (*http.Request, *Connec
 		WroteRequest:         func(info ftrace.WroteRequestInfo) { wrote(info.Err) },
 		GotFirstResponseByte: firstByte,
 	})
-	return req.WithContext(ctx), t
+	return ctx, t
 }
 
 // The TLS client negotiates HTTPS itself, outside net/http's TLS hooks.

@@ -13,6 +13,8 @@ import (
 	domain "github.com/chenyme/grok2api/backend/internal/domain/egress"
 )
 
+const profileProbeHost = "api.country.is"
+
 // A profile check uses a fresh browser transport, not a cached task tunnel or
 // a temporary routing node. Neither the URL nor the request is caller supplied.
 func (m *Manager) ProbeProxyProfile(ctx context.Context, profile domain.ProxyProfile) domain.ProfileProbe {
@@ -32,7 +34,7 @@ func checkProfile(ctx context.Context, client requestClient, proxyURL string) (r
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	start := time.Now()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.country.is/", nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+profileProbeHost+"/", nil)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", DefaultUserAgent)
 	req, trace := TraceConnection(req, proxyURL)
