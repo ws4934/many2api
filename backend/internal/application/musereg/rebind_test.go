@@ -281,15 +281,15 @@ func TestMissingRebindAccount(t *testing.T) {
 	}
 }
 
-// The captured successful removal echoes its request ID. The following
-// GraphQL request can already be a JSON redirect to the homepage.
+// A correlated success receipt completes the change. Only an incomplete
+// receipt needs another contact read; never repeat a mutation.
 func TestRebindFinalRead(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		wantOK, review bool
 	}{
-		{"redirect-after-receipt", true, false},
-		{"login-expired", true, false},
+		{"confirmed-receipt", true, false},
+		{"login-expired", false, true},
 		{"delayed-list", true, false},
 		{"partial-then-complete", true, false},
 		{"missing-receipt", false, true},
@@ -301,7 +301,7 @@ func TestRebindFinalRead(t *testing.T) {
 		{"conflicting-manage", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var deletes, verifies, reads atomic.Int32
+			var deletes, verifies, reads, postRemoval atomic.Int32
 			s, adds := accountFlowFixture(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
 				if r.URL.Path != "/ac/api/graphql/" {
 					return false
@@ -326,8 +326,13 @@ func TestRebindFinalRead(t *testing.T) {
 						return true
 					}
 					receipt := map[string]any{"client_mutation_id": input.ID, "success": tc.name != "failed-receipt", "error_code": nil, "error_text": ""}
-					if tc.name == "error-code" {
+					switch tc.name {
+					case "error-code":
 						receipt["error_code"] = 42
+					case "confirmed-receipt", "different-receipt", "failed-receipt":
+						// Keep the echoed request ID.
+					default:
+						delete(receipt, "client_mutation_id")
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"xfb_delete_feta_contact_point": receipt}})
 					return true
@@ -335,6 +340,7 @@ func TestRebindFinalRead(t *testing.T) {
 				if deletes.Load() == 0 {
 					return false
 				}
+				postRemoval.Add(1)
 				both := `{"data":{"fxcal_settings":{"node":{"all_contact_points":[{"contact_point_type":"EMAIL","normalized_contact_point":"selected@gmail.com","contact_point_status":"CONFIRMED"},{"contact_point_type":"EMAIL","normalized_contact_point":"new@example.org","contact_point_status":"CONFIRMED"}]}}}}`
 				switch tc.name {
 				case "delayed-list", "contradictory-list", "partial-then-complete", "stale-then-expired":
@@ -385,6 +391,17 @@ func TestRebindFinalRead(t *testing.T) {
 			stored, err := s.Get(ctx, v.SessionID, 1)
 			if err != nil || stored.BindingReview != tc.review || done.State != stored.State {
 				t.Fatal("inconsistent persisted result", err)
+			}
+			if tc.name == "confirmed-receipt" {
+				logs := strings.Join(stored.Logs, "\n")
+				if postRemoval.Load() != 0 || !strings.Contains(logs, eventLabels["removal_acknowledged"]) {
+					t.Fatalf("expected immediate completion, got %d more requests: %s", postRemoval.Load(), logs)
+				}
+				for _, step := range []string{"checking_final", "checking_again", "original_removed", "binding_verified"} {
+					if strings.Contains(logs, eventLabels[step]) {
+						t.Fatalf("redundant step after confirmed removal: %s", step)
+					}
+				}
 			}
 			a, state, err := s.accounts.GetCredentialState(ctx, id)
 			if err != nil {

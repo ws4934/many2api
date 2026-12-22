@@ -379,7 +379,7 @@ func (r *Registrar) fetchContactPoints(ctx context.Context, reg *RegistrationSta
 	root, rootErr := r.accountsCenterGraphQL(ctx, reg, "FXAccountsCenterUnifiedContactPointRootQuery", "26526896596904983", params, "")
 	if rootErr != nil && !incompleteResponse(rootErr) {
 		// Do not discard a complete management snapshot if the session
-		// expired between the two reads. It may contradict the receipt.
+		// expired between the two reads.
 		var failure *RegistrationError
 		if afterRemoval && errors.As(rootErr, &failure) && failure.Code == "accountscenter_login_required" {
 			if points := extractContactPoints(manage); points != nil {
@@ -612,41 +612,37 @@ func (r *Registrar) CompleteRebind(ctx context.Context, reg *RegistrationState, 
 	if err != nil && !incompleteResponse(err) {
 		return nil, err
 	}
-	result := asMap(asMap(del["data"])[operation])
-	echo := strField(result, "client_mutation_id")
 	if err == nil {
+		result := asMap(asMap(del["data"])[operation])
 		switch result["error_code"] {
 		case nil, "", float64(0), "0":
 		default:
 			return nil, regErr(http.StatusBadRequest, "accountscenter_delete_failed", "账号中心未确认移除原邮箱", false).withJSON(result)
 		}
-		if echo != "" && echo != mutationID {
-			return nil, centerIncomplete().withJSON(result)
+		if echo := strField(result, "client_mutation_id"); echo != "" {
+			if echo != mutationID {
+				return nil, centerIncomplete().withJSON(result)
+			}
+			// Both addresses were verified above. A matching success receipt
+			// proves removal; no further Accounts Center requests are needed.
+			reg.step("removal_acknowledged")
+			return &RebindResult{OldEmail: acs.OldEmail, NewEmail: acs.NewEmail, BoundEmail: acs.NewEmail}, nil
 		}
 	}
-	// Only a positive acknowledgement correlated to this exact removal
-	// can stand in for a final read that lost its authenticated session.
-	// The previous complete snapshot proved both emails were confirmed.
-	receipt := err == nil && echo == mutationID
-	if receipt {
-		reg.step("removal_acknowledged")
-	}
 	reg.step("checking_final")
-	points, err := r.finalBindings(ctx, reg, receipt)
+	points, err := r.finalBindings(ctx, reg)
 	if err != nil {
 		return nil, err
 	}
 	reg.step("original_removed")
 	log("delete old contact point OK")
 	reg.step("binding_verified")
-	bound := acs.NewEmail
-	return &RebindResult{OldEmail: acs.OldEmail, NewEmail: acs.NewEmail, BoundEmail: bound, ContactPoints: points}, nil
+	return &RebindResult{OldEmail: acs.OldEmail, NewEmail: acs.NewEmail, BoundEmail: acs.NewEmail, ContactPoints: points}, nil
 }
 
-// Never repeat an OTP or a contact mutation. Like the reference client's
-// contact_points / bound_email reads, allow a second read for a stale list.
-// A conflicting snapshot always overrides receipt-only recovery.
-func (r *Registrar) finalBindings(ctx context.Context, reg *RegistrationState, receipt bool) ([]map[string]any, error) {
+// Without a correlated receipt, require a complete list. Retry a stale
+// or incomplete read once, never the OTP or the removal.
+func (r *Registrar) finalBindings(ctx context.Context, reg *RegistrationState) ([]map[string]any, error) {
 	acs := reg.ACS
 	for attempt := 0; ; attempt++ {
 		points, err := r.fetchContactPoints(ctx, reg, true)
@@ -654,23 +650,14 @@ func (r *Registrar) finalBindings(ctx context.Context, reg *RegistrationState, r
 			if contactMatches(points, acs.NewEmail, true) && !contactMatches(points, acs.OldEmail, false) {
 				return points, nil
 			}
-			receipt = false
 			if attempt > 0 {
 				return nil, contactMismatch()
 			}
 		} else {
 			var failure *RegistrationError
-			if !errors.As(err, &failure) {
+			if attempt > 0 || !errors.As(err, &failure) || failure.Code != "accountscenter_incomplete" || failure.Upstream == nil {
 				return nil, err
 			}
-			if receipt && failure.Code == "accountscenter_login_required" {
-				reg.step("binding_by_receipt")
-				return nil, nil
-			}
-			if attempt > 0 || !incompleteResponse(err) || failure.Upstream == nil {
-				return nil, err
-			}
-			receipt = false
 		}
 		reg.step("checking_again")
 		select {
