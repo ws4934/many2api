@@ -199,7 +199,7 @@ func TestMetaAccountSelection(t *testing.T) {
 }
 
 func TestSelectExistingLocalAccount(t *testing.T) {
-	for _, scenario := range []string{"refresh", "waitlist", "mismatch", "mismatch_waitlist", "domain"} {
+	for _, scenario := range []string{"refresh", "waitlist", "mismatch", "mismatch_waitlist", "mismatch_setup", "domain"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			var login atomic.Bool
@@ -217,7 +217,7 @@ func TestSelectExistingLocalAccount(t *testing.T) {
 					selected.Add(1)
 					w.Header().Add("Set-Cookie", "hatch_sess=new-fixture; Domain=.muse.ai; Path=/; HttpOnly; Secure")
 					frl := "id"
-					if scenario == "mismatch" || scenario == "mismatch_waitlist" || scenario == "domain" {
+					if strings.HasPrefix(scenario, "mismatch") || scenario == "domain" {
 						frl = "different"
 					}
 					io.WriteString(w, `{"auth_meta_session":{"frl_access_token":"fixture","frl_account_id":"`+frl+`"}}`)
@@ -227,6 +227,10 @@ func TestSelectExistingLocalAccount(t *testing.T) {
 					}
 					io.WriteString(w, `{"status":"assigned","vm_id":"vm-domain","vm_name":"domain","endpoint_url":"wss://domain.example"}`)
 				case "/access":
+					if scenario == "mismatch_setup" {
+						io.WriteString(w, `{"resolvedDestination":"activation","status":{"hasHatchAccess":true,"isTosAccepted":false}}`)
+						return true
+					}
 					if scenario != "waitlist" && scenario != "mismatch_waitlist" {
 						return false
 					}
@@ -265,7 +269,7 @@ func TestSelectExistingLocalAccount(t *testing.T) {
 				if v.State != "done" || v.RegistrationResult != "waitlist" || v.Result != nil || snapshotCredential(before) != snapshotCredential(after) {
 					t.Fatal("waitlist overwrote account", v.State, v.RegistrationResult)
 				}
-			case "mismatch", "mismatch_waitlist":
+			case "mismatch", "mismatch_waitlist", "mismatch_setup":
 				rows, err := s.ListEmailPool(ctx, "gmail")
 				if err != nil || len(rows) != 1 || rows[0].LastError == "waitlist" {
 					t.Fatal("annotated a different account", err)

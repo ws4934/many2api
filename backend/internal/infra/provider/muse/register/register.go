@@ -169,11 +169,15 @@ func waitForProxyRotation(ctx context.Context) bool {
 
 // RegistrationState is the encrypted state persisted between registration API calls.
 type RegistrationState struct {
-	MetaAccounts []MetaAccount `json:"metaAccounts,omitempty"`
-	savedLogin   bool
-	homeReady    bool   // One-shot preflight; never persisted or reused after initialization.
-	SavedLoginID string `json:"savedLoginId,omitempty"`
+	MetaAccounts  []MetaAccount `json:"metaAccounts,omitempty"`
+	termsAccepted bool          // Current pre-activation snapshot only; never carried to another login.
+	savedLogin    bool
+	homeReady     bool   // One-shot preflight; never persisted or reused after initialization.
+	SavedLoginID  string `json:"savedLoginId,omitempty"`
 
+	// Non-nil when a login updates an existing local credential. Match its
+	// known Meta identity before any first-use change, not just before save.
+	BoundLoginID  *string                     `json:"-"`
 	Progress      func(string)                `json:"-"`
 	ProxyCheck    func(ProxyCheckEvent) error `json:"-"`
 	RetryProxySID bool                        `json:"-"` // Probe only; never used to switch a site request.
@@ -920,14 +924,6 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	if err := r.bootstrapSession(ctx, reg, log); err != nil {
 		return nil, err
 	}
-	if reg.DisclosureText == "" || reg.DisclosureVersion == "" {
-		if resp, body, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/access/disclosure", "html_same", nil, nil); err == nil && resp.StatusCode == http.StatusOK {
-			text, version := parseDisclosure(string(body))
-			if text != "" {
-				reg.DisclosureText, reg.DisclosureVersion = text, version
-			}
-		}
-	}
 	// save-account is best effort before /access.
 	if _, _, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/auth/save-account", "json", nil, nil); err != nil {
 		log("save-account 失败: " + err.Error())
@@ -958,14 +954,21 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	if reg.Outcome == accountdomain.MuseCheckpoint {
 		return registrationSummary(reg), nil
 	}
-	if r.cfg.FalcoEnabled {
-		r.sendRegistrationTelemetry(ctx, reg)
+	if !reg.termsAccepted {
+		if !reg.hasDisclosure() {
+			if err := r.loadDisclosure(ctx, reg); err != nil {
+				return nil, err
+			}
+		}
+		if r.cfg.FalcoEnabled {
+			r.sendRegistrationTelemetry(ctx, reg)
+		}
+		if err := r.acceptTOS(ctx, reg, log); err != nil {
+			return nil, err
+		}
 	}
-
-	if err := r.acceptTOS(ctx, reg, log); err != nil {
-		return nil, err
-	}
-	if err := r.checkRegistrationAccess(ctx, reg, true); err != nil {
+	verifyWorkspace, err := r.accessAfterTerms(ctx, reg)
+	if err != nil {
 		if err := r.retryAccessWithSID(ctx, reg, true, err, "geo_blocked"); err != nil {
 			return nil, err
 		}
@@ -1001,14 +1004,13 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 			}
 		}
 	}
-	reg.step("access_rechecked")
-	if reg.Outcome != accountdomain.MuseProduct {
-		return registrationSummary(reg), nil
+	if !verifyWorkspace {
+		reg.step("access_rechecked")
+		if reg.Outcome != accountdomain.MuseProduct {
+			return registrationSummary(reg), nil
+		}
 	}
-	if _, _, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/hatch/stateful-sharing", "json", nil, nil); err != nil {
-		log("stateful-sharing 未确认")
-	}
-	if err := r.wakeAndReadSession(ctx, reg, log); err != nil {
+	if err := r.initializeWorkspace(ctx, reg, log); err != nil {
 		return nil, err
 	}
 	if _, err := r.InviteInfo(ctx, reg, log); err != nil {
@@ -1131,6 +1133,7 @@ func (r *Registrar) acceptTOS(ctx context.Context, reg *RegistrationState, log f
 		"entry_point": "web_onboarding_flow", "nux_type": "ROW",
 		"disclosure_version": version, "disclosure_text": text,
 	})
+	reg.step("accepting_terms")
 	resp, data, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/hatch/accept-tos", "json", body, map[string]string{
 		"Referer": r.siteURL + "/access/disclosure",
 	})
@@ -1145,7 +1148,9 @@ func (r *Registrar) acceptTOS(ctx context.Context, reg *RegistrationState, log f
 		return regErr(http.StatusBadGateway, "muse_accept_tos_failed", "未能确认服务条款", false).withResponse(resp, data)
 	}
 	reg.step("terms")
-	log("accept-tos OK")
+	if log != nil {
+		log("accept-tos OK")
+	}
 	return nil
 }
 

@@ -188,9 +188,8 @@ func (r *Registrar) confirmOTP(ctx context.Context, reg *RegistrationState, code
 	return nil, regErr(http.StatusBadGateway, "muse_confirm_incomplete", "未返回登录会话或注册确认状态", false).withResponse(resp, data)
 }
 
-// ConfirmLogin verifies the OTP for an existing account and refreshes its
-// session cookies. It never calls register-completion, accept-tos, invite
-// redemption or VM wake — those belong to the registration flow.
+// ConfirmLogin never creates an account or redeems an invitation. A
+// verified login may still need to finish first-use setup.
 func (r *Registrar) ConfirmLogin(ctx context.Context, reg *RegistrationState, code string, log func(string)) (*RegistrationResult, error) {
 	if log == nil {
 		log = func(string) {}
@@ -247,11 +246,17 @@ func (r *Registrar) loginAccessPage(ctx context.Context, reg *RegistrationState,
 		if err != nil {
 			return accessDocument{}, err
 		}
+		if r.isDisclosurePage(resp.Request) && reg.hasDisclosure() {
+			return r.accessDocument(reg, resp, body), nil
+		}
 		if r.isAccessPage(resp.Request) {
-			page := decodeAccessDocument(resp, body)
+			page := r.accessDocument(reg, resp, body)
 			if !page.missing {
 				return page, nil
 			}
+		} else {
+			// Never submit text embedded by an unrelated relay.
+			reg.DisclosureText, reg.DisclosureVersion = "", ""
 		}
 	}
 	return r.fetchAccess(ctx, reg)
@@ -262,45 +267,33 @@ func (r *Registrar) FinishLogin(ctx context.Context, reg *RegistrationState, log
 	if !reg.Existing || reg.FrlAccessToken == "" {
 		return nil, regErr(http.StatusConflict, "muse_login_no_frl", "缺少已验证的登录会话", false)
 	}
+	if log == nil {
+		log = func(string) {}
+	}
 	reg.resetAccess()
 	page, err := r.loginAccessPage(ctx, reg, log)
-	// An empty page isn't a refusal. Only the normal workspace check can
-	// confirm access in that case. Never reinterpret an explicit decision.
-	useWorkspace := err == nil && page.missing && (page.receipt.Format == "html" || page.receipt.Format == "empty")
-	if useWorkspace {
-		reg.step("access_unavailable")
-	} else if err == nil {
-		err = page.apply(reg, true)
+	if err == nil {
+		err = r.resolveLogin(ctx, reg, page, log)
 	}
-	if err != nil || (!useWorkspace && reg.Outcome != accountdomain.MuseProduct) {
-		var cause *RegistrationError
-		if err != nil && (!errors.As(err, &cause) || cause.Code != "muse_access_failed") {
-			return nil, err
-		}
-		return nil, regErr(http.StatusBadGateway, "muse_login_access_failed", "无法确认账号访问权限，保留原凭据", false).withCause(err)
-	}
-	reply, err := r.verifiedWorkspace(ctx, reg, "")
 	if err != nil {
-		reg.Outcome = accountdomain.MuseFail
-		var problem *RegistrationError
-		if errors.As(err, &problem) && strings.HasPrefix(problem.Code, "muse_workspace_") {
-			return nil, err
+		if reg.Outcome == accountdomain.MuseProduct {
+			reg.Outcome = accountdomain.MuseFail
 		}
-		return nil, regErr(http.StatusBadGateway, "muse_login_session_failed", "无法验证登录会话，保留原凭据", false).withCause(err)
+		var cause *RegistrationError
+		if errors.As(err, &cause) {
+			switch cause.Code {
+			case "muse_access_failed":
+				return nil, regErr(http.StatusBadGateway, "muse_login_access_failed", "无法确认账号访问权限，保留原凭据", false).withCause(err)
+			case "muse_session_failed":
+				return nil, regErr(http.StatusBadGateway, "muse_login_session_failed", "无法验证登录会话，保留原凭据", false).withCause(err)
+			}
+		}
+		return nil, err
 	}
-	if useWorkspace {
-		reg.Outcome, reg.AccessResponse = accountdomain.MuseProduct, reply
-		reg.step("session_ready")
+	if reg.Outcome != accountdomain.MuseProduct {
+		return nil, regErr(http.StatusBadGateway, "muse_login_access_failed", "未确认产品访问权限，保留原凭据", false).withReceipt(reg.AccessResponse)
 	}
-	finalCookies := museCookies(reg.Cookies)
-	result := &RegistrationResult{
-		Existing: true, Email: reg.Email, FrlAccountID: reg.FrlAccountID,
-		VMID: reg.VMID, VMName: reg.VMName, VMEndpoint: reg.VMEndpoint,
-		Cookies: finalCookies, IdentityKey: reg.IdentityKey, ExpiresAt: jarExpiry(finalCookies),
-		HatchSess: cookieValue(finalCookies, cookieSession), FrlAccessToken: reg.FrlAccessToken,
-		EgressNodeID: reg.EgressNodeID, MetaCookies: metaCookies(reg.Cookies),
-	}
-	return result, nil
+	return registrationSummary(reg), nil
 }
 
 // NewAccountState builds a lightweight state from a stored account's Muse

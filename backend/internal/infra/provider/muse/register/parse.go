@@ -215,18 +215,49 @@ func enclosingObjectStart(text string, end int) int {
 	return -1
 }
 
-// parseDisclosure extracts dynamic TOS disclosure text/version from RSC HTML.
-func parseDisclosure(html string) (string, string) {
-	text := html
-	if !json.Valid([]byte(html)) {
-		text = pagePayload(html)
+// A disclosure is one versioned offer, not two independent page fields.
+// Decode Next fragments before matching, and reject conflicting versions.
+func parseDisclosure(page string) (string, string) {
+	text := string(unframeJSON([]byte(page)))
+	if strings.Contains(text, "self.__next_f.push(") {
+		text = pagePayload(text)
+	} else if strings.HasPrefix(text, "{") && !strings.HasPrefix(text, `{\"`) {
+		var envelope map[string]any
+		if json.Unmarshal([]byte(text), &envelope) != nil || !validResponse(envelope) {
+			return "", ""
+		}
+	} else if !disclosureTextRe.MatchString(text) {
+		text = rscText(text)
+	}
+	bodies, versions := disclosureTextRe.FindAllStringIndex(text, -1), disclosureVerRe.FindAllStringIndex(text, -1)
+	if len(bodies) == 0 || len(bodies) != len(versions) {
+		return "", ""
 	}
 	var body, version string
-	if m := disclosureTextRe.FindStringSubmatch(text); len(m) > 1 {
-		_ = json.Unmarshal([]byte(`"`+m[1]+`"`), &body)
-	}
-	if m := disclosureVerRe.FindStringSubmatch(text); len(m) > 1 {
-		version = m[1]
+	for i, field := range bodies {
+		start := enclosingObjectStart(text, field[0])
+		if start != enclosingObjectStart(text, versions[i][0]) {
+			return "", ""
+		}
+		var raw string
+		if start >= 0 {
+			raw = extractJSONObject(text, start)
+		} else {
+			// Legacy unwrapped fragments must contain two adjacent fields.
+			if len(bodies) != 1 {
+				return "", ""
+			}
+			raw = "{" + text[min(field[0], versions[i][0]):max(field[1], versions[i][1])] + "}"
+		}
+		var offer map[string]any
+		if json.Unmarshal([]byte(raw), &offer) != nil || !validResponse(offer) || nativeDecision(offer) != nil {
+			return "", ""
+		}
+		b, v := strField(offer, "disclosureText"), strField(offer, "disclosureVersion")
+		if strings.TrimSpace(b) == "" || strings.TrimSpace(v) == "" || (i > 0 && (body != b || version != v)) {
+			return "", ""
+		}
+		body, version = b, v
 	}
 	return body, version
 }

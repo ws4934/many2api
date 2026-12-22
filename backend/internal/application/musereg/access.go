@@ -40,6 +40,8 @@ func (s *Service) confirmAccess(ctx context.Context, session account.AuthSession
 		if !ok || !login {
 			return s.failSession(ctx, session, p, "account_state_failed")
 		}
+		expectedID := state["frl_account_id"]
+		p.Reg.BoundLoginID = &expectedID
 	}
 	result, err := s.checkAccess(ctx, session, p, r, cmd, login)
 	if p.Startup != nil && (result != nil || p.Reg.Existing || len(p.Reg.MetaAccounts) > 0) {
@@ -99,7 +101,7 @@ func (s *Service) checkAccess(ctx context.Context, session account.AuthSession, 
 	progress := s.batchProgress(session.AdminID, p.RecordID)
 	defer progress.flush()
 	p.Reg.Progress = func(step string) {
-		if (login || step == "workspace_rechecking") && eventLabels[step] != "" {
+		if eventLabels[step] != "" {
 			p.Events = append(p.Events, sessionEvent{State: step, At: s.now()})
 		}
 		progress.step(step)

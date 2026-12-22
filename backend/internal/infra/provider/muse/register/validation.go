@@ -18,6 +18,7 @@ type accessDocument struct {
 	status      map[string]any
 	receipt     *UpstreamResponse
 	missing     bool
+	disclosure  bool
 }
 
 func decodeAccessDocument(resp *http.Response, body []byte) accessDocument {
@@ -45,10 +46,10 @@ func (r *Registrar) fetchAccess(ctx context.Context, reg *RegistrationState) (ac
 	if err != nil {
 		return accessDocument{}, err
 	}
-	if resp.StatusCode != http.StatusOK || !r.isAccessPage(resp.Request) {
+	if resp.StatusCode != http.StatusOK || !(r.isAccessPage(resp.Request) || r.isDisclosurePage(resp.Request)) {
 		return accessDocument{}, regErr(http.StatusBadGateway, "muse_access_failed", "无法读取产品访问状态", false).withResponse(resp, body)
 	}
-	return decodeAccessDocument(resp, body), nil
+	return r.accessDocument(reg, resp, body), nil
 }
 
 // A failed refresh must not leave an earlier PRODUCT or waitlist decision
@@ -63,6 +64,20 @@ func (r *Registrar) checkRegistrationAccess(ctx context.Context, reg *Registrati
 	if err != nil {
 		return err
 	}
+	if !afterTerms && !reg.Existing && reg.FrlAccessToken != "" && (page.emptyPage() || (page.disclosure && page.missing)) {
+		// A missing status may be the onboarding screen, but only a
+		// current first-party disclosure authorizes the terms step.
+		if !page.disclosure || !reg.hasDisclosure() {
+			if err := r.loadDisclosure(ctx, reg); err != nil {
+				if problem, ok := err.(*RegistrationError); ok && problem.Code == "muse_disclosure_missing" && problem.Upstream.HTTPStatus() == http.StatusOK {
+					return page.apply(reg, false)
+				}
+				return err
+			}
+		}
+		reg.termsAccepted = false
+		return nil
+	}
 	return page.apply(reg, afterTerms)
 }
 
@@ -75,9 +90,8 @@ func (page accessDocument) apply(reg *RegistrationState, afterTerms bool) error 
 	}
 	reply.Verification = accessVerification(page.destination, status)
 	outcome := accessOutcome(dest, status)
-	// Login never submits the terms. A returned waiting state can therefore
-	// coexist with isTosAccepted=false and even hasHatchAccess=true. In the
-	// captured account-selection flow CCV was secondary to that waitlist.
+	// A real waitlist can coexist with unaccepted terms. In the captured
+	// account-selection flow CCV was secondary to that waitlist.
 	waitingWithCCV := (dest == "waitlist" || dest == "waitlist_joined") &&
 		status["hasHatchAccess"] == false && reply.Verification.Kind == "ccv"
 	if reg.Existing && (outcome == account.MuseWaitlist || waitingWithCCV) {
@@ -95,6 +109,7 @@ func (page accessDocument) apply(reg *RegistrationState, afterTerms bool) error 
 		return regErr(http.StatusForbidden, "geo_blocked", "账号访问受限", true).withReceipt(reply)
 	}
 	if !afterTerms {
+		reg.termsAccepted = status["isTosAccepted"] == true
 		// Activation and waitlist may still change. Neither grants product access.
 		return nil
 	}
@@ -172,8 +187,12 @@ func (r *Registrar) wakeAndReadSession(ctx context.Context, reg *RegistrationSta
 	}
 	// Take all fields from one fresh response. Never fill a missing field
 	// from a stale snapshot, or accept an identity change during confirmation.
-	if _, err := r.verifiedWorkspace(ctx, reg, id); err != nil {
+	receipt, err := r.verifiedWorkspace(ctx, reg, id)
+	if err != nil {
 		return err
+	}
+	if reg.AccessResponse == nil {
+		reg.AccessResponse = receipt
 	}
 	tokenBody, _ := json.Marshal(map[string]any{"vmAddress": reg.VMEndpoint, "vmName": reg.VMName, "force_refresh": true})
 	resp, body, err = r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/hatch/token", "json", tokenBody, nil)

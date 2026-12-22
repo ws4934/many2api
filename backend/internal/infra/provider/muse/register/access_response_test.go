@@ -86,3 +86,22 @@ func TestRSCFragmentsStayWithinAResponse(t *testing.T) {
 		t.Fatal("lost paired disclosure", text, version)
 	}
 }
+
+func TestDisclosureUsesOneCurrentOffer(t *testing.T) {
+	for _, tc := range []struct{ name, html, body, version string }{
+		{"HTML fragment", `<html>"disclosureText":"current","disclosureVersion":"v2"</html>`, "current", "v2"},
+		{"JSON", `{"disclosureVersion":"v2","disclosureText":"please \"confirm\""}`, `please "confirm"`, "v2"},
+		{"different components", `[{"disclosureText":"current"},{"disclosureVersion":"v2"}]`, "", ""},
+		{"different offers", `[{"disclosureText":"old","disclosureVersion":"v1"},{"disclosureText":"current","disclosureVersion":"v2"}]`, "", ""},
+		{"error", `{"success":false,"disclosureText":"invalid","disclosureVersion":"v2"}`, "", ""},
+		{"duplicate version", `{"disclosureVersion":"v1","disclosureText":"current","disclosureVersion":"v2"}`, "", ""},
+		{"split RSC", `<script>self.__next_f.push([1,"q:{\"disclosureTe"])</script><script>self.__next_f.push([1,"xt\":\"current\",\"disclosureVersion\":\"v2\"}"])</script>`, "current", "v2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, version := parseDisclosure(tc.html)
+			if body != tc.body || version != tc.version {
+				t.Fatal("wrong disclosure pair")
+			}
+		})
+	}
+}

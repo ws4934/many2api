@@ -28,6 +28,11 @@ var eventLabels = map[string]string{
 	"home_sid_retry":             "Muse 首页超时，已更换 SID",
 	"home_retry":                 "Muse 首页超时，使用原代理重试",
 	"access_unavailable":         "权限页未返回状态，正在核对工作区会话",
+	"loading_terms":              "读取当前服务条款",
+	"accepting_terms":            "正在接受服务条款",
+	"terms":                      "已确认服务条款",
+	"access_rechecked":           "已复核产品访问状态",
+	"workspace_initializing":     "正在初始化工作区",
 	"workspace_rechecking":       "工作区暂时不可用，正在重新查询分配状态",
 	"session_ready":              "已验证工作区会话",
 	"waitlist_verification":      "Muse 仍要求额外验证（CCV），未放行",
@@ -177,7 +182,7 @@ var errorMessages = map[string]string{
 	"muse_resend_failed":         "未能确认验证码是否重发，请先核对邮箱",
 	"muse_registration_failed":   "未能完成注册，请先核对账号状态",
 	"muse_disclosure_missing":    "无法读取当前条款内容或版本，未提交确认",
-	"muse_accept_tos_failed":     "服务条款未确认，已停止注册",
+	"muse_accept_tos_failed":     "Muse 未确认接受条款，已停止初始化",
 	"muse_access_failed":         "无法确认产品访问状态，未保存账号或换绑邮箱",
 	"muse_workspace_retryable":   "Muse 工作区暂时不可用，请稍后登录复查。未更新账号凭据。",
 	"muse_workspace_missing":     "Muse 尚未分配工作区，请在官网核对首次设置是否已完成。",
@@ -204,7 +209,7 @@ func (p *sessionPayload) stripPrivateData() {
 		case "GET /access", "GET /":
 			accessReceipt = true
 		case "GET /api/session":
-			accessReceipt = p.Result != nil && p.Result.Existing && p.AccountID != 0
+			accessReceipt = p.Result != nil && p.AccountID != 0
 		}
 	}
 	if p.Status == "cancelled" || (!accessReceipt && (p.Status == "done" || (!known && p.Status != "awaiting_account_selection"))) {
