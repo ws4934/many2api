@@ -65,9 +65,9 @@ func (r *Registrar) SelectAccount(ctx context.Context, reg *RegistrationState, i
 	if err != nil {
 		return nil, err
 	}
-	out := r.jsonBody(unframeJSON(data))
-	if decision := nativeDecision(out); decision != nil && resp.StatusCode < 500 {
-		return nil, decision.withResponse(resp, data)
+	out, err := r.nativeReply(resp, data)
+	if err != nil {
+		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK || !validResponse(out) || out["registration_state"] == "account_selection_required" {
 		return nil, regErr(http.StatusBadGateway, "muse_account_select_failed", "未能确认账号选择", false).withResponse(resp, data)

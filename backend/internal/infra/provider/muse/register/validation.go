@@ -168,37 +168,55 @@ func (r *Registrar) wakeAndReadSession(ctx context.Context, reg *RegistrationSta
 	return nil
 }
 
-// Some Muse APIs return business errors in HTTP 200 JSON objects.
-func validResponse(data map[string]any) bool {
-	if errs := data["errors"]; errs != nil {
-		if list, ok := errs.([]any); !ok || len(list) > 0 {
-			return false
+// Business failures may be embedded in an HTTP 200 reply. A zero
+// error_code or an empty error_text is part of a successful response.
+func responseHasError(data map[string]any) bool {
+	for _, key := range []string{"status", "registration_state"} {
+		switch value := data[key].(type) {
+		case string:
+			switch strings.ToLower(strings.TrimSpace(value)) {
+			case "error", "failed", "blocked", "denied", "rejected":
+				return true
+			}
+		case float64:
+			if value >= 400 && value < 600 {
+				return true
+			}
 		}
 	}
-	if len(data) == 0 || data["error"] != nil {
+	if errs := data["errors"]; errs != nil {
+		if list, ok := errs.([]any); !ok || len(list) > 0 {
+			return true
+		}
+	}
+	switch data["error_code"] {
+	case nil, "", "0", float64(0):
+	default:
+		return true
+	}
+	for _, key := range []string{"error", "error_type", "error_message", "error_text"} {
+		switch data[key] {
+		case nil, false, "", float64(0):
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+func validResponse(data map[string]any) bool {
+	if len(data) == 0 || responseHasError(data) {
 		return false
 	}
 	success, present := data["success"]
 	return !present || success == true
 }
 
-// A 201 may create a challenge without the usual routing hints. Reject
-// explicit errors before deciding whether to offer manual verification.
+// A 201 may create a challenge without routing hints. Negative flags
+// have priority over otp_sent; false challenge markers are not errors.
 func rejectedOTPDispatch(out map[string]any) bool {
-	if out == nil || (len(out) != 0 && !validResponse(out)) || out["otp_sent"] == false {
-		return true
-	}
-	for _, key := range []string{"error_type", "error_message", "error_text", "redirect", "challenge", "checkpoint"} {
-		if out[key] != nil && out[key] != "" {
-			return true
-		}
-	}
-	switch out["error_code"] {
-	case nil, "", "0", float64(0):
-		return false
-	default:
-		return true
-	}
+	return out == nil || (len(out) > 0 && !validResponse(out)) || out["otp_sent"] == false ||
+		hasVerificationStep(out["redirect"]) || hasVerificationStep(out["challenge"]) || hasVerificationStep(out["checkpoint"])
 }
 
 // Dispatch, the login flow and Muse membership are separate facts. In
@@ -214,7 +232,7 @@ func validOTPDispatch(out map[string]any) bool {
 	}
 	existing, present := out["has_muse_account"]
 	hasAccount, valid := existing.(bool)
-	if present && !valid {
+	if present && existing != nil && !valid {
 		return false
 	}
 	switch out["registration_state"] {
@@ -223,7 +241,7 @@ func validOTPDispatch(out map[string]any) bool {
 	case nil:
 		// Older replies only supplied routing hints. Without a receipt
 		// they still need to agree before we report a successful send.
-		return flow != nil && (!present || hasAccount == (flow == "login"))
+		return flow != nil && (!present || (valid && hasAccount == (flow == "login")))
 	default:
 		return false
 	}

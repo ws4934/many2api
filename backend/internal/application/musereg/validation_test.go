@@ -54,6 +54,8 @@ func TestUnverifiedRegistrationStopsBeforeSavingOrChangingEmail(t *testing.T) {
 	}{
 		{"contradictory confirmation", "/api/auth/native/confirm-otp", 1, 200, `{"success":false,"registration_state":"completion_required"}`, "muse_confirm_unexpected", "otp_verified"},
 		{"contradictory creation", "/api/auth/native/register-completion", 1, 200, `{"success":false,"auth_meta_session":{"frl_access_token":"fixture"}}`, "muse_register_completion_failed", "created"},
+		{"still pending", "/api/auth/native/register-completion", 1, 200, `{"registration_state":"completion_required","auth_meta_session":{"frl_access_token":"fixture"}}`, "muse_confirm_conflict", "created"},
+		{"business rejection", "/api/auth/native/register-completion", 1, 200, `{"error_code":1,"auth_meta_session":{"frl_access_token":"fixture"}}`, "muse_register_completion_failed", "created"},
 		{"missing access", "/access", 1, 200, "<html>unknown</html>", "muse_access_failed", "terms"},
 		{"unreadable final access", "/access", 2, 200, "{}", "muse_access_failed", "access_rechecked"},
 		{"failed access read", "/access", 2, 503, "", "muse_access_failed", "access_rechecked"},
@@ -61,11 +63,14 @@ func TestUnverifiedRegistrationStopsBeforeSavingOrChangingEmail(t *testing.T) {
 		{"rejected terms", "/api/hatch/accept-tos", 1, 200, `{"success":false,"message":"private-marker"}`, "muse_accept_tos_failed", "terms"},
 		{"missing terms response", "/api/hatch/accept-tos", 1, 200, `{}`, "muse_accept_tos_failed", "terms"},
 		{"terms not confirmed", "/access", 2, 200, `{"resolvedDestination":"main_app","status":{"isTosAccepted":false,"hasHatchAccess":true}}`, "muse_accept_tos_failed", "access_rechecked"},
+		{"terms error code", "/api/hatch/accept-tos", 1, 200, `{"success":true,"error_code":17}`, "muse_accept_tos_failed", "terms"},
 		{"empty session", "/api/session", 1, 200, "{}", "muse_session_failed", "session_ready"},
 		{"stale session", "/api/session", 2, 200, `{"status":"assigned","vm_id":"vm-test"}`, "muse_session_failed", "session_ready"},
+		{"refused wake", "/api/hatch/vm/wake", 1, 200, `{"status":"failed"}`, "muse_session_failed", "session_ready"},
 		{"failed wake", "/api/hatch/vm/wake", 1, 503, "", "muse_session_failed", "session_ready"},
 		{"token HTTP failure", "/api/hatch/token", 1, 503, "", "muse_session_failed", "session_ready"},
 		{"empty token", "/api/hatch/token", 1, 200, `{"token":"  "}`, "muse_session_failed", "session_ready"},
+		{"rejected workspace", "/api/hatch/token", 1, 200, `{"token":"fixture","status":403}`, "muse_session_failed", "session_ready"},
 		{"invite HTML", "/api/hatch/invite", 1, 200, "<html>private-marker</html>", "muse_invite_unavailable", "saved"},
 	}
 	for _, tc := range cases {

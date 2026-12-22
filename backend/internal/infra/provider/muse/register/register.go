@@ -618,8 +618,8 @@ func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, targ
 
 func (r *Registrar) jsonBody(data []byte) map[string]any {
 	var out map[string]any
-	if len(data) > 0 && json.Unmarshal(data, &out) != nil {
-		return map[string]any{}
+	if json.Unmarshal(unframeJSON(data), &out) != nil {
+		return nil
 	}
 	return out
 }
@@ -708,24 +708,10 @@ func (r *Registrar) PrepareRegistration(ctx context.Context, reg *RegistrationSt
 	}
 	log("open_home OK")
 
-	reg.WaterfallID = uuid.NewString()
-	restartResp, restartBody, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/auth/native/restart", "json", []byte("{}"), map[string]string{
-		"X-Hatch-Waterfall-Id": reg.WaterfallID,
-	})
+	savedCount, err := r.restartAuth(ctx, reg, log)
 	if err != nil {
 		return 0, err
 	}
-	if restartResp.StatusCode != http.StatusCreated {
-		return 0, startHTTPError(restartResp, restartBody, "muse_restart_failed")
-	}
-	restartData := r.jsonBody(restartBody)
-	reg.CSRFToken = strField(restartData, "csrf_token")
-	if !validResponse(restartData) || strings.TrimSpace(reg.CSRFToken) == "" {
-		return 0, regErr(http.StatusBadGateway, "muse_restart_invalid", "restart 未返回 csrf_token", false).withResponse(restartResp, restartBody)
-	}
-	savedCount := len(asList(restartData["saved_accounts"]))
-	reg.step("auth_ready")
-	log(fmt.Sprintf("restart OK（saved_accounts=%d）", savedCount))
 	if r.cfg.CaaEnabled {
 		r.caaPageShown(ctx, reg)
 		r.caaFocus(ctx, reg)
@@ -734,6 +720,40 @@ func (r *Registrar) PrepareRegistration(ctx context.Context, reg *RegistrationSt
 	}
 
 	return savedCount, nil
+}
+
+// Registration, review and sign-in use one restart parser. Only a
+// successful, complete response may advance to dispatch.
+func (r *Registrar) restartAuth(ctx context.Context, reg *RegistrationState, log func(string)) (int, error) {
+	reg.WaterfallID = uuid.NewString()
+	resp, body, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/auth/native/restart", "json", []byte("{}"), map[string]string{
+		"X-Hatch-Waterfall-Id": reg.WaterfallID,
+	})
+	if err != nil {
+		return 0, err
+	}
+	out, err := r.nativeReply(resp, body)
+	if err != nil {
+		return 0, err
+	}
+	if resp.StatusCode != http.StatusCreated {
+		return 0, startHTTPError(resp, body, "muse_restart_failed")
+	}
+	token := strField(out, "csrf_token")
+	if !validResponse(out) || strings.TrimSpace(token) == "" {
+		return 0, regErr(http.StatusBadGateway, "muse_restart_invalid", "restart 未返回有效会话", false).withResponse(resp, body)
+	}
+	saved := asList(out["saved_accounts"])
+	if reg.savedLogin {
+		reg.SavedLoginID = savedLoginMatch(saved, reg.Email, reg.FrlAccountID)
+		if reg.SavedLoginID == "" {
+			return 0, regErr(http.StatusConflict, "saved_account_unavailable", "无法唯一匹配已保存账号，请改用邮箱登录", false).withResponse(resp, body)
+		}
+	}
+	reg.CSRFToken = token
+	reg.step("auth_ready")
+	log(fmt.Sprintf("restart OK（saved_accounts=%d）", len(saved)))
+	return len(saved), nil
 }
 
 func (r *Registrar) SendOTP(ctx context.Context, reg *RegistrationState, savedCount int, log func(string)) (*RegisterStartResult, error) {
@@ -750,7 +770,8 @@ func (r *Registrar) SendOTP(ctx context.Context, reg *RegistrationState, savedCo
 
 // Use the same JSON framing for dispatch, confirmation and diagnostics.
 func unframeJSON(data []byte) []byte {
-	return bytes.TrimPrefix(bytes.TrimSpace(data), []byte("for (;;);"))
+	data = bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(data), []byte("\xef\xbb\xbf")))
+	return bytes.TrimSpace(bytes.TrimPrefix(data, []byte("for (;;);")))
 }
 
 func (r *Registrar) sendOTP(ctx context.Context, reg *RegistrationState, log func(string)) (*RegisterStartResult, error) {
@@ -768,15 +789,12 @@ func (r *Registrar) sendOTP(ctx context.Context, reg *RegistrationState, log fun
 	if err != nil {
 		return nil, err
 	}
-	var out map[string]any
-	parsed := json.Unmarshal(unframeJSON(data), &out) == nil
-	if parsed && resp.StatusCode < 500 {
-		if decision := nativeDecision(out); decision != nil {
-			return nil, decision.withResponse(resp, data)
-		}
-		if out["otp_sent"] == false || out["success"] == false {
-			return nil, regErr(http.StatusForbidden, "muse_dispatch_rejected", "Muse 未接受发码请求", false).withResponse(resp, data)
-		}
+	out, err := r.nativeReply(resp, data)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 500 && (out["otp_sent"] == false || out["success"] == false) {
+		return nil, regErr(http.StatusForbidden, "muse_dispatch_rejected", "Muse 未接受发码请求", false).withResponse(resp, data)
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return nil, startHTTPError(resp, data, "muse_send_otp_failed")
@@ -784,7 +802,7 @@ func (r *Registrar) sendOTP(ctx context.Context, reg *RegistrationState, log fun
 	confirmed := validOTPDispatch(out)
 	pending := !confirmed && resp.StatusCode == http.StatusCreated &&
 		reg.EmailProvider == "manual" && reg.SavedLoginID == "" && manualOTPReceipt(out)
-	if !parsed || (!confirmed && !pending) || (reg.SavedLoginID != "" && out["flow"] == "register") {
+	if (!confirmed && !pending) || (reg.SavedLoginID != "" && out["flow"] == "register") {
 		return nil, regErr(http.StatusBadGateway, "muse_send_otp_failed", "上游未确认验证码已发送", false).withResponse(resp, data)
 	}
 	result := &RegisterStartResult{
@@ -866,6 +884,10 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	if err != nil {
 		return nil, err
 	}
+	completionData, err := r.nativeReply(resp, data)
+	if err != nil {
+		return nil, err
+	}
 	if resp.StatusCode != http.StatusOK {
 		switch resp.StatusCode {
 		case http.StatusForbidden:
@@ -876,9 +898,8 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 			return nil, regErr(resp.StatusCode, "muse_register_completion_failed", "上游请求未成功", false).withResponse(resp, data)
 		}
 	}
-	completionData := r.jsonBody(data)
-	if decision := nativeDecision(completionData); decision != nil {
-		return nil, decision.withResponse(resp, data)
+	if sessionConflict(completionData) {
+		return nil, regErr(http.StatusConflict, "muse_confirm_conflict", "创建结果与下一步状态冲突", false).withResponse(resp, data)
 	}
 	session := asMap(completionData["auth_meta_session"])
 	if !validResponse(completionData) || !validResponse(session) {
@@ -1107,7 +1128,10 @@ func (r *Registrar) acceptTOS(ctx context.Context, reg *RegistrationState, log f
 	if err != nil {
 		return err
 	}
-	reply := r.jsonBody(data)
+	reply, err := r.nativeReply(resp, data)
+	if err != nil {
+		return err
+	}
 	if resp.StatusCode != http.StatusOK || !validResponse(reply) || !boolField(reply, "success") {
 		return regErr(http.StatusBadGateway, "muse_accept_tos_failed", "未能确认服务条款", false).withResponse(resp, data)
 	}
@@ -1135,7 +1159,7 @@ func (r *Registrar) redeemMany(ctx context.Context, reg *RegistrationState, code
 			continue
 		}
 		payload := r.jsonBody(data)
-		if resp.StatusCode == http.StatusOK && boolField(payload, "success") {
+		if resp.StatusCode == http.StatusOK && validResponse(payload) && boolField(payload, "success") {
 			reason := strField(payload, "redemptionStatus")
 			if reason == "" {
 				reason = "redeemed"
@@ -1172,7 +1196,11 @@ func (r *Registrar) scratchInvite(ctx context.Context, reg *RegistrationState, l
 	if err != nil || resp.StatusCode != http.StatusOK {
 		return nil
 	}
-	return r.jsonBody(data)
+	info := r.jsonBody(data)
+	if !validResponse(info) {
+		return nil
+	}
+	return info
 }
 
 func asMap(v any) map[string]any {

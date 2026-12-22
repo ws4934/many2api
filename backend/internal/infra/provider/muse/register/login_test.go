@@ -207,6 +207,9 @@ func TestSavedLoginRequiresOneMatchingAccount(t *testing.T) {
 		{[]any{entry("foreign", "other@example.org", "other")}, ""},
 		{[]any{entry("conflict", email, "other")}, ""},
 		{[]any{entry("unidentified", "", "")}, ""},
+		{[]any{map[string]any{"account_cuid": "known", "contact": email}}, "known"},
+		{[]any{map[string]any{"account_cuid": "masked", "contact": "e***@example.org", "masked_contact": "e***@example.org"}}, ""},
+		{[]any{map[string]any{"account_cuid": "other", "contact": "other@example.org", "email": email, "frl_account_id": "owner"}}, ""},
 		{[]any{good, entry("duplicate", email, "owner")}, ""},
 		{[]any{entry("other", "other@example.org", "other"), good}, "known"},
 	} {

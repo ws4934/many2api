@@ -9,8 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/uuid"
-
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/infra/security"
 )
@@ -44,6 +42,15 @@ func savedLoginMatch(items []any, email, accountID string) string {
 		data := asMap(item)
 		id := strings.TrimSpace(strField(data, "account_cuid"))
 		address := strings.TrimSpace(strField(data, "email"))
+		// Some saved accounts use contact instead of email. The captured
+		// contact and masked_contact can both be masked; neither is a match.
+		contact := strings.TrimSpace(strField(data, "contact"))
+		if strings.Contains(contact, "@") && !strings.Contains(contact, "*") {
+			if address != "" && !strings.EqualFold(address, contact) {
+				continue
+			}
+			address = contact
+		}
 		frl := strings.TrimSpace(strField(data, "frl_account_id"))
 		if id == "" || !validResponse(data) {
 			continue
@@ -86,33 +93,7 @@ func (r *Registrar) PrepareLogin(ctx context.Context, reg *RegistrationState, em
 	}
 	log("open_home OK")
 
-	reg.WaterfallID = uuid.NewString()
-	restartResp, restartBody, err := r.do(ctx, reg, http.MethodPost, r.siteURL+"/api/auth/native/restart", "json", []byte("{}"), map[string]string{
-		"X-Hatch-Waterfall-Id": reg.WaterfallID,
-	})
-	if err != nil {
-		return 0, err
-	}
-	if restartResp.StatusCode != http.StatusCreated {
-		return 0, regErr(restartResp.StatusCode, "muse_restart_failed", "上游请求未成功", false).withResponse(restartResp, restartBody)
-	}
-	restartData := r.jsonBody(restartBody)
-	reg.CSRFToken = strField(restartData, "csrf_token")
-	if !validResponse(restartData) || strings.TrimSpace(reg.CSRFToken) == "" {
-		return 0, regErr(http.StatusBadGateway, "muse_restart_invalid", "restart 未返回 csrf_token", false).withResponse(restartResp, restartBody)
-	}
-	saved := asList(restartData["saved_accounts"])
-	if reg.savedLogin {
-		reg.SavedLoginID = savedLoginMatch(saved, reg.Email, reg.FrlAccountID)
-		if reg.SavedLoginID == "" {
-			return 0, regErr(http.StatusConflict, "saved_account_unavailable", "无法唯一匹配已保存账号，请改用邮箱登录", false).withResponse(restartResp, restartBody)
-		}
-	}
-	reg.step("auth_ready")
-	savedCount := len(saved)
-	log(fmt.Sprintf("restart OK（saved_accounts=%d）", savedCount))
-
-	return savedCount, nil
+	return r.restartAuth(ctx, reg, log)
 }
 
 func hasVerificationStep(value any) bool {
@@ -124,13 +105,27 @@ func hasVerificationStep(value any) bool {
 	}
 }
 
+// Decode business decisions the same way at every native step. A
+// gateway or server failure is not a verdict on the code or account.
+func (r *Registrar) nativeReply(resp *http.Response, data []byte) (map[string]any, error) {
+	out := r.jsonBody(data)
+	if resp.StatusCode < http.StatusInternalServerError {
+		if decision := nativeDecision(out); decision != nil {
+			return nil, decision.withResponse(resp, data)
+		}
+	}
+	return out, nil
+}
+
 // Interpret only explicit native decisions. A malformed response or a generic
 // HTTP error isn't proof that an account was refused or needs verification.
 func nativeDecision(out map[string]any) *RegistrationError {
 	if hasVerificationStep(out["challenge"]) || hasVerificationStep(out["checkpoint"]) {
 		return regErr(http.StatusConflict, "muse_confirm_challenge", "需要额外验证", false)
 	}
-	switch strings.ToLower(strField(out, "registration_state")) {
+	switch strings.ToLower(strings.TrimSpace(strField(out, "registration_state"))) {
+	case "checkpoint_required", "challenge_required", "verification_required":
+		return regErr(http.StatusConflict, "muse_confirm_challenge", "需要额外验证", false)
 	case "blocked", "denied", "rejected":
 		return regErr(http.StatusForbidden, "muse_request_blocked", "Muse 拒绝了请求", false)
 	}
@@ -152,12 +147,12 @@ func (r *Registrar) confirmOTP(ctx context.Context, reg *RegistrationState, code
 	if err != nil {
 		return nil, err
 	}
-	out := r.jsonBody(unframeJSON(data))
-	if out["type"] == "invalidCode" {
-		return nil, regErr(http.StatusBadRequest, "otp_invalid", "验证码无效或已过期", false).withResponse(resp, data)
+	out, err := r.nativeReply(resp, data)
+	if err != nil {
+		return nil, err
 	}
-	if decision := nativeDecision(out); decision != nil && resp.StatusCode < 500 {
-		return nil, decision.withResponse(resp, data)
+	if resp.StatusCode < 500 && out["type"] == "invalidCode" {
+		return nil, regErr(http.StatusBadRequest, "otp_invalid", "验证码无效或已过期", false).withResponse(resp, data)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, startHTTPError(resp, data, "muse_confirm_otp_failed")
@@ -211,6 +206,19 @@ func (r *Registrar) ConfirmLogin(ctx context.Context, reg *RegistrationState, co
 	return r.FinishLogin(ctx, reg, log)
 }
 
+// A pending step and a completed authenticated session cannot both be
+// authoritative. Do not infer account ownership from either in that case.
+func sessionConflict(out map[string]any) bool {
+	if out["auth_meta_session"] == nil {
+		return false
+	}
+	switch out["registration_state"] {
+	case "completion_required", "account_selection_required", "otp_sent":
+		return true
+	}
+	return false
+}
+
 // A registration may first learn that the address already exists at OTP
 // confirmation. Keep the verified session without bootstrapping it yet.
 func (reg *RegistrationState) captureLogin(confirmData map[string]any) *RegistrationError {
@@ -218,7 +226,7 @@ func (reg *RegistrationState) captureLogin(confirmData map[string]any) *Registra
 	if !validResponse(session) {
 		return regErr(http.StatusBadGateway, "muse_confirm_unexpected", "登录确认结果无效", false)
 	}
-	if confirmData["registration_state"] == "completion_required" {
+	if sessionConflict(confirmData) {
 		return regErr(http.StatusConflict, "muse_confirm_conflict", "登录会话与注册状态冲突", false)
 	}
 	token := strings.TrimSpace(strField(session, "frl_access_token"))

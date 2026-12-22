@@ -242,6 +242,8 @@ func TestReviewSettlesFromConfirmation(t *testing.T) {
 	}{
 		{"registration required", `{"registration_state":"completion_required","auth_meta_session":null}`, "account_not_found", true},
 		{"rejected", `{"success":false,"registration_state":"completion_required"}`, "muse_confirm_unexpected", false},
+		{"business error", `{"error_code":11,"registration_state":"completion_required"}`, "muse_confirm_unexpected", false},
+		{"conflicting status", `{"status":"failed","registration_state":"completion_required"}`, "muse_confirm_unexpected", false},
 		{"existing", `{"has_muse_account":true,"registration_state":"completion_required"}`, "muse_confirm_unexpected", false},
 		{"partial", `{"registration_state":"completion_required","auth_meta_session":{}}`, "muse_confirm_unexpected", false},
 		{"malformed", `{}`, "muse_confirm_unexpected", false},
