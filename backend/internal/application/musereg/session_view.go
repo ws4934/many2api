@@ -181,7 +181,9 @@ var errorMessages = map[string]string{
 	"account_save_failed":        "本地账号保存失败，请先核对账号状态，不要重复提交",
 	"muse_resend_failed":         "未能确认验证码是否重发，请先核对邮箱",
 	"muse_registration_failed":   "未能完成注册，请先核对账号状态",
-	"muse_disclosure_missing":    "无法读取当前条款内容或版本，未提交确认",
+	"muse_disclosure_http":       "读取 Muse 服务条款失败，未提交确认",
+	"muse_disclosure_redirect":   "Muse 跳转到了其他页面，未提交条款。请查看原始响应中的页面路径",
+	"muse_disclosure_missing":    "未能从 Muse 页面确认条款内容和版本，未提交确认",
 	"muse_accept_tos_failed":     "Muse 未确认接受条款，已停止初始化",
 	"muse_access_failed":         "无法确认产品访问状态，未保存账号或换绑邮箱",
 	"muse_workspace_retryable":   "Muse 工作区暂时不可用，请稍后登录复查。未更新账号凭据。",
@@ -206,7 +208,7 @@ func (p *sessionPayload) stripPrivateData() {
 	accessReceipt := false
 	if p.Status == "done" && (p.Kind == "login" || p.Kind == "register") && p.Upstream.HTTPStatus() == 200 {
 		switch p.Upstream.Source {
-		case "GET /access", "GET /":
+		case "GET /access", "GET /", "GET /access/disclosure", "GET /access/terms":
 			accessReceipt = true
 		case "GET /api/session":
 			accessReceipt = p.Result != nil && p.AccountID != 0

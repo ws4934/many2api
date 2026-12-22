@@ -69,9 +69,6 @@ func (r *Registrar) checkRegistrationAccess(ctx context.Context, reg *Registrati
 		// current first-party disclosure authorizes the terms step.
 		if !page.disclosure || !reg.hasDisclosure() {
 			if _, err := r.setupPage(ctx, reg); err != nil {
-				if problem, ok := err.(*RegistrationError); ok && problem.Code == "muse_disclosure_missing" && problem.Upstream.HTTPStatus() == http.StatusOK {
-					return page.apply(reg, false)
-				}
 				return err
 			}
 		}

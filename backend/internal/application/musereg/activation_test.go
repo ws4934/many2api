@@ -38,6 +38,9 @@ func TestLoginInitialization(t *testing.T) {
 		{"gated", "waitlist", "", 0, 0},
 		{"verification", "checkpoint", "", 0, 0},
 		{"incomplete disclosure", "failed", "muse_disclosure_missing", 0, 0},
+		{"terms query HTTP error", "failed", "muse_disclosure_http", 0, 0},
+		{"terms query unexpected redirect", "failed", "muse_disclosure_redirect", 0, 0},
+		{"terms query incomplete", "failed", "muse_disclosure_missing", 0, 0},
 		{"rejected terms", "failed", "muse_accept_tos_failed", 1, 0},
 		{"unchanged terms", "failed", "muse_accept_tos_failed", 1, 0},
 		{"waitlisted after terms", "waitlist", "", 1, 0},
@@ -68,6 +71,18 @@ func TestLoginInitialization(t *testing.T) {
 					}
 				case "/access/disclosure":
 					disclosures.Add(1)
+					switch tc.name {
+					case "terms query HTTP error":
+						w.WriteHeader(503)
+						io.WriteString(w, `{"error":{"code":"TEMPORARY","message":"Unavailable"}}`)
+						return true
+					case "terms query unexpected redirect":
+						http.Redirect(w, r, "/access/connections-agreement", 302)
+						return true
+					case "terms query incomplete":
+						io.WriteString(w, `{"disclosureVersion":"different_version"}`)
+						return true
+					}
 					if strings.HasPrefix(tc.name, "disclosure ") {
 						http.Redirect(w, r, "/access", http.StatusFound)
 					} else if tc.name == "incomplete disclosure" {
@@ -75,7 +90,13 @@ func TestLoginInitialization(t *testing.T) {
 					} else {
 						io.WriteString(w, disclosure)
 					}
+				case "/access/connections-agreement":
+					io.WriteString(w, "<html>separate agreement</html>")
 				case "/access":
+					if strings.HasPrefix(tc.name, "terms query ") {
+						io.WriteString(w, "<html>loading</html>")
+						return true
+					}
 					if strings.HasPrefix(tc.name, "disclosure ") {
 						switch {
 						case disclosures.Load() == 0:
@@ -145,6 +166,14 @@ func TestLoginInitialization(t *testing.T) {
 					return false
 				case "/api/session":
 					read := lookups.Add(1)
+					if tc.name == "terms query HTTP error" {
+						io.WriteString(w, unavailable)
+						return true
+					}
+					if strings.HasPrefix(tc.name, "terms query ") {
+						io.WriteString(w, `{"status":"none"}`)
+						return true
+					}
 					if tc.name == "explicit unavailable" {
 						io.WriteString(w, `{"status":"unavailable","vm_resolution_issue":{"kind":"explicit_unavailable"}}`)
 						return true
@@ -200,6 +229,25 @@ func TestLoginInitialization(t *testing.T) {
 			if tc.name == "empty before and after" && (row.Upstream == nil || row.Upstream.Source != "GET /api/session") {
 				t.Error("missing final session receipt")
 			}
+			if strings.HasPrefix(tc.name, "terms query ") {
+				if row.Upstream == nil || v.Upstream == nil || *row.Upstream != *v.Upstream {
+					t.Fatal("missing setup response in task or history")
+				}
+				switch tc.name {
+				case "terms query HTTP error":
+					if row.Upstream.Source != "GET /access/disclosure" || row.Upstream.Status != 503 || !strings.Contains(row.Upstream.Body, "TEMPORARY") || !strings.Contains(v.ErrorMessage, "503") {
+						t.Error("returned an earlier VM lookup instead of the HTTP error")
+					}
+				case "terms query unexpected redirect":
+					if row.Upstream.Source != "GET /access/connections-agreement" || row.Upstream.Format != "html" || row.Upstream.Body != "" {
+						t.Error("expected the final document route without the HTML body")
+					}
+				case "terms query incomplete":
+					if row.Upstream.Source != "GET /access/disclosure" || !strings.Contains(row.Upstream.Body, "different_version") {
+						t.Error("discarded the incomplete disclosure")
+					}
+				}
+			}
 			if tc.name == "rejected terms" && (row.Upstream == nil || row.Upstream.Source != "POST /api/hatch/accept-tos") {
 				t.Error("missing failed terms response")
 			}
@@ -218,7 +266,7 @@ func TestFreshRegistrationInitialization(t *testing.T) {
 		{"empty both", "shell", "shell", "", 1, 1},
 		{"disclosure redirect", "disclosure", "granted", "", 1, 1},
 		{"terms already accepted", "granted", "granted", "", 0, 1},
-		{"no disclosure", "shell", "granted", "muse_access_failed", 0, 0},
+		{"no disclosure", "shell", "granted", "muse_disclosure_missing", 0, 0},
 		{"unconfirmed after terms", "activation", "shell", "muse_workspace_unavailable", 1, 0},
 		{"missing after wake", "activation", "shell", "muse_session_failed", 1, 1},
 	} {
@@ -335,7 +383,7 @@ func TestGmailReviewResumesInterruptedSetup(t *testing.T) {
 	})
 	first, _ := awaitRegistration(t, s, StartInput{})
 	pool, err := s.ListEmailPool(ctx, "gmail")
-	if err != nil || len(pool) != 1 || first.ErrorCode != "muse_access_failed" || creates.Load() != 1 || terms.Load() != 0 {
+	if err != nil || len(pool) != 1 || first.ErrorCode != "muse_disclosure_missing" || creates.Load() != 1 || terms.Load() != 0 {
 		t.Fatal("lost setup precondition", first.ErrorCode, err)
 	}
 	review.Store(true)

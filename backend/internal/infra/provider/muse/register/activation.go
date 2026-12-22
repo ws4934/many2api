@@ -72,9 +72,11 @@ func (r *Registrar) setupPage(ctx context.Context, reg *RegistrationState) (acce
 	if err != nil {
 		return accessDocument{}, err
 	}
-	missing := regErr(http.StatusBadGateway, "muse_disclosure_missing", "未能确认当前条款内容和版本", false)
-	if resp.StatusCode != http.StatusOK || !(r.isDisclosurePage(resp.Request) || r.isAccessPage(resp.Request)) {
-		return accessDocument{}, missing.withResponse(resp, body)
+	if resp.StatusCode != http.StatusOK {
+		return accessDocument{}, regErr(http.StatusBadGateway, "muse_disclosure_http", "读取服务条款失败", false).withResponse(resp, body)
+	}
+	if !r.isDisclosurePage(resp.Request) && !r.isAccessPage(resp.Request) {
+		return accessDocument{}, regErr(http.StatusBadGateway, "muse_disclosure_redirect", "未到达服务条款页", false).withResponse(resp, body)
 	}
 	page := r.accessDocument(reg, resp, body)
 	if page.needsTerms() && reg.hasDisclosure() {
@@ -83,13 +85,13 @@ func (r *Registrar) setupPage(ctx context.Context, reg *RegistrationState) (acce
 	if reg.Existing && !page.needsTerms() && validAccessSnapshot(strings.ToLower(strings.TrimSpace(page.destination)), page.status) {
 		return page, nil
 	}
-	return accessDocument{}, missing.withReceipt(page.receipt)
+	return accessDocument{}, regErr(http.StatusBadGateway, "muse_disclosure_missing", "未能确认当前条款内容和版本", false).withReceipt(page.receipt)
 }
 
 func (r *Registrar) resolveLogin(ctx context.Context, reg *RegistrationState, page accessDocument, log func(string)) error {
 	// An authenticated workspace is sufficient when the page is only a
 	// shell. A transient lookup alone is not evidence of unaccepted terms.
-	var unresolved *RegistrationError
+	readTerms := page.needsTerms() && !reg.hasDisclosure()
 	if !page.disclosure && page.emptyPage() {
 		reg.step("access_unavailable")
 		receipt, err := r.verifiedWorkspace(ctx, reg, "")
@@ -98,20 +100,19 @@ func (r *Registrar) resolveLogin(ctx context.Context, reg *RegistrationState, pa
 			reg.step("session_ready")
 			return nil
 		}
+		var unresolved *RegistrationError
 		if !errors.As(err, &unresolved) || (unresolved.Code != "muse_workspace_retryable" && unresolved.Code != "muse_workspace_missing") {
 			return err
 		}
+		readTerms = true
 	}
 
-	if unresolved != nil || (page.needsTerms() && !reg.hasDisclosure()) {
+	if readTerms {
 		var err error
 		page, err = r.setupPage(ctx, reg)
 		if err != nil {
-			// Preserve the workspace diagnosis if there is no onboarding form.
-			var cause *RegistrationError
-			if unresolved != nil && errors.As(err, &cause) && cause.Code == "muse_disclosure_missing" {
-				return unresolved
-			}
+			// The last failed request is now the setup lookup, not the
+			// earlier workspace read which prompted it.
 			return err
 		}
 	}

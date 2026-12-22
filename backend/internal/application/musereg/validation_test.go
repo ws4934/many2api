@@ -56,7 +56,7 @@ func TestUnverifiedRegistrationStopsBeforeSavingOrChangingEmail(t *testing.T) {
 		{"contradictory creation", "/api/auth/native/register-completion", 1, 200, `{"success":false,"auth_meta_session":{"frl_access_token":"fixture"}}`, "muse_register_completion_failed", "created"},
 		{"still pending", "/api/auth/native/register-completion", 1, 200, `{"registration_state":"completion_required","auth_meta_session":{"frl_access_token":"fixture"}}`, "muse_confirm_conflict", "created"},
 		{"business rejection", "/api/auth/native/register-completion", 1, 200, `{"error_code":1,"auth_meta_session":{"frl_access_token":"fixture"}}`, "muse_register_completion_failed", "created"},
-		{"missing access", "/access", 1, 200, "<html>unknown</html>", "muse_access_failed", "terms"},
+		{"missing access and disclosure", "/access", 1, 200, "<html>unknown</html>", "muse_disclosure_missing", "terms"},
 		{"unreadable final access", "/access", 2, 200, "{}", "muse_access_failed", "access_rechecked"},
 		{"failed access read", "/access", 2, 503, "", "muse_access_failed", "access_rechecked"},
 		{"contradictory access", "/access", 2, 200, `{"resolvedDestination":"product","status":{"hasHatchAccess":false}}`, "muse_access_failed", "access_rechecked"},
