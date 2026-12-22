@@ -27,6 +27,10 @@ var eventLabels = map[string]string{
 	"checking_target":      "核对新旧邮箱的验证状态",
 	"target_verified":      "已确认新邮箱",
 	"removing_original":    "请求移除原邮箱",
+	"removal_acknowledged": "账号中心已确认本次移除请求",
+	"binding_by_receipt":   "账号中心会话已结束，按已验证的新邮箱和移除回执同步",
+	"checking_again":       "等待绑定状态更新，再次读取邮箱列表",
+	"binding_review":       "新邮箱已验证，最终绑定状态待核对",
 	"checking_final":       "复核最终绑定列表",
 	"original_removed":     "已确认原邮箱移除",
 	"binding_verified":     "已核实邮箱绑定",
@@ -230,10 +234,31 @@ func (p *sessionPayload) recordEvent() {
 	}
 }
 
+// Older sessions have the same persisted steps. Only a failed final read
+// needs reconciliation; preserve explicit rejections and local save errors.
+func (p *sessionPayload) bindingReview() bool {
+	if p.Kind != "rebind" || p.Status != "failed" {
+		return false
+	}
+	for i := len(p.Events) - 1; i >= 0; i-- {
+		switch p.Events[i].State {
+		case "binding_verified":
+			return false
+		case "checking_final":
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) SessionView {
+	bindingReview := p.bindingReview()
 	logs := make([]string, 0, len(p.Events))
 	for _, event := range p.Events {
 		state := event.State
+		if state == "failed" && bindingReview {
+			state = "binding_review"
+		}
 		if state == "failed" && p.ErrorCode == "account_not_found" {
 			state = "account_not_found"
 		}
@@ -254,7 +279,7 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 		timing.ObservedAt = s.now().UnixMilli()
 		startup = &timing
 	}
-	return SessionView{Startup: startup, Upstream: p.Upstream, ManualReason: manualReasons[p.ManualReason], ManualFallback: p.ManualFallback && p.Status == "awaiting_otp", RegistrationResult: p.RegistrationResult, MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
+	return SessionView{BindingReview: bindingReview, Startup: startup, Upstream: p.Upstream, ManualReason: manualReasons[p.ManualReason], ManualFallback: p.ManualFallback && p.Status == "awaiting_otp", RegistrationResult: p.RegistrationResult, MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
 		SessionID: session.ID, Kind: p.Kind, AccountID: p.AccountID, State: p.Status,
 		Email: p.Reg.Email, Mailbox: p.Reg.Mailbox, EmailProvider: p.EmailProvider,
 		ExpiresAt: session.ExpiresAt, Logs: logs, Result: p.Result,

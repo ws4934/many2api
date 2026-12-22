@@ -263,6 +263,11 @@ func centerIncomplete() *RegistrationError {
 // Never let an explicit rejection enter the incomplete-response recovery path.
 // Only a missing result can be reconciled by a separate, complete contact read.
 func centerResponseFailure(out map[string]any) *RegistrationError {
+	// A settings session can end after a contact change. The next request
+	// may return HTTP 200 with only a redirect, not a contact snapshot.
+	if len(out) == 1 && strField(out, "redirect") == "/" {
+		return centerLoginRequired()
+	}
 	rejected := regErr(http.StatusBadRequest, "accountscenter_rejected", "账号中心拒绝了请求", false)
 	if out["error"] != nil || (out["success"] != nil && !boolField(out, "success")) {
 		return rejected
@@ -359,6 +364,10 @@ func incompleteResponse(err error) bool {
 // Prefer the root view. A complete management snapshot can stand in for
 // an absent/partial root; never combine fragments to infer a deletion.
 func (r *Registrar) FetchContactPoints(ctx context.Context, reg *RegistrationState) ([]map[string]any, error) {
+	return r.fetchContactPoints(ctx, reg, false)
+}
+
+func (r *Registrar) fetchContactPoints(ctx context.Context, reg *RegistrationState, afterRemoval bool) ([]map[string]any, error) {
 	if _, err := r.accountsCenterGraphQL(ctx, reg, "FXAccountsCenterAccountOverviewContactPointsRouteResolverQuery", "9538267436210418", map[string]any{"id": "CONTACT_POINT"}, ""); err != nil && !incompleteResponse(err) {
 		return nil, err
 	}
@@ -369,6 +378,14 @@ func (r *Registrar) FetchContactPoints(ctx context.Context, reg *RegistrationSta
 	}
 	root, rootErr := r.accountsCenterGraphQL(ctx, reg, "FXAccountsCenterUnifiedContactPointRootQuery", "26526896596904983", params, "")
 	if rootErr != nil && !incompleteResponse(rootErr) {
+		// Do not discard a complete management snapshot if the session
+		// expired between the two reads. It may contradict the receipt.
+		var failure *RegistrationError
+		if afterRemoval && errors.As(rootErr, &failure) && failure.Code == "accountscenter_login_required" {
+			if points := extractContactPoints(manage); points != nil {
+				return points, nil
+			}
+		}
 		return nil, rootErr
 	}
 	for _, snapshot := range []map[string]any{root, manage} {
@@ -582,32 +599,84 @@ func (r *Registrar) CompleteRebind(ctx context.Context, reg *RegistrationState, 
 		return &RebindResult{OldEmail: acs.OldEmail, NewEmail: acs.NewEmail, BoundEmail: acs.NewEmail, ContactPoints: before}, nil
 	}
 	reg.step("removing_original")
+	mutationID := "mutation_id_" + strconv.FormatInt(time.Now().UnixMilli(), 10)
 	del, err := r.accountsCenterGraphQL(ctx, reg, "FXAccountsCenterUnifiedDeleteContactPointMutation", "9412959315500210", map[string]any{
 		"contact_point_id": contactPointID(acs.OldEmail), "contact_point_type": "EMAIL",
-		"client_mutation_id": "mutation_id_" + strconv.FormatInt(time.Now().UnixMilli(), 10),
+		"client_mutation_id": mutationID,
 		"family_device_id":   "device_id_fetch_datr",
 	}, "")
+	const operation = "xfb_delete_feta_contact_point"
 	if err == nil {
-		err = mutationFailure(del, "xfb_delete_feta_contact_point", "accountscenter_delete_failed")
+		err = mutationFailure(del, operation, "accountscenter_delete_failed")
 	}
 	if err != nil && !incompleteResponse(err) {
 		return nil, err
 	}
-	deleteErr := err
+	result := asMap(asMap(del["data"])[operation])
+	echo := strField(result, "client_mutation_id")
+	if err == nil {
+		switch result["error_code"] {
+		case nil, "", float64(0), "0":
+		default:
+			return nil, regErr(http.StatusBadRequest, "accountscenter_delete_failed", "账号中心未确认移除原邮箱", false).withJSON(result)
+		}
+		if echo != "" && echo != mutationID {
+			return nil, centerIncomplete().withJSON(result)
+		}
+	}
+	// Only a positive acknowledgement correlated to this exact removal
+	// can stand in for a final read that lost its authenticated session.
+	// The previous complete snapshot proved both emails were confirmed.
+	receipt := err == nil && echo == mutationID
+	if receipt {
+		reg.step("removal_acknowledged")
+	}
 	reg.step("checking_final")
-	points, err := r.FetchContactPoints(ctx, reg)
+	points, err := r.finalBindings(ctx, reg, receipt)
 	if err != nil {
 		return nil, err
 	}
-	if !contactMatches(points, acs.NewEmail, true) || contactMatches(points, acs.OldEmail, false) {
-		if deleteErr != nil {
-			return nil, deleteErr
-		}
-		return nil, contactMismatch()
-	}
 	reg.step("original_removed")
-	log("delete old contact point OK（" + acs.OldEmail + "）")
+	log("delete old contact point OK")
 	reg.step("binding_verified")
 	bound := acs.NewEmail
 	return &RebindResult{OldEmail: acs.OldEmail, NewEmail: acs.NewEmail, BoundEmail: bound, ContactPoints: points}, nil
+}
+
+// Never repeat an OTP or a contact mutation. Like the reference client's
+// contact_points / bound_email reads, allow a second read for a stale list.
+// A conflicting snapshot always overrides receipt-only recovery.
+func (r *Registrar) finalBindings(ctx context.Context, reg *RegistrationState, receipt bool) ([]map[string]any, error) {
+	acs := reg.ACS
+	for attempt := 0; ; attempt++ {
+		points, err := r.fetchContactPoints(ctx, reg, true)
+		if err == nil {
+			if contactMatches(points, acs.NewEmail, true) && !contactMatches(points, acs.OldEmail, false) {
+				return points, nil
+			}
+			receipt = false
+			if attempt > 0 {
+				return nil, contactMismatch()
+			}
+		} else {
+			var failure *RegistrationError
+			if !errors.As(err, &failure) {
+				return nil, err
+			}
+			if receipt && failure.Code == "accountscenter_login_required" {
+				reg.step("binding_by_receipt")
+				return nil, nil
+			}
+			if attempt > 0 || !incompleteResponse(err) || failure.Upstream == nil {
+				return nil, err
+			}
+			receipt = false
+		}
+		reg.step("checking_again")
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
 }

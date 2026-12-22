@@ -160,6 +160,7 @@ type ResultView struct {
 }
 
 type SessionView struct {
+	BindingReview      bool                           `json:"bindingReview,omitempty"`
 	Startup            *StartupTiming                 `json:"startup,omitempty"`
 	Upstream           *museregister.UpstreamResponse `json:"upstream,omitempty"`
 	ManualReason       string                         `json:"manualReason,omitempty"`

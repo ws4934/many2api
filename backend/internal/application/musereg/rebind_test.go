@@ -1,6 +1,7 @@
 package musereg
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -208,7 +209,7 @@ func TestSyncVerifiedBindingAfterLostFinalRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, err = s.SubmitOTP(ctx, v.SessionID, 1, "123456")
-	if err != nil || v.State != "failed" || v.ErrorCode != "accountscenter_incomplete" {
+	if err != nil || v.State != "failed" || !v.BindingReview || v.ErrorCode != "accountscenter_incomplete" {
 		t.Fatal(v, err)
 	}
 	if _, err = s.SyncBinding(ctx, id, "selected@gmail.com", "new@example.org"); err == nil {
@@ -277,5 +278,133 @@ func TestMissingRebindAccount(t *testing.T) {
 		if !errors.As(err, &failure) || failure.code != "rebind_account_missing" || failure.upstream != nil || failure.Error() == "" {
 			t.Fatal("missing local account misclassified", err)
 		}
+	}
+}
+
+// The captured successful removal echoes its request ID. The following
+// GraphQL request can already be a JSON redirect to the homepage.
+func TestRebindFinalRead(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		wantOK, review bool
+	}{
+		{"redirect-after-receipt", true, false},
+		{"login-expired", true, false},
+		{"delayed-list", true, false},
+		{"partial-then-complete", true, false},
+		{"missing-receipt", false, true},
+		{"failed-receipt", false, false},
+		{"error-code", false, false},
+		{"stale-then-expired", false, true},
+		{"different-receipt", false, false},
+		{"contradictory-list", false, true},
+		{"conflicting-manage", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var deletes, verifies, reads atomic.Int32
+			s, adds := accountFlowFixture(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != "/ac/api/graphql/" {
+					return false
+				}
+				op := r.FormValue("fb_api_req_friendly_name")
+				switch op {
+				case "FXAccountsCenterUnifiedVerifyContactPointMutation":
+					verifies.Add(1)
+				case "FXAccountsCenterUnifiedDeleteContactPointMutation":
+					deletes.Add(1)
+					var input struct {
+						ID string `json:"client_mutation_id"`
+					}
+					if json.Unmarshal([]byte(r.FormValue("variables")), &input) != nil || input.ID == "" {
+						t.Error("missing mutation ID")
+					}
+					if tc.name == "different-receipt" {
+						input.ID = "unrelated"
+					}
+					if tc.name == "missing-receipt" {
+						io.WriteString(w, `{"data":null}`)
+						return true
+					}
+					receipt := map[string]any{"client_mutation_id": input.ID, "success": tc.name != "failed-receipt", "error_code": nil, "error_text": ""}
+					if tc.name == "error-code" {
+						receipt["error_code"] = 42
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"xfb_delete_feta_contact_point": receipt}})
+					return true
+				}
+				if deletes.Load() == 0 {
+					return false
+				}
+				both := `{"data":{"fxcal_settings":{"node":{"all_contact_points":[{"contact_point_type":"EMAIL","normalized_contact_point":"selected@gmail.com","contact_point_status":"CONFIRMED"},{"contact_point_type":"EMAIL","normalized_contact_point":"new@example.org","contact_point_status":"CONFIRMED"}]}}}}`
+				switch tc.name {
+				case "delayed-list", "contradictory-list", "partial-then-complete", "stale-then-expired":
+					if op != "FXAccountsCenterUnifiedContactPointRootQuery" {
+						return false
+					}
+					n := reads.Add(1)
+					if n > 1 && tc.name == "stale-then-expired" {
+						w.WriteHeader(401)
+					} else if n > 1 && tc.name != "contradictory-list" {
+						io.WriteString(w, `{"data":{"fxcal_settings":{"node":{"all_contact_points":[{"contact_point_type":"EMAIL","normalized_contact_point":"new@example.org","contact_point_status":"CONFIRMED"}]}}}}`)
+					} else if tc.name == "partial-then-complete" {
+						io.WriteString(w, `{"data":null,"errors":[{"message":"Incomplete result"}]}`)
+					} else {
+						io.WriteString(w, both)
+					}
+				case "login-expired":
+					w.WriteHeader(401)
+				case "conflicting-manage":
+					if op == "FXAccountsCenterUnifiedContactPointManageDefaultQuery" {
+						io.WriteString(w, both)
+					} else if op == "FXAccountsCenterUnifiedContactPointRootQuery" {
+						io.WriteString(w, `{"redirect":"/"}`)
+					} else {
+						io.WriteString(w, `{"data":{}}`)
+					}
+				default:
+					io.WriteString(w, `{"redirect":"/"}`)
+				}
+				return true
+			}, false)
+			ctx := t.Context()
+			_, row := awaitRegistration(t, s, StartInput{})
+			id := row.AccountID
+			if err := s.pool.AddEmailPoolEntry(ctx, emailpool.Entry{Email: "new@example.org", Kind: "domain", Provider: "omnimail"}); err != nil {
+				t.Fatal(err)
+			}
+			del := true
+			v, err := s.StartRebind(ctx, 1, RebindInput{AccountID: id, EmailProvider: "manual", NewEmail: "new@example.org", DeleteOld: &del, AsyncStart: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitStart(t, s, v.SessionID, func(v SessionView) bool { return v.State == "awaiting_otp" })
+			done, err := s.SubmitOTP(ctx, v.SessionID, 1, "123456")
+			if err != nil || (done.State == "done") != tc.wantOK || done.BindingReview != tc.review || adds.Load() != 1 || deletes.Load() != 1 || verifies.Load() != 1 {
+				t.Fatal(done.State, done.ErrorCode, done.BindingReview, err, adds.Load(), deletes.Load(), verifies.Load())
+			}
+			stored, err := s.Get(ctx, v.SessionID, 1)
+			if err != nil || stored.BindingReview != tc.review || done.State != stored.State {
+				t.Fatal("inconsistent persisted result", err)
+			}
+			a, state, err := s.accounts.GetCredentialState(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			old, err := s.ListEmailPool(ctx, "gmail")
+			if err != nil || len(old) != 1 {
+				t.Fatal("missing old address")
+			}
+			target, err := s.ListEmailPool(ctx, "domain")
+			if err != nil || len(target) != 1 {
+				t.Fatal("missing target")
+			}
+			if tc.wantOK {
+				if a.Email != "new@example.org" || state["bound_email"] != a.Email || a.Name != a.Email || old[0].AccountID != 0 || old[0].State != "available" || target[0].AccountID != id || target[0].State != "bound" {
+					t.Fatal("incomplete local commit")
+				}
+			} else if a.Email != "selected@gmail.com" || old[0].AccountID != id || target[0].AccountID != 0 {
+				t.Fatal("changed local binding without proof")
+			}
+		})
 	}
 }

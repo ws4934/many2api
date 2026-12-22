@@ -202,6 +202,9 @@ func terminalRecord(p *sessionPayload) account.MuseRecordUpdate {
 			step = "rebind_cancelled"
 		default:
 			step = "rebind_failed"
+			if p.bindingReview() {
+				step = "binding_review"
+			}
 		}
 	case p.Status == "cancelled":
 		step, change.Result = "cancelled", "cancelled"
