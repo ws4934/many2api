@@ -11,11 +11,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { MetaAccountChoice } from "./meta-account-choice";
 import { StartupProgress } from "./startup-progress";
 import { UpstreamButton } from "./upstream-response";
 import { stateLabel } from "./queries";
 import {
-  cancelMuseLogin, getMuseLogin, museFailure, resendMuseLoginOTP, startMuseLogin, submitMuseLoginOTP,
+  cancelMuseLogin, getMuseLogin, museFailure, resendMuseLoginOTP, selectMuseAccount, startMuseLogin, submitMuseLoginOTP,
   type MuseRegistrationSessionDTO,
 } from "./muse-register-api";
 
@@ -47,6 +48,7 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck }: {
   });
   const session = sessionQuery.data ?? lastSession;
   const done = session?.state === "done";
+  const pendingAccess = done && session.registrationResult && session.registrationResult !== "success";
   function showLogin(data: MuseRegistrationSessionDTO) {
     const queryKey = ["muse-login", data.sessionId];
     void queryClient.cancelQueries({ queryKey, exact: true });
@@ -77,7 +79,9 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck }: {
   const otpMutation = useMutation({
     gcTime: 0,
     networkMode: "always",
-    mutationFn: (code: string) => submitMuseLoginOTP(sessionId as string, code),
+    mutationFn: (input: string | { metaAccountId: string }) => typeof input === "string"
+      ? submitMuseLoginOTP(sessionId as string, input)
+      : selectMuseAccount(sessionId as string, true, input.metaAccountId),
     onSuccess: (data) => {
       showLogin(data);
       if (data.state === "done" && data.result?.accountId === Number(accountId)) toast.success(t("accounts.muse.reloginDone"));
@@ -106,7 +110,7 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck }: {
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{t("accounts.muse.reloginTitle")}</DialogTitle>
           <DialogDescription>{t("accounts.muse.reloginDescription", { email: label })}</DialogDescription>
@@ -133,12 +137,18 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck }: {
             <div className="space-y-3 rounded-lg border border-border/70 bg-secondary/20 p-3">
               <div className="flex items-center gap-2 text-xs">
                 <Badge variant={session.state === "done" ? "default" : session.state === "failed" || session.state === "blocked" ? "destructive" : "secondary"}>
-                  {stateLabel(session.state, t)}
+                  {pendingAccess ? t(`museRegister.records.status.${session.registrationResult}`) : stateLabel(session.state, t)}
                 </Badge>
                 <span className="text-muted-foreground">{session.email || label}</span>
                 {sessionQuery.isFetching && <Spinner className="ml-auto" />}
               </div>
               {session.startup && <StartupProgress timing={session.startup} />}
+              {pendingAccess && <p role="status" className="text-xs text-amber-700 dark:text-amber-400">{t("museRegister.boundPending")}</p>}
+              {session.state === "awaiting_account_selection" && (
+                <MetaAccountChoice session={session} busy={busy}
+                  onSelect={(metaAccountId) => otpMutation.mutate({ metaAccountId }, { onSettled: otpMutation.reset })}
+                  onCancel={() => cancelMutation.mutate()} />
+              )}
               {session.state === "auto_waiting" ? (
                 <p className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />{t("accounts.muse.loginAutoWaiting")}</p>
               ) : null}
@@ -161,7 +171,7 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck }: {
           ) : null}
         </div>
         <DialogFooter>
-          {active ? <Button variant="outline" onClick={() => cancelMutation.mutate()} disabled={busy || session?.state === "sending_otp" || session?.state === "confirming"}><XCircle />{t("museRegister.cancel")}</Button> : null}
+          {active && session?.state !== "awaiting_account_selection" ? <Button variant="outline" onClick={() => cancelMutation.mutate()} disabled={busy || session?.state === "sending_otp" || session?.state === "confirming"}><XCircle />{t("museRegister.cancel")}</Button> : null}
           <Button variant="outline" onClick={onClose}>{t("common.close")}</Button>
           {done && onCheck && session.result?.accountId === Number(accountId) && <Button onClick={onCheck}>
             <MailCheck />{t("accounts.muse.checkBinding")}

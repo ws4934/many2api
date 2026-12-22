@@ -121,6 +121,7 @@ export type StartupTiming = {
 };
 
 export type MuseRegistrationSessionDTO = MuseDiagnostic & {
+  metaAccounts?: { id: string; profiles: { name: string; platform: string }[] }[];
   bindingReview?: boolean;
   startup?: StartupTiming;
   manualReason?: string;
@@ -216,6 +217,9 @@ const resultValidator = hasShape({
 });
 
 const decodeSession = createObjectDecoder<MuseRegistrationSessionDTO>("muse registration session", {
+  metaAccounts: isOptional(isArrayOf(hasShape({
+    id: isString, profiles: isArrayOf(hasShape({ name: isString, platform: isString })),
+  }))),
   bindingReview: isOptional(isBoolean),
   startup: isOptional(hasShape({
     dispatchPending: isOptional(isBoolean),
@@ -411,6 +415,13 @@ export function getMuseRegistration(sessionId: string, signal?: AbortSignal): Pr
 
 export function submitMuseRegistrationOTP(sessionId: string, code: string): Promise<MuseRegistrationSessionDTO> {
   return apiRequest(`/api/admin/v1/muse/registrations/${encodeURIComponent(sessionId)}/otp`, { method: "POST", retryAuth: false, body: { code } }, decodeSession);
+}
+
+export function selectMuseAccount(sessionId: string, login: boolean, metaAccountId: string) {
+  const group = login ? "logins" : "registrations";
+  return apiRequest(`/api/admin/v1/muse/${group}/${encodeURIComponent(sessionId)}/select-account`, {
+    method: "POST", retryAuth: false, body: { metaAccountId },
+  }, decodeSession);
 }
 
 export function continueMuseRegistrationLogin(sessionId: string): Promise<MuseRegistrationSessionDTO> {

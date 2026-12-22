@@ -1,4 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
+import { MetaAccountChoice } from "./meta-account-choice";
 import { StartupProgress } from "./startup-progress";
 import { UpstreamButton } from "./upstream-response";
 import { CheckBindingButton } from "./binding-dialog";
@@ -120,9 +121,10 @@ function InfoRow({ label, value, mono }: { label: string; value: string; mono?: 
   );
 }
 
-export function SessionDetails({ session, submitting, pending, onLogin, onCancel, onRebind, onSubmit, onResend, onPrepareRegistration }: {
+export function SessionDetails({ session, submitting, pending, onLogin, onSelectAccount, onCancel, onRebind, onSubmit, onResend, onPrepareRegistration }: {
   onPrepareRegistration?: () => void;
   session: MuseRegistrationSessionDTO; submitting: boolean; pending: boolean;
+  onSelectAccount: (id: string) => void;
   onLogin: () => void; onCancel: () => void; onRebind: (id: number) => void;
   onSubmit: (code: string) => void; onResend: () => void;
 }) {
@@ -156,6 +158,9 @@ export function SessionDetails({ session, submitting, pending, onLogin, onCancel
             <p className="mt-1 text-xs leading-5 text-muted-foreground">{t("museRegister.backgroundRebind")}</p>
           </div>
         </div>
+      )}
+      {session.state === "awaiting_account_selection" && (
+        <MetaAccountChoice session={session} busy={submitting} onSelect={onSelectAccount} onCancel={onCancel} />
       )}
       {session.state === "awaiting_login" && (
         <div className="space-y-2 rounded-lg border border-primary/25 bg-primary/5 p-3 text-sm">

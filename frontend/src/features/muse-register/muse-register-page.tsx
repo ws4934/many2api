@@ -33,7 +33,7 @@ import {
   cancelMuseBatch, cancelMuseLogin, cancelMuseRegistration, continueMuseRegistrationLogin,
   getMuseBatch, getMuseLogin, getMuseRegistration, getMuseRegistrationOptions, museFailure,
   resendMuseLoginOTP, resendMuseRegistrationOTP, startMuseBatch, startMuseLogin, startMuseRebind,
-  startMuseRegistration, submitMuseLoginOTP, submitMuseRegistrationOTP, useOmniMailDomains,
+  startMuseRegistration, selectMuseAccount, submitMuseLoginOTP, submitMuseRegistrationOTP, useOmniMailDomains,
   type InviteMode, type MuseBatchDTO, type MuseDiagnostic, type MuseRegistrationSessionDTO,
 } from "@/features/muse-register/muse-register-api";
 import { listAccounts } from "@/features/accounts/accounts-api";
@@ -279,7 +279,9 @@ export function MuseRegisterPage() {
   });
   const otpMutation = useMutation({
     ...privateMutation,
-    mutationFn: (code: string) => (session?.kind === "login" ? submitMuseLoginOTP : submitMuseRegistrationOTP)(sessionId as string, code),
+    mutationFn: (input: string | { metaAccountId: string }) => typeof input === "string"
+      ? (session?.kind === "login" ? submitMuseLoginOTP : submitMuseRegistrationOTP)(sessionId as string, input)
+      : selectMuseAccount(sessionId as string, session?.kind === "login", input.metaAccountId),
     onSuccess: (data) => {
       cacheSession(data);
       if (data.bindingReview) toast.warning(t("museRegister.bindingReviewHelp"));
@@ -654,7 +656,7 @@ export function MuseRegisterPage() {
             </Button>
             {reviewMode && reviewId && !busy && <Button variant="outline" onClick={() => { setPoolId("auto"); setStartError(undefined); }}>{t("common.cancel")}</Button>}
             {starting && <span role="status" className="text-xs text-muted-foreground">{t("museRegister.creatingTask")}</span>}
-            {mode !== "batch" && active && session && session.state !== "awaiting_login" ? (
+            {mode !== "batch" && active && session && !["awaiting_login", "awaiting_account_selection"].includes(session.state) ? (
               <Button variant="outline" onClick={() => cancelMutation.mutate(undefined, { onSettled: cancelMutation.reset })} disabled={submitting || ["sending_otp", "confirming", "rebind_starting", "resending"].includes(session.state)}>
                 <XCircle />{t("museRegister.cancel")}
               </Button>
@@ -693,6 +695,7 @@ export function MuseRegisterPage() {
             <p role="status" className="py-10 text-center text-sm text-muted-foreground">{starting ? t("museRegister.states.starting") : t("museRegister.empty")}</p>
           ) : (
             <SessionDetails session={session} onPrepareRegistration={prepareRegistration} submitting={submitting} pending={otpMutation.isPending}
+              onSelectAccount={(metaAccountId) => otpMutation.mutate({ metaAccountId }, { onSettled: otpMutation.reset })}
               onLogin={() => loginMutation.mutate(session.sessionId, { onSettled: loginMutation.reset })}
               onCancel={() => cancelMutation.mutate(undefined, { onSettled: cancelMutation.reset })}
               onRebind={(id) => {
