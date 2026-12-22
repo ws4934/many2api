@@ -16,17 +16,18 @@ import (
 // Millisecond timestamps share a clock. Proxy preflight gates inbox access;
 // the send barrier waits for both the mailbox baseline and auth.
 type StartupTiming struct {
-	Sent         bool  `json:"sent"`
-	ObservedAt   int64 `json:"observedAt,omitempty"`
-	StartedAt    int64 `json:"startedAt"`
-	ProxyCheck   bool  `json:"proxyCheck,omitempty"`
-	HomeRetryAt  int64 `json:"homeRetryAt,omitempty"`
-	SIDChanged   bool  `json:"sidChanged,omitempty"`
-	InboxReadyAt int64 `json:"inboxReadyAt,omitempty"`
-	HomeAt       int64 `json:"homeAt,omitempty"`
-	AuthReadyAt  int64 `json:"authReadyAt,omitempty"`
-	SendingAt    int64 `json:"sendingAt,omitempty"`
-	FinishedAt   int64 `json:"finishedAt,omitempty"`
+	DispatchPending bool  `json:"dispatchPending,omitempty"`
+	Sent            bool  `json:"sent"`
+	ObservedAt      int64 `json:"observedAt,omitempty"`
+	StartedAt       int64 `json:"startedAt"`
+	ProxyCheck      bool  `json:"proxyCheck,omitempty"`
+	HomeRetryAt     int64 `json:"homeRetryAt,omitempty"`
+	SIDChanged      bool  `json:"sidChanged,omitempty"`
+	InboxReadyAt    int64 `json:"inboxReadyAt,omitempty"`
+	HomeAt          int64 `json:"homeAt,omitempty"`
+	AuthReadyAt     int64 `json:"authReadyAt,omitempty"`
+	SendingAt       int64 `json:"sendingAt,omitempty"`
+	FinishedAt      int64 `json:"finishedAt,omitempty"`
 }
 
 type startPlan struct {
@@ -180,6 +181,7 @@ func (s *Service) runStartup(ctx context.Context, session account.AuthSession, p
 		err = ctx.Err()
 	}
 	p.Reg = reg
+	var dispatch *museregister.RegisterStartResult
 	if err == nil {
 		p.EmailProvider = inbox.Name()
 		reg.EmailProvider, reg.Mailbox = p.EmailProvider, mailbox
@@ -195,7 +197,7 @@ func (s *Service) runStartup(ctx context.Context, session account.AuthSession, p
 		if err != nil {
 			return err
 		}
-		_, err = plan.registrar.SendOTP(ctx, reg, savedCount, discardProviderLog)
+		dispatch, err = plan.registrar.SendOTP(ctx, reg, savedCount, discardProviderLog)
 	}
 	unlock := s.sessionLock(id)
 	defer unlock()
@@ -209,8 +211,9 @@ func (s *Service) runStartup(ctx context.Context, session account.AuthSession, p
 		_, saveErr := s.finishSession(ctx, session, p)
 		return saveErr
 	}
-	p.Startup.Sent = true
-	s.progress(admin, record)("otp_sent")
+	p.Startup.DispatchPending = dispatch.DispatchPending
+	p.Startup.Sent = !dispatch.DispatchPending
+	s.progress(admin, record)(dispatch.DispatchStep())
 	p.Status = "awaiting_otp"
 	if inbox.SupportsAutoOTP() {
 		p.Status = "auto_waiting"

@@ -214,12 +214,16 @@ func (s *Service) ResendOTP(ctx context.Context, sessionID string, adminID uint6
 	}
 	payload.Status = previous
 	s.progress(adminID, payload.RecordID)("resending")
-	if _, err := registrar.ResendOTP(ctx, payload.Reg, discardProviderLog); err != nil {
+	if dispatch, err := registrar.ResendOTP(ctx, payload.Reg, discardProviderLog); err != nil {
 		problem := classifyProviderFailure(err, "muse_resend_failed")
 		payload.ErrorCode, payload.Upstream = "muse_resend_failed", problem.upstream
 		s.progress(adminID, payload.RecordID)("resend_failed")
 	} else {
-		s.progress(adminID, payload.RecordID)("otp_sent")
+		if payload.Startup != nil {
+			payload.Startup.DispatchPending = dispatch.DispatchPending
+			payload.Startup.Sent = !dispatch.DispatchPending
+		}
+		s.progress(adminID, payload.RecordID)(dispatch.DispatchStep())
 		payload.ErrorCode, payload.Upstream = "", nil
 		if session.TaskType == "register" && !payload.LoginApproved && payload.existingAddress() {
 			payload.awaitLogin()

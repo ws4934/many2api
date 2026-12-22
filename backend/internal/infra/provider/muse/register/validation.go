@@ -163,10 +163,28 @@ func validResponse(data map[string]any) bool {
 	return !present || success == true
 }
 
+// A 201 may create a challenge without the usual routing hints. Reject
+// explicit errors before deciding whether to offer manual verification.
+func rejectedOTPDispatch(out map[string]any) bool {
+	if out == nil || (len(out) != 0 && !validResponse(out)) || out["otp_sent"] == false {
+		return true
+	}
+	for _, key := range []string{"error_type", "error_message", "error_text", "redirect", "challenge", "checkpoint"} {
+		if out[key] != nil && out[key] != "" {
+			return true
+		}
+	}
+	switch out["error_code"] {
+	case nil, "", "0", float64(0):
+		return false
+	default:
+		return true
+	}
+}
+
 // Some responses have only a flow; others report otp_sent with a null flow.
-// An explicit negative or conflicting state always wins.
 func validOTPDispatch(out map[string]any) bool {
-	if !validResponse(out) {
+	if rejectedOTPDispatch(out) {
 		return false
 	}
 	state, flow := out["registration_state"], out["flow"]
@@ -183,4 +201,24 @@ func validOTPDispatch(out map[string]any) bool {
 		}
 	}
 	return state == "otp_sent" || flow != nil
+}
+
+// Routing hints are not proof of verification or delivery. When missing,
+// preserve the manual input and rely on the existing OTP confirmation.
+func manualOTPReceipt(out map[string]any) bool {
+	if rejectedOTPDispatch(out) || (out["type"] != nil && out["type"] != "") {
+		return false
+	}
+	switch out["registration_state"] {
+	case nil, "", "otp_sent":
+	default:
+		return false
+	}
+	switch out["flow"] {
+	case nil, "", "login", "register", "registration", "signup":
+	default:
+		return false
+	}
+	_, flag := out["has_muse_account"].(bool)
+	return out["has_muse_account"] == nil || flag
 }

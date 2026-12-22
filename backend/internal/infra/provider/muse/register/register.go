@@ -217,10 +217,18 @@ func (reg *RegistrationState) step(code string) {
 }
 
 type RegisterStartResult struct {
+	DispatchPending    bool   `json:"dispatchPending,omitempty"`
 	Flow               string `json:"flow"`
 	HasMuseAccount     bool   `json:"hasMuseAccount"`
 	RegistrationState  string `json:"registrationState"`
 	SavedAccountsCount int    `json:"savedAccountsCount"`
+}
+
+func (r *RegisterStartResult) DispatchStep() string {
+	if r.DispatchPending {
+		return "otp_pending"
+	}
+	return "otp_sent"
 }
 
 type RegistrationProfile struct {
@@ -797,18 +805,29 @@ func (r *Registrar) sendOTP(ctx context.Context, reg *RegistrationState, log fun
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return nil, startHTTPError(resp, data, "muse_send_otp_failed")
 	}
-	out := r.jsonBody(data)
-	if !validOTPDispatch(out) || (reg.SavedLoginID != "" && out["flow"] == "register") {
+	var out map[string]any
+	bodyJSON := bytes.TrimPrefix(bytes.TrimSpace(data), []byte("for (;;);"))
+	parsed := json.Unmarshal(bodyJSON, &out) == nil
+	confirmed := validOTPDispatch(out)
+	pending := !confirmed && resp.StatusCode == http.StatusCreated &&
+		reg.EmailProvider == "manual" && reg.SavedLoginID == "" && manualOTPReceipt(out)
+	if !parsed || (!confirmed && !pending) || (reg.SavedLoginID != "" && out["flow"] == "register") {
 		return nil, regErr(http.StatusBadGateway, "muse_send_otp_failed", "上游未确认验证码已发送", false).withResponse(resp, data)
 	}
 	result := &RegisterStartResult{
-		Flow: strField(out, "flow"), HasMuseAccount: boolField(out, "has_muse_account"),
+		DispatchPending:   pending,
+		Flow:              strField(out, "flow"),
+		HasMuseAccount:    boolField(out, "has_muse_account"),
 		RegistrationState: strField(out, "registration_state"),
 	}
 	reg.Flow = result.Flow
 	reg.HasMuseAccount = result.HasMuseAccount
-	reg.step("otp_sent")
-	log(fmt.Sprintf("send-otp OK flow=%s has_muse_account=%v", result.Flow, result.HasMuseAccount))
+	reg.step(result.DispatchStep())
+	if pending {
+		log("send-otp accepted; awaiting manual code")
+	} else {
+		log(fmt.Sprintf("send-otp OK flow=%s has_muse_account=%v", result.Flow, result.HasMuseAccount))
+	}
 	return result, nil
 }
 

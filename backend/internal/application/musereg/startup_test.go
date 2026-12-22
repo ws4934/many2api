@@ -259,3 +259,117 @@ func TestAsyncExistingStillRequiresLoginChoice(t *testing.T) {
 		t.Fatal(v.State, v.ErrorCode)
 	}
 }
+
+func TestManualDispatchReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply, want string
+		pending           bool
+	}{
+		{"missing hints", `{"flow":null,"password_login_available":false}`, "awaiting_otp", true},
+		{"empty object", `{}`, "awaiting_otp", true},
+		{"existing", `{"flow":null,"has_muse_account":true}`, "awaiting_login", true},
+		{"prefixed", `for (;;);{"registration_state":"otp_sent","flow":null}`, "awaiting_otp", false},
+		{"refused", `{"success":false}`, "failed", false},
+		{"negative", `{"flow":"register","otp_sent":false}`, "failed", false},
+		{"error code", `{"flow":"register","error_code":42}`, "failed", false},
+		{"blocked", `{"registration_state":"blocked"}`, "failed", false},
+		{"error", `{"error":{"code":"DENIED"}}`, "failed", false},
+		{"malformed", `{"flow":`, "failed", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			var sends, confirms atomic.Int32
+			s, _ := registrationFixtureWithOverride(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+				switch r.URL.Path {
+				case "/api/auth/native/send-otp":
+					sends.Add(1)
+					w.WriteHeader(http.StatusCreated)
+					io.WriteString(w, tc.reply)
+					return true
+				case "/api/auth/native/confirm-otp":
+					confirms.Add(1)
+				}
+				return false
+			})
+			v, err := s.Start(ctx, 1, StartInput{AsyncStart: true, EmailProvider: "manual", Email: "manual@gmail.com"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			v = waitStart(t, s, v.SessionID, func(v SessionView) bool { return v.Startup != nil && v.Startup.FinishedAt != 0 })
+			if v.State != tc.want || v.Startup.DispatchPending != tc.pending || v.Startup.Sent != (tc.want != "failed" && !tc.pending) || sends.Load() != 1 || confirms.Load() != 0 || v.AccountID != 0 {
+				t.Fatal(v.State, v.Startup, v.ErrorCode, sends.Load(), confirms.Load())
+			}
+			if tc.want == "failed" {
+				return
+			}
+			if tc.pending {
+				row, err := s.Record(ctx, 1, v.SessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				found := false
+				for _, e := range row.Timeline {
+					if e.Step == "otp_sent" {
+						t.Fatal("incorrect dispatch confirmation")
+					}
+					if e.Step == "otp_pending" {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatal("missing pending event")
+				}
+			}
+			if tc.want == "awaiting_login" {
+				if _, err := s.SubmitOTP(ctx, v.SessionID, 1, "123456"); !errors.Is(err, ErrSessionDone) || confirms.Load() != 0 {
+					t.Fatal("skipped login choice")
+				}
+				if _, err := s.Cancel(ctx, v.SessionID, 1); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			done, err := s.SubmitOTP(ctx, v.SessionID, 1, "123456")
+			if err != nil || done.State != "done" || done.AccountID == 0 || sends.Load() != 1 || confirms.Load() != 1 {
+				t.Fatal(done.State, done.ErrorCode, err, sends.Load(), confirms.Load())
+			}
+		})
+	}
+}
+
+func TestManualPendingResendAndRejectInvalidCode(t *testing.T) {
+	ctx := t.Context()
+	var sends atomic.Int32
+	s, _ := registrationFixtureWithOverride(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+		switch r.URL.Path {
+		case "/api/auth/native/send-otp":
+			w.WriteHeader(http.StatusCreated)
+			if sends.Add(1) == 1 {
+				io.WriteString(w, `{"flow":null}`)
+			} else {
+				io.WriteString(w, `{"registration_state":"otp_sent"}`)
+			}
+		case "/api/auth/native/confirm-otp":
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"type":"invalidCode"}`)
+		case "/api/auth/native/register-completion":
+			t.Error("attempted registration with an invalid code")
+		default:
+			return false
+		}
+		return true
+	})
+	v, err := s.Start(ctx, 1, StartInput{AsyncStart: true, EmailProvider: "manual", Email: "test@gmail.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitStart(t, s, v.SessionID, func(v SessionView) bool { return v.State == "awaiting_otp" })
+	resent, err := s.ResendOTP(ctx, v.SessionID, 1)
+	if err != nil || resent.Startup == nil || resent.Startup.DispatchPending || !resent.Startup.Sent || sends.Load() != 2 {
+		t.Fatal("resend", err, resent.Startup)
+	}
+	done, err := s.SubmitOTP(ctx, v.SessionID, 1, "000000")
+	if err != nil || done.State != "failed" || done.AccountID != 0 || done.Result != nil || sends.Load() != 2 {
+		t.Fatal("invalid code", err, done.State)
+	}
+}
