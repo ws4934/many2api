@@ -552,3 +552,71 @@ func TestReconcileGmailRequiresExactUnregisteredLogin(t *testing.T) {
 		}
 	}
 }
+
+func TestReconcileMuseWebCheckpoint(t *testing.T) {
+	db := openTestDatabase(t)
+	ctx := t.Context()
+	store := NewMuseTaskStore(db)
+	now := time.Now().UTC()
+	future := now.Add(time.Hour)
+	const cause = "muse_accept_tos_failed"
+	for _, name := range []string{"confirmed", "ordinary403", "not-finished", "registered", "bound", "wrong-status", "later-owner", "reserved", "other-error", "other-account", "domain"} {
+		rec := account.MuseRegistrationRecord{ID: name, AdminID: 1, Status: "failed", Result: "failed", LastStep: "failed", LoginOnly: true, ErrorCode: cause, UpstreamStatus: 403, EncryptedUpstream: "confirmed", FinishedAt: &now, Timeline: `[{"step":"failed"}]`}
+		pool := emailPoolEntryModel{Kind: "gmail", Email: name + "@gmail.com", Status: "used", Health: "review", LastError: cause, UsedFor: "register:" + name, Metadata: "preserved"}
+		switch name {
+		case "ordinary403":
+			rec.EncryptedUpstream = "unknown"
+		case "not-finished":
+			rec.FinishedAt = nil
+		case "registered":
+			rec.LoginOnly = false
+		case "bound":
+			rec.AccountID = 4
+		case "wrong-status":
+			rec.UpstreamStatus = 500
+		case "later-owner":
+			pool.UsedFor = "register:newer"
+		case "reserved":
+			pool.ReservedUntil = &future
+		case "other-error":
+			pool.LastError = "other"
+		case "other-account":
+			pool.AccountID = 10
+		case "domain":
+			pool.Kind = "domain"
+		}
+		if err := store.CreateRecords(ctx, []account.MuseRegistrationRecord{rec}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.db.Create(&pool).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := store.ReconcileLoginCheckpoints(ctx, func(sealed string) bool { return sealed == "confirmed" }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, n, err := store.ListRecords(ctx, 1, "checkpoint", 1, 50)
+	if err != nil || n != 6 {
+		t.Fatal("wrong correction count", n, err)
+	}
+	for _, item := range list {
+		if item.VerificationKind != "web" || item.LastStep != "checkpoint" || item.ErrorCode != "muse_confirm_challenge" || item.Result != "checkpoint" || item.EncryptedUpstream != "" {
+			t.Fatal("wrong checkpoint summary", item.ID)
+		}
+	}
+	var rows []emailPoolEntryModel
+	if err := db.db.Find(&rows).Error; err != nil || len(rows) != 11 {
+		t.Fatal("cannot verify pool")
+	}
+	for _, p := range rows {
+		if (p.LastError == "checkpoint") != (p.Email == "confirmed@gmail.com") || p.Status != "used" || p.Health != "review" || p.Metadata != "preserved" {
+			t.Fatal("incorrect mailbox change", p.Email, p.LastError)
+		}
+	}
+	after, err := store.GetRecord(ctx, 1, "confirmed")
+	if err != nil || after.EncryptedUpstream != "confirmed" || after.Timeline != `[{"step":"failed"}]` || after.FinishedAt == nil || !after.FinishedAt.Equal(now) {
+		t.Fatal("overwrote original evidence", err)
+	}
+}

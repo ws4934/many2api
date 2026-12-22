@@ -131,6 +131,10 @@ func TestLegacyTermsCheckpointIsReadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	row := account.MuseRegistrationRecord{EncryptedEmail: email, Status: "failed", Result: "failed", LoginOnly: true, ErrorCode: "muse_accept_tos_failed", LastStep: "failed", EncryptedUpstream: s.sealUpstream(reply), UpstreamStatus: 403, Timeline: `[{"step":"accepting_terms"},{"step":"failed"}]`}
+	if !s.isWebCheckpointReceipt(row.EncryptedUpstream) || s.isWebCheckpointReceipt("") ||
+		s.isWebCheckpointReceipt(s.sealUpstream(&register.UpstreamResponse{Status: 403, Format: "json", Source: reply.Source, Verification: register.Verification{Kind: "web"}, Body: `{"type":"permissionDenied"}`})) {
+		t.Fatal("incorrect legacy receipt classification")
+	}
 	rec, err := s.recordView(row)
 	if err != nil || rec.Status != "checkpoint" || rec.Result != "checkpoint" || rec.LastStep != "checkpoint" || rec.Timeline[1].Step != "checkpoint" || rec.VerificationKind != "web" || rec.Upstream == nil || rec.Upstream.Body != webCheckpointReply {
 		t.Fatal("missed legacy detail", err, rec.Status, rec.VerificationKind)

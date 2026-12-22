@@ -15,6 +15,7 @@ import (
 
 type recordStore interface {
 	ReconcileUnregisteredGmail(context.Context) error
+	ReconcileLoginCheckpoints(context.Context, func(string) bool) error
 	RegistrationResults(context.Context, uint64, []string) (map[string]account.MuseRegistrationReceipt, error)
 	FinishWithRecord(context.Context, account.AuthSession, string, account.MuseRecordUpdate) error
 	CreateRecords(context.Context, []account.MuseRegistrationRecord) error

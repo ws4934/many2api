@@ -198,12 +198,18 @@ func accessReceipt(resp *http.Response, body []byte, raw string) *UpstreamRespon
 	return u
 }
 
+// RequiresWebCheckpoint checks the original typed decision, independently
+// of any verification label attached to an older record.
+func (u *UpstreamResponse) RequiresWebCheckpoint() bool {
+	return u != nil && u.Format == "json" && webCheckpoint(u.Status, []byte(u.Body))
+}
+
 // Older saved native challenges may still have a body without a subtype.
 func (u *UpstreamResponse) RecoverVerification(code string) {
 	if u == nil || u.Format != "json" || u.Verification.Kind != "" {
 		return
 	}
-	if webCheckpoint(u.Status, []byte(u.Body)) {
+	if u.RequiresWebCheckpoint() {
 		u.Verification = Verification{Kind: "web", Field: "type", Value: "checkpointRequired"}
 	} else if code == "muse_confirm_challenge" {
 		u.Verification = nativeVerification(u.Body)

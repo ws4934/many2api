@@ -32,6 +32,9 @@ func (s *Service) Run(ctx context.Context) {
 	// A previous worker may have persisted a definitive login response
 	// before settling the mailbox. Only reconcile its own finished task.
 	if store, ok := s.sessions.(recordStore); ok {
+		if err := store.ReconcileLoginCheckpoints(ctx, s.isWebCheckpointReceipt); err != nil && ctx.Err() == nil {
+			s.logger.Error("muse_login_checkpoint_reconciliation_failed")
+		}
 		if err := store.ReconcileUnregisteredGmail(ctx); err != nil && ctx.Err() == nil {
 			s.logger.Error("muse_gmail_reconciliation_failed")
 		}
@@ -48,6 +51,14 @@ func (s *Service) Run(ctx context.Context) {
 		case <-ticker.C:
 		}
 	}
+}
+
+func (s *Service) isWebCheckpointReceipt(sealed string) bool {
+	reply := s.openUpstream(sealed)
+	if reply == nil || reply.Status != 403 || reply.Source != "POST /api/hatch/accept-tos" {
+		return false
+	}
+	return reply.RequiresWebCheckpoint()
 }
 
 func (s *Service) recoverTasks(ctx context.Context) error {

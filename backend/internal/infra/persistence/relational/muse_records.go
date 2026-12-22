@@ -163,6 +163,39 @@ func (r *MuseTaskStore) ReconcileUnregisteredGmail(ctx context.Context) error {
 		Updates(freeMailbox(time.Now().UTC())).Error
 }
 
+// Older unbound login reviews mislabelled an explicit web checkpoint as
+// a failed terms POST. Only correct the derived labels, never the encrypted
+// receipt, original timeline, account credentials or mailbox ownership.
+func (r *MuseTaskStore) ReconcileLoginCheckpoints(ctx context.Context, matches func(string) bool) error {
+	const candidate = `finished_at IS NOT NULL AND login_only=true AND batch=false AND account_id=0
+		AND status='failed' AND result='failed' AND last_step='failed' AND error_code='muse_accept_tos_failed'
+		AND upstream_status=403 AND encrypted_upstream<>'' AND COALESCE(verification_kind,'')=''`
+	var rows []museRegistrationRecordModel
+	db := r.db.db.WithContext(ctx)
+	return db.Select("id,admin_id,encrypted_upstream").Where(candidate).FindInBatches(&rows, 32, func(_ *gorm.DB, _ int) error {
+		for _, row := range rows {
+			if !matches(row.EncryptedUpstream) {
+				continue
+			}
+			err := db.Transaction(func(tx *gorm.DB) error {
+				result := tx.Model(&museRegistrationRecordModel{}).Where(candidate).
+					Where("id=? AND admin_id=? AND encrypted_upstream=?", row.ID, row.AdminID, row.EncryptedUpstream).
+					UpdateColumns(map[string]any{"status": "checkpoint", "result": "checkpoint", "last_step": "checkpoint", "verification_kind": "web", "error_code": "muse_confirm_challenge"})
+				if result.Error != nil || result.RowsAffected == 0 {
+					return result.Error
+				}
+				return unboundMailbox(tx.Model(&emailPoolEntryModel{})).
+					Where("kind='gmail' AND status='used' AND health='review' AND reserved_until IS NULL AND last_error='muse_accept_tos_failed' AND used_for=?", "register:"+row.ID).
+					UpdateColumn("last_error", "checkpoint").Error
+			})
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}).Error
+}
+
 func (r *MuseTaskStore) ExpireRecords(ctx context.Context, now time.Time) error {
 	var rows []museRegistrationRecordModel
 	err := r.db.db.WithContext(ctx).Select("id,admin_id").Where("finished_at IS NULL AND expires_at<=?", now).Limit(100).Find(&rows).Error
