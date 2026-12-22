@@ -296,6 +296,7 @@ export function MuseRegisterPage() {
     onSuccess: (data) => {
       cacheSession(data);
       if (data.errorMessage) toast.error(data.errorMessage);
+      else if (data.startup?.dispatchPending) toast.info(t("museRegister.startup.accepted"));
       else if (data.state === "awaiting_otp") toast.success(t("museRegister.resent"));
     },
     onError: (error: Error) => toast.error(error.message),

@@ -90,6 +90,7 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck }: {
     onSuccess: (data) => {
       showLogin(data);
       if (data.errorMessage) toast.error(data.errorMessage);
+      else if (data.startup?.dispatchPending) toast.info(t("museRegister.startup.accepted"));
       else toast.success(t("museRegister.resent"));
     },
     onError: (error: Error) => toast.error(error.message),

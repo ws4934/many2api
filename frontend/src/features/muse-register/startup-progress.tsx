@@ -19,7 +19,7 @@ export function StartupProgress({ timing }: { timing: StartupTiming }) {
   }, [finishedAt, observedAt]);
   const now = finishedAt ?? Math.max(observedAt, tick);
   const seconds = (ms: number) => `${(Math.max(0, ms) / 1000).toFixed(1)} ${t("museRegister.startup.unit")}`;
-  const { proxyCheck, homeRetryAt, sidChanged } = timing;
+  const { proxyCheck, homeRetryAt, sidChanged, dispatchPending } = timing;
   const steps = [
     [proxyCheck ? "proxy" : "home", startedAt, homeRetryAt ?? homeAt],
     ...(homeRetryAt ? [[sidChanged ? "retrySID" : "retry", homeRetryAt, homeAt] as const] : []),
@@ -28,14 +28,14 @@ export function StartupProgress({ timing }: { timing: StartupTiming }) {
     ["send", sendingAt, sent ? finishedAt : undefined],
   ] as const;
   const heading = <>
-    <span className="flex-1 font-medium">{t(sent ? "museRegister.startup.complete" : finishedAt ? "museRegister.startup.stopped" : "museRegister.startup.title")}</span>
+    <span className="flex-1 font-medium">{t(sent ? "museRegister.startup.complete" : dispatchPending ? "museRegister.startup.accepted" : finishedAt ? "museRegister.startup.stopped" : "museRegister.startup.title")}</span>
     <span className="tabular-nums">{seconds(now - startedAt)}</span>
   </>;
   const body = (
     <ol className="mt-2 space-y-2 border-t border-border/60 pt-2">
       {steps.map(([key, start, end]) => (
         <li key={key} className={`flex items-center gap-2 ${!start || end ? "text-muted-foreground" : "text-foreground"}`}>
-          {key === "proxy" && homeRetryAt ? <AlertCircle className="size-3.5 text-amber-600" /> :
+          {(key === "proxy" && homeRetryAt) || (key === "send" && dispatchPending) ? <AlertCircle className="size-3.5 text-amber-600" /> :
             end ? <CheckCircle2 className="size-3.5 text-emerald-600" /> : !start ? <Circle className="size-3.5" /> :
             finishedAt ? <CircleStop className="size-3.5" /> : <Spinner className="size-3.5" />}
           <span className="flex-1">{t(`museRegister.startup.${key === "proxy" && homeRetryAt ? "proxyTimeout" : key}`)}</span>
@@ -45,9 +45,9 @@ export function StartupProgress({ timing }: { timing: StartupTiming }) {
     </ol>
   );
   return <div className="rounded-lg border border-border/70 bg-secondary/20 px-3 py-2.5 text-xs">
-    {sent ? <details className="group">
+    {sent || dispatchPending ? <details className="group">
       <summary className="flex cursor-pointer list-none items-center gap-2">
-        <CheckCircle2 className="size-3.5 text-emerald-600" />{heading}
+        {dispatchPending ? <AlertCircle className="size-3.5 text-amber-600" /> : <CheckCircle2 className="size-3.5 text-emerald-600" />}{heading}
         <ChevronDown className="size-3.5 group-open:rotate-180" />
       </summary>
       {body}

@@ -105,6 +105,7 @@ export type MuseRegistrationResultDTO = {
 };
 
 export type StartupTiming = {
+  dispatchPending?: boolean;
   startedAt: number;
   observedAt: number;
   proxyCheck?: boolean;
@@ -216,6 +217,7 @@ const resultValidator = hasShape({
 const decodeSession = createObjectDecoder<MuseRegistrationSessionDTO>("muse registration session", {
   bindingReview: isOptional(isBoolean),
   startup: isOptional(hasShape({
+    dispatchPending: isOptional(isBoolean),
     proxyCheck: isOptional(isBoolean), homeRetryAt: isOptional(isNumber), sidChanged: isOptional(isBoolean),
     startedAt: isNumber, observedAt: isNumber, inboxReadyAt: isOptional(isNumber), homeAt: isOptional(isNumber),
     authReadyAt: isOptional(isNumber), sendingAt: isOptional(isNumber), finishedAt: isOptional(isNumber), sent: isBoolean,
