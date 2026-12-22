@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Check, ChevronRight, CircleAlert, Clock3, Download, LockKeyhole, RefreshCw, Trash2, X } from "lucide-react";
 import { useState } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -15,7 +16,7 @@ import { Pagination } from "@/shared/components/pagination";
 import { clampPage } from "@/shared/lib/pagination";
 import { cn } from "@/shared/lib/cn";
 import { clearRegistrationRecords, getRegistrationRecord, listRegistrationRecords, recordStates, type RegistrationRecord, type RecordStatus } from "./muse-register-api";
-import { UpstreamButton } from "./upstream-response";
+import { UpstreamButton, VerificationNotice } from "./upstream-response";
 import { CheckBindingButton } from "./binding-dialog";
 import { privateMutation, resultLabelKey } from "./queries";
 
@@ -44,14 +45,32 @@ function downloadRecords(rows: RegistrationRecord[]) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-function StateBadge({ state, loginOnly = false }: { state: RecordStatus; loginOnly?: boolean }) {
+function stepText(t: TFunction, step: string, kind?: string) {
+  if (step !== "checkpoint") return t(`${ns}.step.${step}`);
+  if (kind === "unknown") return t("museRegister.verification.unknown");
+  if (!kind) return t("museRegister.verification.missing");
+  if (kind === "other") return t("museRegister.verification.other");
+  return t("museRegister.verification.required", { type: t("museRegister.verification." + kind) });
+}
+
+function recordSummary(t: TFunction, row: RegistrationRecord) {
+  if (row.status === "waitlist" && row.verificationKind) return stepText(t, "checkpoint", row.verificationKind);
+  if (row.status === "checkpoint") {
+    if (row.verificationKind === "other") return t("museRegister.verification.seeField");
+    if (row.verificationKind === "unknown") return t("museRegister.verification.unknown");
+    if (row.verificationKind) return t("museRegister.verification.incomplete");
+  }
+  return row.errorMessage || stepText(t, row.lastStep, row.verificationKind);
+}
+
+function StateBadge({ state, loginOnly = false, kind }: { state: RecordStatus; loginOnly?: boolean; kind?: string }) {
   const { t } = useTranslation();
   const Icon = state === "success" ? Check : state === "failed" || state === "blocked" ? X : state === "age" || state === "face" || state === "checkpoint" ? LockKeyhole : Clock3;
   return (
     <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border bg-background px-1.5 py-0.5 text-xs font-medium">
       {state !== "cancelled" && <Icon className={cn("size-3.5", state === "success" ? "text-green-600" : state === "failed" ? "text-red-500" :
         state === "running" || state === "queued" ? "text-muted-foreground" : "text-amber-500")} strokeWidth={2.5} />}
-      {t(resultLabelKey(state, loginOnly))}
+      {t(resultLabelKey(state, loginOnly, kind))}
     </span>
   );
 }
@@ -63,11 +82,12 @@ function RecordDetails({ id }: { id: string }) {
     gcTime: 0, staleTime: 0, retry: false, refetchInterval: ({ state }) => state.data?.finishedAt || state.error ? false : 3000,
   });
   const record = detail.data;
+  const verification = record && (record.verificationKind || ["age", "face", "checkpoint"].includes(record.status));
   const date = (value: string) => new Date(value).toLocaleString(i18n.language, { hour12: false });
   return (
     <SheetContent className="w-full overflow-y-auto sm:max-w-lg">
       <SheetHeader className="pr-5 text-left">
-        <SheetTitle>{t(`${ns}.detailTitle`)}</SheetTitle>
+        <SheetTitle>{t(ns + (record?.loginOnly ? ".loginDetailTitle" : ".detailTitle"))}</SheetTitle>
         <SheetDescription className="break-all">{record?.email || t(ns + ".timeline")}</SheetDescription>
       </SheetHeader>
       {detail.isPending && <Spinner className="mx-auto mt-10" />}
@@ -82,6 +102,9 @@ function RecordDetails({ id }: { id: string }) {
             <span>{t(ns + (record.loginOnly ? ".login" : record.batch ? ".batch" : ".single"))}</span>
             <span className="ml-auto tabular-nums">{t(ns + ".duration")} {duration(record.createdAt, record.finishedAt)}</span>
           </div>
+          {verification && (
+            <div className="mt-3"><VerificationNotice diagnostic={record} result={record.status} /></div>
+          )}
           <dl className="mt-4 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-xl border bg-muted/30 p-3 text-xs leading-5 [&_dd]:break-all [&_dt]:text-muted-foreground">
             <dt>{t("museRegister.proxy")}</dt><dd>{record.proxy || t("museRegister.stats.direct")}</dd>
             {record.target && <><dt>{t(ns + ".target")}</dt><dd>{record.target}</dd></>}
@@ -90,19 +113,21 @@ function RecordDetails({ id }: { id: string }) {
             <dt>{t(ns + ".start")}</dt><dd>{date(record.createdAt)}</dd>
             {record.finishedAt && <><dt>{t(ns + ".end")}</dt><dd>{date(record.finishedAt)}</dd></>}
           </dl>
-          {record.errorMessage && (
+          {record.errorMessage && !(verification && record.errorCode === "muse_confirm_challenge") && (
             <div role="alert" className="mt-3 flex items-start gap-2 rounded-lg border border-destructive/25 bg-destructive/5 p-3 text-sm text-destructive">
               <CircleAlert className="mt-0.5 size-4 shrink-0" />
               <div className="min-w-0">
                 <p className="font-medium">{t(ns + ".failureReason")}</p>
                 <p className="mt-1 break-words leading-5">{record.errorMessage}</p>
                 <ConnectionPhases phases={record.timeline?.at(-1)?.phases} failed />
-                {record.upstream && <div className="mt-2"><UpstreamButton diagnostic={record} /></div>}
               </div>
             </div>
           )}
-          {record.accountId && record.finishedAt && (
-            <div className="mt-3"><CheckBindingButton accountId={record.accountId} /></div>
+          {((!verification && record.upstream) || (record.accountId && record.finishedAt)) && (
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {!verification && <UpstreamButton diagnostic={record} />}
+              {record.accountId && record.finishedAt && <CheckBindingButton accountId={record.accountId} />}
+            </div>
           )}
           <h3 className="mt-6 mb-4 text-sm font-semibold">{t(ns + ".timeline")}</h3>
           <ol className="space-y-0">
@@ -113,7 +138,7 @@ function RecordDetails({ id }: { id: string }) {
                   event.step === "released" || event.step === "saved" || (event.step === "finished" && record.status === "success") ? "bg-green-600" :
                   event.step === "blocked" ? "bg-orange-500" : event.step.includes("failed") ? "bg-red-500" : !record.finishedAt && "group-last:bg-primary")} />
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm leading-5">{t(`${ns}.step.${event.step}`)}</p>
+                  <p className="text-sm leading-5">{stepText(t, event.step, record.verificationKind)}</p>
                   {event.fromProxy && event.toProxy && (
                     <p className="break-words text-xs leading-5">{event.fromProxy} → {event.toProxy}</p>
                   )}
@@ -220,13 +245,13 @@ export function RegistrationRecords() {
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="break-all font-mono text-sm">{row.email}</span>
-                <StateBadge state={row.status} loginOnly={row.loginOnly} />
+                <StateBadge state={row.status} loginOnly={row.loginOnly} kind={row.verificationKind} />
                 {row.loginOnly && row.status !== "success" && <span className="text-xs text-muted-foreground">{t(ns + ".login")}</span>}
               </div>
               <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                 <span className="break-all rounded bg-muted px-1.5 py-0.5">{row.proxy || t("museRegister.stats.direct")}</span>
                 {row.target && <><ArrowRight className="size-3" /><span className="break-all font-mono text-foreground">{row.target}</span></>}
-                <span>{row.errorMessage || t(`${ns}.step.${row.lastStep}`)}</span>
+                <span>{recordSummary(t, row)}</span>
               </div>
             </div>
             <div className="flex shrink-0 flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-3">

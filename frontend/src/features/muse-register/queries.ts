@@ -25,7 +25,10 @@ export function stateLabel(state: string, t: (key: string) => string): string {
 }
 
 // A new local row can also come from an existing upstream login.
-export function resultLabelKey(result: string, existing?: boolean): string {
+export function resultLabelKey(result: string, existing?: boolean, verification?: string): string {
+  if (result === "checkpoint" && verification && verification !== "unknown" && verification !== "other") {
+    return "museRegister.verification." + verification;
+  }
   if (result !== "success") return "museRegister.records.status." + result;
   if (existing === undefined) return "museRegister.outcomes.unclassified";
   return existing ? "museRegister.outcomes.loggedIn" : "museRegister.outcomes.registered";

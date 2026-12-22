@@ -1,4 +1,4 @@
-import { ChevronRight, Copy, FileJson2 } from "lucide-react";
+import { ChevronRight, Copy, FileJson2, LockKeyhole } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -17,6 +17,7 @@ export function UpstreamButton({ diagnostic }: { diagnostic?: MuseDiagnostic }) 
   const body = reply.format === "html" ? undefined : reply.body;
   const omitted = ["html", "empty", "large"].includes(reply.format) ? reply.format : "omitted";
   const format = reply.format === "other" && body ? t(ns + ".binary") : t(ns + ".formats." + reply.format);
+  const heading = t(ns + (reply.extracted ? ".snapshot" : ".body"));
   async function copyBody() {
     if (!body) return;
     try {
@@ -41,12 +42,18 @@ export function UpstreamButton({ diagnostic }: { diagnostic?: MuseDiagnostic }) 
             <Badge variant={reply.status >= 400 ? "destructive" : "secondary"}>HTTP {reply.status}</Badge>
             <span className="text-xs font-normal text-muted-foreground">{format}</span>
           </DialogTitle>
-          <DialogDescription className="sr-only">{t(ns + ".body")}</DialogDescription>
+          <DialogDescription className={reply.source || reply.extracted ? "space-y-1 text-xs leading-5" : "sr-only"} asChild>
+            <div>
+              {reply.source && <code dir="ltr" className="block break-all text-foreground">{reply.source}</code>}
+              {reply.extracted && <p>{t(ns + ".extracted")}</p>}
+              {!reply.source && !reply.extracted && heading}
+            </div>
+          </DialogDescription>
         </DialogHeader>
         {body ? (
           <div className="min-w-0 overflow-hidden rounded-lg border bg-muted/35">
             <div className="flex items-center justify-between gap-2 border-b bg-background px-3 py-1.5">
-              <span className="text-sm font-medium">{t(ns + ".body")}</span>
+              <span className="text-sm font-medium">{heading}</span>
               <Button variant="ghost" size="sm" type="button" className="h-7 gap-1.5 px-2 text-xs" onClick={copyBody}>
                 <Copy className="size-3.5" />{t(ns + ".copy")}
               </Button>
@@ -78,5 +85,41 @@ export function UpstreamButton({ diagnostic }: { diagnostic?: MuseDiagnostic }) 
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+// Verification can be a normal HTTP 200 access decision or a native
+// challenge. A historical checkpoint alone is not proof of any subtype.
+export function VerificationNotice({ diagnostic, result, note }: {
+  diagnostic: MuseDiagnostic & { verificationKind?: string };
+  result?: string;
+  note?: string;
+}) {
+  const { t } = useTranslation();
+  const reply = diagnostic.upstream;
+  const check = reply?.verification;
+  const kind = check?.kind || diagnostic.verificationKind || (result === "age" || result === "face" ? result : undefined);
+  const label = kind || "missing";
+  const key = "museRegister.verification.";
+  if (!kind && result !== "checkpoint") return (
+    <>
+      {note && <p role="status" className="rounded-lg border border-amber-500/25 bg-amber-500/5 p-3 text-sm leading-6">{note}</p>}
+      <UpstreamButton diagnostic={diagnostic} />
+    </>
+  );
+  return (
+    <div role="status" className="min-w-0 space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <LockKeyhole className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+        <span className="font-medium">{t(key + label, { defaultValue: t(key + "other") })}</span>
+        {reply?.source && <code dir="ltr" className="min-w-0 break-all text-xs text-muted-foreground">{reply.source}</code>}
+      </div>
+      {check?.field && check.value && (
+        <code dir="ltr" className="block whitespace-pre-wrap break-all font-mono text-xs leading-5" aria-label={t(key + "signal")}>{check.field} = {check.value}</code>
+      )}
+      {!reply && <p className="text-xs leading-5 text-muted-foreground">{t(key + (kind ? "noReceipt" : "legacy"))}</p>}
+      {note && <p className="text-xs leading-5 text-muted-foreground">{note}</p>}
+      <UpstreamButton diagnostic={diagnostic} />
+    </div>
   );
 }

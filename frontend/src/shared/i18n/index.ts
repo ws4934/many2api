@@ -1154,8 +1154,15 @@ const resources = {
       settingsBuildTransport: { responseHeaderTimeout: "响应头超时", responseHeaderTimeoutHelp: "请求体发送完成后，等待 Grok Build 返回首个响应头的最长时间。", streamIdleTimeout: "流式空闲超时", streamIdleTimeoutHelp: "流式响应中连续无有效生成内容或工具进度的最长等待时间；心跳与内部控制事件不会延长等待，超时后主动中断。" },
       settingsAdobe: { title: "Adobe Firefly", sherlockMintAPI: "Mint 服务地址", sherlockMintAPIHelp: "签发 x-arp-session-id 的 mint 服务基址，网关调用它的 GET /mint；Docker Compose 部署默认 http://mint:8777。公网地址只能用 HTTPS（443 端口）。留空则无法提交 Adobe 任务。点「测试」会由网关用输入框里的地址实际请求一次 /mint，没有缓存时可能要几十秒。", testMint: "测试", mintTestPassed: "Mint 服务可用，耗时 {{duration}}", timeout: "上游请求超时", timeoutHelp: "单次 Adobe 上游请求（提交、轮询、上传、下载）的超时，不限制整个任务的时长。范围 5 秒–30 分钟，默认 60 秒。" },
       museRegister: {
+        verification: {
+          ccv: "CCV 验证", age: "年龄验证", face: "人脸验证", email: "邮箱验证", sms: "短信验证", phone: "手机验证",
+          twoFactor: "双重验证", device: "设备验证", captcha: "人机验证", other: "其他验证",
+          unknown: "Muse 未指定验证方式", missing: "验证类型未记录", required: "验证要求：{{type}}",
+          legacy: "这条记录只保留了 checkpoint，未保存具体验证类型和原始响应。",
+          noReceipt: "这条记录未保存原始响应。", incomplete: "未完成验证，登录凭据未更新", seeField: "请在详情中查看验证字段", signal: "判定字段",
+        },
         upstream: {
-          view: "查看上游响应", title: "上游响应", body: "响应正文", headers: "响应头", copy: "复制正文", binary: "二进制 · Base64", location: "跳转目标（Location）",
+          view: "查看原始响应", title: "上游响应", snapshot: "权限状态 JSON", extracted: "以下是从响应页面提取的权限状态 JSON，已省略 HTML。", body: "响应正文", headers: "响应头", copy: "复制正文", binary: "二进制 · Base64", location: "跳转目标（Location）",
           local: "本地错误码", code: "上游错误码", message: "上游错误信息", format: "响应格式",
           formats: { json: "JSON", html: "HTML", text: "纯文本", empty: "空响应", large: "响应过大", other: "其他" },
           omitted: "这条记录未保存响应正文。", html: "上游返回了网页，已隐藏页面内容。", empty: "上游未返回响应正文。", large: "旧记录未保留这段较长的响应正文。",
@@ -1208,7 +1215,7 @@ const resources = {
         providers: { gmail: "Gmail", manual: "手动输入验证码", omnimail: "OmniMail · 自建域名", icloud: "OmniMail · iCloud 转发" },
         records: {
           tab: "注册记录", title: "注册记录", hint: "仅显示你的任务。全选和导出仅针对当前页。",
-          all: "全部", detail: "详情", detailTitle: "注册详情", timeline: "时间线", failureReason: "失败原因", empty: "暂无符合条件的注册记录",
+          all: "全部", detail: "详情", detailTitle: "注册详情", loginDetailTitle: "登录详情", timeline: "时间线", failureReason: "失败原因", empty: "暂无符合条件的注册记录",
           clear: "清空所有已结束记录", clearTitle: "清空已结束的注册记录？", clearHelp: "将永久删除你在所有页面中已结束的记录及时间线，不影响正在执行的任务、账号和累计统计。", cleared: "已清空 {{count}} 条记录",
           selectPage: "全选本页", deselect: "取消全选", export: "导出本页", exportSelected: "导出选中（{{count}}）", total: "共 {{count}} 条",
           start: "开始时间", end: "结束时间", duration: "用时", result: "注册结果", target: "换绑目标", task: "任务编号", batch: "批量", single: "单个", login: "已有账号登录", mode: "注册方式",
@@ -2187,8 +2194,15 @@ const resources = {
       settingsBuildTransport: { responseHeaderTimeout: "Response header timeout", responseHeaderTimeoutHelp: "Maximum time to wait for the first Grok Build response headers after the request body is sent.", streamIdleTimeout: "Stream idle timeout", streamIdleTimeoutHelp: "Maximum wait for useful generated content or tool progress. Keepalives and private control events do not extend the deadline." },
       settingsAdobe: { title: "Adobe Firefly", sherlockMintAPI: "Mint service URL", sherlockMintAPIHelp: "Base URL of the mint service that issues x-arp-session-id; the gateway calls its GET /mint. Docker Compose deployments default to http://mint:8777. Public addresses must use HTTPS on port 443. Leave empty and Adobe jobs cannot be submitted. Test makes the gateway send one real /mint request to the address in the box; without a cached token it can take tens of seconds.", testMint: "Test", mintTestPassed: "Mint service OK in {{duration}}", timeout: "Upstream request timeout", timeoutHelp: "Timeout for each Adobe upstream request (submit, poll, upload, download); it does not cap the whole job. From 5 seconds to 30 minutes. Default 60 seconds." },
       museRegister: {
+        verification: {
+          ccv: "CCV verification", age: "Age verification", face: "Face verification", email: "Email verification", sms: "SMS verification", phone: "Phone verification",
+          twoFactor: "Two-factor authentication", device: "Device verification", captcha: "CAPTCHA", other: "Other verification",
+          unknown: "Muse did not specify a verification method", missing: "Verification type not recorded", required: "{{type}} required",
+          legacy: "This record retained only the checkpoint status. The verification type and original response were not saved.",
+          noReceipt: "The original response was not saved for this record.", incomplete: "Verification pending. Credentials unchanged.", seeField: "See the verification field in Details", signal: "Decision field",
+        },
         upstream: {
-          view: "View upstream response", title: "Upstream response", body: "Response body", headers: "Response headers", copy: "Copy body", binary: "Binary · Base64", location: "Redirect target (Location)",
+          view: "View original response", title: "Upstream response", snapshot: "Access status JSON", extracted: "This is the access status JSON extracted from the response. Page HTML is omitted.", body: "Response body", headers: "Response headers", copy: "Copy body", binary: "Binary · Base64", location: "Redirect target (Location)",
           local: "Local error code", code: "Upstream error code", message: "Upstream message", format: "Response format",
           formats: { json: "JSON", html: "HTML", text: "Plain text", empty: "Empty", large: "Oversized", other: "Other" },
           omitted: "No response body was saved for this record.", html: "The upstream service returned a web page. Its contents are hidden.", empty: "The response had no body.", large: "This older record did not retain the large response body.",
@@ -2241,7 +2255,7 @@ const resources = {
         providers: { gmail: "Gmail", manual: "Enter code manually", omnimail: "OmniMail · Custom domain", icloud: "OmniMail · Forwarded iCloud alias" },
         records: {
           tab: "Records", title: "Registration records", hint: "Your tasks only. Selection and export apply to the current page.",
-          all: "All", detail: "Details", detailTitle: "Registration details", timeline: "Timeline", failureReason: "Failure reason", empty: "No matching registration records",
+          all: "All", detail: "Details", detailTitle: "Registration details", loginDetailTitle: "Login details", timeline: "Timeline", failureReason: "Failure reason", empty: "No matching registration records",
           clear: "Clear finished records", clearTitle: "Clear finished registration records?", clearHelp: "Permanently delete your finished records and timelines across all pages. Active tasks, accounts and totals are unaffected.", cleared: "Removed {{count}} records",
           selectPage: "Select page", deselect: "Deselect page", export: "Export page", exportSelected: "Export selected ({{count}})", total: "{{count}} records",
           start: "Started", end: "Ended", duration: "Duration", result: "Registration result", target: "New email", task: "Task ID", batch: "Batch", single: "Single", login: "Existing account login", mode: "Mode",

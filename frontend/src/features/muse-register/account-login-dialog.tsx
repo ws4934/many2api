@@ -15,8 +15,8 @@ import { TaskPrompt } from "./task-prompt";
 import { useTaskCommand } from "./use-task-command";
 import { cacheSession, useTaskSession } from "./use-task-tracking";
 import { StartupProgress } from "./startup-progress";
-import { UpstreamButton } from "./upstream-response";
-import { privateMutation, stateLabel } from "./queries";
+import { UpstreamButton, VerificationNotice } from "./upstream-response";
+import { privateMutation, resultLabelKey, stateLabel } from "./queries";
 import { museFailure, startMuseLogin } from "./muse-register-api";
 
 export function MuseLoginDialog({ accountId, label, onClose, onCheck }: {
@@ -48,6 +48,7 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck }: {
     onError: (error: Error) => { if (!museFailure(error)) toast.error(error.message); },
   });
   const busy = startMutation.isPending || command.submitting;
+  const startFailure = startMutation.isError ? museFailure(startMutation.error) : undefined;
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -69,10 +70,10 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck }: {
             </Select>
             {mode !== "manual" && <p className="text-xs text-muted-foreground">{t(mode === "saved" ? "accounts.muse.savedLoginHelp" : "accounts.muse.otpAutoHelp")}</p>}
           </div>
-          {startMutation.isError && museFailure(startMutation.error) ? (
+          {startMutation.isError && startFailure ? (
             <div role="alert" className="space-y-2 rounded-lg border border-destructive/25 bg-destructive/5 p-3 text-sm text-destructive">
               <p>{startMutation.error.message}</p>
-              <UpstreamButton diagnostic={museFailure(startMutation.error)} />
+              <VerificationNotice diagnostic={startFailure} />
             </div>
           ) : sessionQuery.isError ? (
             <div role="alert" className="space-y-2 text-sm text-destructive">
@@ -83,15 +84,16 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck }: {
             <div className="space-y-3 rounded-lg border border-border/70 bg-secondary/20 p-3">
               <div className="flex items-center gap-2 text-xs">
                 <Badge variant={pendingAccess ? "outline" : session.state === "done" ? "default" : session.state === "failed" || session.state === "blocked" ? "destructive" : "secondary"}>
-                  {pendingAccess ? t(`museRegister.records.status.${session.registrationResult}`) : stateLabel(session.state, t)}
+                  {pendingAccess && session.registrationResult ? t(resultLabelKey(session.registrationResult, undefined, session.upstream?.verification?.kind)) : stateLabel(session.state, t)}
                 </Badge>
                 <span className="text-muted-foreground">{session.email || label}</span>
                 {sessionQuery.isFetching && <Spinner className="ml-auto" />}
               </div>
               {session.startup && <StartupProgress timing={session.startup} />}
-              {pendingAccess && done && <p role="status" className="text-xs text-amber-700 dark:text-amber-400">{t("museRegister.boundPending")}</p>}
+              {pendingAccess && <VerificationNotice diagnostic={session} result={session.registrationResult} note={done ? t("museRegister.boundPending") : undefined} />}
               <TaskPrompt key={session.sessionId} session={session} command={command} />
-              {session.errorMessage ? <><p className="text-xs text-destructive">{session.errorMessage}</p><UpstreamButton diagnostic={session} /></> : null}
+              {!pendingAccess && session.errorMessage && <p className="text-xs text-destructive">{session.errorMessage}</p>}
+              {!pendingAccess && (done || session.errorMessage) && <UpstreamButton diagnostic={session} />}
               {session.state === "done" && session.result?.accountId === Number(accountId) ? (
                 <p className="text-xs text-emerald-700 dark:text-emerald-300">{t("accounts.muse.reloginDone")}{session.result?.vmId ? ` · VM ${session.result.vmId}` : ""}</p>
               ) : null}

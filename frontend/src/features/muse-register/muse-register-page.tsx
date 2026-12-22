@@ -31,8 +31,8 @@ import { RegistrationRecords } from "./registration-records";
 import { RegistrationStats } from "./registration-stats";
 import { MuseEmailPoolPanel } from "./email-pool";
 import { BackupProxies, RegistrationProxy, RebindEgressNode } from "./task-route";
-import { availableGmailQuery, gmailPoolQuery, privateMutation, stateLabel } from "./queries";
-import { UpstreamButton } from "./upstream-response";
+import { availableGmailQuery, gmailPoolQuery, privateMutation, resultLabelKey, stateLabel } from "./queries";
+import { VerificationNotice } from "./upstream-response";
 import {
   cancelMuseBatch, getMuseRegistrationOptions, museFailure, startMuseBatch, startMuseLogin,
   startMuseRebind, startMuseRegistration, useOmniMailDomains,
@@ -575,7 +575,7 @@ export function MuseRegisterPage() {
                 <Badge variant="outline" className="text-amber-700 dark:text-amber-400">{t("museRegister.poolFilters.review")}</Badge>
               ) : unregistered ? <Badge variant="secondary">{t("museRegister.unregistered")}</Badge> : completedResult && completedResult !== "success" ? (
                 <Badge variant="outline" className="gap-1 text-amber-700 dark:text-amber-400">
-                  <AlertCircle className="size-3" />{t(`museRegister.records.status.${completedResult}`)}
+                  <AlertCircle className="size-3" />{t(resultLabelKey(completedResult, undefined, session?.upstream?.verification?.kind))}
                 </Badge>
               ) : session ? <Badge variant={stateBadgeVariant[session.state] ?? "secondary"}>{stateLabel(session.state, t)}</Badge> : null}
               {sessionQuery.isFetching ? <Spinner className="ml-auto" /> : null}
@@ -586,7 +586,7 @@ export function MuseRegisterPage() {
                 <div className="min-w-0 space-y-2">
                   <p className="break-words leading-5">{startError?.message || statusError}</p>
                   <ConnectionPhases phases={startError?.diagnostic?.phases} failed />
-                  <UpstreamButton diagnostic={startError?.diagnostic} />
+                  {startError?.diagnostic && <VerificationNotice diagnostic={startError.diagnostic} />}
                   {sessionQuery.isError && !expired ? (
                     <Button variant="outline" size="sm" disabled={sessionQuery.isFetching} onClick={() => void sessionQuery.refetch()}>
                       <RefreshCw />{t("museRegister.refreshStatus")}

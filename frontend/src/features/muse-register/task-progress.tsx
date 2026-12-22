@@ -2,7 +2,7 @@ import { canAct } from "./task-actions";
 import { useTaskCommand } from "./use-task-command";
 import { TaskPrompt } from "./task-prompt";
 import { StartupProgress } from "./startup-progress";
-import { UpstreamButton } from "./upstream-response";
+import { UpstreamButton, VerificationNotice } from "./upstream-response";
 import { CheckBindingButton } from "./binding-dialog";
 import { resultLabelKey, stateLabel } from "./queries";
 import { AlertCircle, CheckCircle2, Copy, RefreshCw, XCircle } from "lucide-react";
@@ -52,14 +52,21 @@ export function BatchPanel({ batch, error, fetching, cancelling, onCancel, onRef
             <span className="min-w-0 flex-1 truncate font-mono">{item.email}</span>
             <Badge variant="outline">{t(`museRegister.providers.${item.provider}`)}</Badge>
             <Badge variant={item.registrationResult === "success" ? "default" : item.registrationResult === "failed" || item.registrationResult === "blocked" || item.state === "failed" ? "destructive" : "secondary"}>
-              {item.registrationResult ? t(resultLabelKey(item.registrationResult, item.result?.existing)) : stateLabel(item.state, t)}
+              {item.registrationResult ? t(resultLabelKey(item.registrationResult, item.result?.existing, item.upstream?.verification?.kind)) : stateLabel(item.state, t)}
             </Badge>
             {item.result?.accountId ? <span className="text-muted-foreground">#{item.result.accountId}</span> : null}
             {item.manualReason && !canAct(item, "submit_otp") && <span className="text-xs text-muted-foreground">{item.manualReason}</span>}
             {running && item.sessionId && !error && (
               <BatchPrompt key={item.sessionId} item={item} batchId={batch.id} disabled={cancelling} />
             )}
-            {item.errorMessage ? <><span className="w-full break-words text-destructive sm:w-auto">{item.errorMessage}</span><UpstreamButton diagnostic={item} /></> : null}
+            {item.registrationResult === "checkpoint" || item.upstream?.verification ? (
+              <div className="min-w-0 basis-full"><VerificationNotice diagnostic={item} result={item.registrationResult} /></div>
+            ) : (
+              <>
+                {item.errorMessage && <span className="w-full break-words text-destructive sm:w-auto">{item.errorMessage}</span>}
+                {(item.registrationResult || item.errorMessage) && <UpstreamButton diagnostic={item} />}
+              </>
+            )}
           </div>
         ))}
       </div>
@@ -178,14 +185,18 @@ export function SessionDetails({ onOpenChild, bindingBusy, session, command, onR
           <Button type="button" size="sm" variant="outline" disabled={submitting} onClick={onPrepareRegistration}>
             {t("museRegister.prepareRegistration")}
           </Button>
+          <UpstreamButton diagnostic={session} />
         </div>
       ) : session.bindingReview ? (
         <div role="status" className="space-y-2 rounded-lg border border-amber-500/25 bg-amber-500/5 p-3 text-sm leading-6">
           <p>{t("museRegister.bindingReviewHelp")}</p>
           <UpstreamButton diagnostic={session} />
         </div>
+      ) : session.registrationResult === "checkpoint" || (session.state === "done" && notActivated && !result?.accountId) ? (
+        <VerificationNotice diagnostic={session} result={session.registrationResult}
+          note={session.state === "done" ? t(session.accountId ? "museRegister.boundPending" : "museRegister.notSaved") : undefined} />
       ) : session.errorMessage ? (
-        <div className={session.registrationResult === "checkpoint" ? "flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/5 p-3 text-xs text-amber-700 dark:text-amber-400" : "flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive"}>
+        <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <div className="min-w-0 space-y-2">
             <p className="break-words text-sm">{session.kind === "login" && session.errorCode === "account_not_found" ? t("museRegister.domainNotFound") : session.errorMessage}</p>
@@ -196,11 +207,6 @@ export function SessionDetails({ onOpenChild, bindingBusy, session, command, onR
       {session.accountId && Number.isSafeInteger(session.accountId) && ["failed", "cancelled", "blocked"].includes(session.state) ? (
         <CheckBindingButton accountId={String(session.accountId)} />
       ) : null}
-      {session.state === "done" && notActivated && !result?.accountId && (
-        <p role="status" className="rounded-lg border border-amber-500/25 bg-amber-500/5 p-3 text-sm leading-6">
-          {t(session.accountId ? "museRegister.boundPending" : "museRegister.notSaved")}
-        </p>
-      )}
       {session.state === "done" && result && (!notActivated || result.accountId) ? (
         <div className="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs">
           <p className="flex items-center gap-2 font-medium text-primary">
@@ -227,6 +233,7 @@ export function SessionDetails({ onOpenChild, bindingBusy, session, command, onR
             </div>
           ) : null}
           <div className="flex flex-wrap gap-2 pt-1">
+            <UpstreamButton diagnostic={session} />
             {onOpenChild && <Button size="sm" onClick={onOpenChild}>{t("museRegister.openRebind")}</Button>}
             {rebindId && Number.isSafeInteger(rebindId) && (
               <Button size="sm" disabled={bindingBusy} onClick={() => onRebind(rebindId)}>{t("museRegister.modeRebind")}</Button>
