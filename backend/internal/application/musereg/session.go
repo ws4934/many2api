@@ -72,7 +72,7 @@ func (s *Service) SubmitOTP(ctx context.Context, sessionID string, adminID uint6
 	if err != nil {
 		return SessionView{}, err
 	}
-	if payload.Status != "awaiting_otp" && payload.Status != "auto_waiting" {
+	if !payload.allows("submit_otp") {
 		return s.view(session, payload), ErrSessionDone
 	}
 	if strings.TrimSpace(code) == "" {
@@ -89,7 +89,7 @@ func (s *Service) completeSession(ctx context.Context, sessionID string, adminID
 	if err != nil {
 		return SessionView{}, err
 	}
-	if payload.Status != "auto_waiting" && (automatic || payload.Status != "awaiting_otp") {
+	if !payload.allows("submit_otp") || (automatic && payload.Status != "auto_waiting") {
 		return s.view(session, payload), ErrSessionDone
 	}
 	// One budget covers the whole confirmation, including all page requests.
@@ -184,7 +184,7 @@ func (s *Service) Cancel(ctx context.Context, sessionID string, adminID uint64) 
 	if err != nil {
 		return SessionView{}, err
 	}
-	if payload.Status == "sending_otp" || payload.Status == "confirming" || payload.Status == "resending" || payload.Status == "rebind_starting" {
+	if !terminal(payload.Status) && !payload.allows("cancel") {
 		return s.view(session, payload), ErrSessionDone
 	}
 	if !terminal(payload.Status) {
@@ -204,10 +204,10 @@ func (s *Service) ResendOTP(ctx context.Context, sessionID string, adminID uint6
 	if err != nil {
 		return SessionView{}, err
 	}
-	if payload.Status != "awaiting_otp" && payload.Status != "auto_waiting" {
+	if !payload.allows("submit_otp") {
 		return s.view(session, payload), ErrSessionDone
 	}
-	if payload.Kind == "rebind" {
+	if !payload.allows("resend") {
 		return s.view(session, payload), InputError("换绑会话不支持重发验证码，请重新发起换绑")
 	}
 	previous := payload.Status
@@ -228,7 +228,7 @@ func (s *Service) ResendOTP(ctx context.Context, sessionID string, adminID uint6
 		}
 		s.progress(adminID, payload.RecordID)(dispatch.DispatchStep())
 		payload.ErrorCode, payload.Upstream = "", nil
-		if session.TaskType == "register" && !payload.LoginApproved && payload.existingAddress() {
+		if payload.Kind == "register" && !payload.LoginApproved && payload.existingAddress() {
 			payload.awaitLogin()
 		}
 	}

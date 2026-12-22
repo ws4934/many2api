@@ -150,6 +150,7 @@ func (unavailableStore) Create(context.Context, account.AuthSession) error {
 func TestSessionStorageFailsClosed(t *testing.T) {
 	ctx := t.Context()
 	s, session, payload := storageFixture(t, memory.NewDeviceSessionStore())
+	payload.persistedStatus = payload.Status
 	if err := s.saveSession(ctx, session, payload); err != ErrSessionNotFound {
 		t.Fatalf("update of a missing record: %v", err)
 	}

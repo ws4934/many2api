@@ -1,0 +1,166 @@
+package musereg
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"sync/atomic"
+	"testing"
+
+	"github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/repository"
+)
+
+func TestAccessDecisionAndMailbox(t *testing.T) {
+	ctx := t.Context()
+	t.Run("manual-preflight", func(t *testing.T) {
+		s, _ := registrationFixtureWithOverride(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path == "/" {
+				w.WriteHeader(503)
+				return true
+			}
+			return false
+		})
+		before, _ := s.ListEmailPool(ctx, "gmail")
+		v, err := s.Start(ctx, 1, StartInput{AsyncStart: true, Email: before[0].Email, EmailProvider: "manual"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		v = waitStart(t, s, v.SessionID, func(v SessionView) bool { return terminal(v.State) })
+		after, _ := s.ListEmailPool(ctx, "gmail")
+		av, _ := s.AvailableAddresses(ctx, before[0].ID, "", 1, 20)
+		if before[0].State != after[0].State || av.Total != 1 || v.Startup.SendingAt != 0 || v.State != "failed" {
+			t.Fatal("preflight", before[0].State, "->", after[0].State, "hasCred", after[0].HasCredential, "available", av.Total, "sendAt", v.Startup.SendingAt, "code", v.ErrorCode)
+		}
+	})
+	t.Run("login", func(t *testing.T) {
+		for _, mode := range []string{"direct", "selection"} {
+			var login atomic.Bool
+			s, _ := accountFlowFixture(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+				if !login.Load() {
+					return false
+				}
+				switch r.URL.Path {
+				case "/api/auth/native/send-otp":
+					io.WriteString(w, `{"flow":"login"}`)
+				case "/api/auth/native/confirm-otp", "/api/auth/native/select-account":
+					if mode == "selection" && r.URL.Path == "/api/auth/native/confirm-otp" {
+						io.WriteString(w, selectionReply)
+						return true
+					}
+					w.Header().Add("Set-Cookie", "hatch_sess=fixture; Domain=.muse.ai; Path=/; HttpOnly; Secure")
+					io.WriteString(w, `{"auth_meta_session":{"frl_access_token":"fixture","frl_account_id":"id"}}`)
+				case "/access":
+					io.WriteString(w, `{"resolvedDestination":"waitlist","status":{"hasHatchAccess":false,"isGeoGated":true,"ccvStatus":"ccv_required","isTosAccepted":false}}`)
+				default:
+					return false
+				}
+				return true
+			}, false)
+			_, r := awaitRegistration(t, s, StartInput{})
+			login.Store(true)
+			v, err := s.StartLogin(ctx, 1, LoginInput{AccountID: r.AccountID, AsyncStart: true, EmailProvider: "manual"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			v = waitStart(t, s, v.SessionID, func(v SessionView) bool { return v.State == "awaiting_otp" })
+			v, err = s.SubmitOTP(ctx, v.SessionID, 1, "123456")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "selection" {
+				v, err = s.SelectAccount(ctx, v.SessionID, 1, "0")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			pool, _ := s.ListEmailPool(ctx, "gmail")
+			if v.State != "done" || v.RegistrationResult != "waitlist" || v.Result != nil || pool[0].State != "bound" || pool[0].LastError != "waitlist" {
+				t.Fatal(mode, "same access=waitlist", "state", v.State, "result", v.RegistrationResult, "errorCode", v.ErrorCode, "pool", pool[0].State, pool[0].LastError)
+			}
+		}
+	})
+}
+
+type missedFinish struct {
+	repository.DeviceSessionRepository
+}
+
+func (m missedFinish) Update(ctx context.Context, v account.AuthSession) error {
+	if v.Finished {
+		return errors.New("fixture write interrupted")
+	}
+	return m.DeviceSessionRepository.Update(ctx, v)
+}
+func TestRecoverCommittedRebind(t *testing.T) {
+	ctx := t.Context()
+	s, _ := accountFlowFixture(t, "main_app", nil, false)
+	_, rec := awaitRegistration(t, s, StartInput{})
+	del := true
+	v, err := s.StartRebind(ctx, 1, RebindInput{AccountID: rec.AccountID, EmailProvider: "manual", NewEmail: "new@example.org", DeleteOld: &del, AsyncStart: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := v.SessionID
+	waitStart(t, s, id, func(v SessionView) bool { return v.State == "awaiting_otp" })
+	old := s.sessions
+	s.sessions = missedFinish{old}
+	_, err = s.SubmitOTP(ctx, id, 1, "123456")
+	s.sessions = old
+	if !errors.Is(err, ErrSessionStorage) {
+		t.Fatal("expected write outage", err)
+	}
+	a, _, err := s.accounts.GetCredentialState(ctx, rec.AccountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := s.ListEmailPool(ctx, "gmail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, p, err := s.loadSession(ctx, id, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Email != "new@example.org" || pool[0].State != "available" || p.Status != "confirming" {
+		t.Fatal("local account changed", a.Email == "new@example.org", "old pool", pool[0].State, "session", p.Status)
+	}
+	if err := s.finishInterrupted(ctx, session, p); err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.Get(ctx, id, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.State != "done" || view.Result == nil || view.Result.BoundEmail != a.Email || view.Result.KeptOldEmail {
+		t.Fatal("after recovery", view.State, view.ErrorCode, "binding review", view.BindingReview)
+	}
+}
+func TestMachineRejectsInvalidCommands(t *testing.T) {
+	for status, spec := range phases {
+		p := sessionPayload{Kind: "register", Status: status, persistedStatus: status}
+		if spec.final && (p.validTransition() || len(p.actions()) != 0) {
+			t.Fatal(status)
+		}
+		if p.allows("cancel") != slices.Contains(spec.next, "cancelled") {
+			t.Fatal(status)
+		}
+		for _, next := range spec.next {
+			if _, ok := phases[next]; !ok {
+				t.Fatal(status, next)
+			}
+		}
+	}
+	p := sessionPayload{Kind: "rebind", Status: "awaiting_otp", persistedStatus: "awaiting_otp"}
+	if p.allows("resend") || !p.allows("submit_otp") {
+		t.Fatal(p.actions())
+	}
+	for _, next := range []string{"done", "awaiting_login", "resending", "invalid"} {
+		p.Status = next
+		if p.validTransition() {
+			t.Fatal(next)
+		}
+	}
+}

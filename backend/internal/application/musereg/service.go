@@ -160,6 +160,7 @@ type ResultView struct {
 }
 
 type SessionView struct {
+	Actions            []string                       `json:"actions"`
 	MetaAccounts       []museregister.MetaAccount     `json:"metaAccounts,omitempty"`
 	BindingReview      bool                           `json:"bindingReview,omitempty"`
 	Startup            *StartupTiming                 `json:"startup,omitempty"`
@@ -212,6 +213,7 @@ type sessionPayload struct {
 	NextSessionID      string                         `json:"nextSessionId,omitempty"`
 	Registered         *ResultView                    `json:"registered,omitempty"`
 	revision           uint64
+	persistedStatus    string
 	Binding            *sessionBinding                  `json:"binding,omitempty"`
 	Kind               string                           `json:"kind,omitempty"`
 	AccountID          uint64                           `json:"accountId,omitempty"`

@@ -79,6 +79,7 @@ func TestConfigReloadAndAdmission(t *testing.T) {
 func TestTerminalWriteFailureIsNotSuccess(t *testing.T) {
 	s, session, payload := storageFixture(t, unavailableStore{memory.NewDeviceSessionStore()})
 	s.active[session.ID] = struct{}{}
+	payload.persistedStatus = "confirming"
 	payload.Status = "done"
 	_, err := s.finishSession(t.Context(), session, payload)
 	if !errors.Is(err, ErrSessionStorage) || len(s.active) > 0 {
@@ -136,6 +137,10 @@ func TestSessionPrivacy(t *testing.T) {
 			if state == "cancelled" {
 				_, err = s.Cancel(ctx, session.ID, session.AdminID)
 			} else {
+				payload.Status = "confirming"
+				if err = s.saveSession(ctx, session, payload); err != nil {
+					t.Fatal(err)
+				}
 				payload.Status = state
 				payload.Result = &ResultView{Email: payload.Reg.Email, VMID: "public-vm"}
 				_, err = s.finishSession(ctx, session, payload)
@@ -152,7 +157,11 @@ func TestSessionPrivacy(t *testing.T) {
 				t.Fatal("terminal state retained private data", err)
 			}
 			view, err := s.Get(ctx, session.ID, session.AdminID)
-			if err != nil || view.State != state || len(view.Logs) != 1 {
+			wantLogs := 2
+			if state == "cancelled" {
+				wantLogs = 1
+			}
+			if err != nil || view.State != state || len(view.Logs) != wantLogs {
 				t.Fatalf("unexpected session state: %q, error: %v", view.State, err)
 			}
 			if state == "done" {

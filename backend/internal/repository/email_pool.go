@@ -38,7 +38,7 @@ type EmailPoolRepository interface {
 	// ClaimRegistrationEmail reserves an existing credential; id=0 picks the first available entry of this kind.
 	ClaimRegistrationEmail(ctx context.Context, kind string, id uint64, usedFor string) (emailpool.Entry, error)
 	ClaimDomainLogin(ctx context.Context, email, owner string) (emailpool.Entry, error)
-	ClaimSingleGmail(ctx context.Context, email string, poolID, accountID uint64, owner string) (emailpool.Entry, error)
+	ClaimSingleGmail(ctx context.Context, email string, poolID, accountID uint64, owner string) (emailpool.Entry, bool, error)
 	ClaimReviewLogin(ctx context.Context, id uint64, usedFor string) (emailpool.Entry, error)
 	ReleaseRegistrationEmail(ctx context.Context, id uint64, usedFor string) error
 	// MarkEmailPoolUsed inserts the entry when missing and marks it used.

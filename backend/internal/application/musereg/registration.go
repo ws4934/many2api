@@ -99,8 +99,11 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 			return SessionView{}, InputError("邮箱正在使用、已停用或与已有账号不匹配")
 		}
 	} else if kind == "manual" || input.LoginAccountID != 0 {
-		initialState = emailpool.Review
-		entry, err = s.pool.ClaimSingleGmail(ctx, input.Email, input.EmailPoolID, input.LoginAccountID, usedFor)
+		var available bool
+		entry, available, err = s.pool.ClaimSingleGmail(ctx, input.Email, input.EmailPoolID, input.LoginAccountID, usedFor)
+		if !available {
+			initialState = emailpool.Review
+		}
 	} else if input.ReviewLogin {
 		initialState = emailpool.Review
 		entry, err = s.pool.ClaimReviewLogin(ctx, input.EmailPoolID, usedFor)
@@ -392,23 +395,7 @@ func (s *Service) confirmRegistration(ctx context.Context, session accountdomain
 			s.progress(session.AdminID, session.ID)(payload.Status)
 			return s.view(session, payload), nil
 		}
-		if payload.LoginApproved {
-			payload.failProvider(err, "muse_login_failed")
-			switch payload.ErrorCode {
-			case "muse_login_access_failed":
-				payload.ErrorCode = "muse_access_failed"
-			case "muse_login_session_failed":
-				payload.ErrorCode = "muse_session_failed"
-			}
-		} else {
-			payload.failProvider(err, "muse_registration_failed")
-		}
-		if (payload.ErrorCode == "geo_blocked" || payload.ErrorCode == "muse_access_failed") && (payload.Reg.Outcome == accountdomain.MuseWaitlist || payload.Reg.Outcome == accountdomain.MuseCheckpoint) {
-			// A specific access decision is more useful than the shared geo error.
-			payload.Status = "done"
-		} else if payload.ErrorCode == "geo_blocked" || payload.ErrorCode == "already_registered" {
-			payload.Status = "blocked"
-		}
+		payload.resolveAccessError(err, payload.LoginApproved)
 		return s.finishSession(ctx, session, payload)
 	}
 	if result.Existing != payload.LoginApproved {

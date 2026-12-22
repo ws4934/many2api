@@ -85,13 +85,18 @@ func (s *Service) loadSession(ctx context.Context, sessionID string, adminID uin
 		return accountdomain.AuthSession{}, nil, ErrSessionStorage
 	}
 	payload.revision = session.Revision
+	payload.persistedStatus = payload.Status
 	payload.stripPrivateData()
 	return session, &payload, nil
 }
 
 func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload) error {
+	if !payload.validTransition() {
+		return ErrSessionDone
+	}
 	// Capture ownership before sealSession removes the reservation and
 	// login consent. OTP dispatch alone never proves an address is free.
+	expected := payload.ExpectedCredential
 	recordID, change := payload.RecordID, terminalRecord(payload)
 	owner := payload.Reservation
 	if terminal(payload.Status) && payload.trackedAccess() && owner == "register:"+session.ID {
@@ -123,6 +128,10 @@ func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSes
 		if change.MailboxID != 0 {
 			owner = "" // settled in the same transaction as the terminal state
 		}
+	} else if store, ok := s.sessions.(interface {
+		FinishLoginDecision(context.Context, accountdomain.AuthSession, accountdomain.Credential, string) error
+	}); ok && payload.Kind == "login" && payload.Status == "done" && payload.Result == nil && expected != nil && payload.AccountID != 0 {
+		err = store.FinishLoginDecision(ctx, session, accountdomain.Credential{ID: payload.AccountID, Email: payload.Reg.Email, EncryptedState: expected.State, EncryptedAccessToken: expected.Primary, EncryptedRefreshToken: expected.Refresh}, payload.RegistrationResult)
 	} else {
 		err = s.sessions.Update(ctx, session)
 	}
@@ -133,6 +142,7 @@ func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSes
 		return ErrSessionStorage
 	}
 	payload.revision++
+	payload.persistedStatus = payload.Status
 	if session.Finished && owner != "" {
 		if change.ReleaseMailbox {
 			return s.settle(owner, emailpool.Available, 0, "")
@@ -149,5 +159,6 @@ func (s *Service) createSession(ctx context.Context, session accountdomain.AuthS
 	if err := s.sessions.Create(ctx, session); err != nil {
 		return ErrNewSessionStorage
 	}
+	payload.persistedStatus = payload.Status
 	return nil
 }

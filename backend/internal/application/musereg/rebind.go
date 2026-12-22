@@ -232,18 +232,19 @@ func (s *Service) confirmRebind(ctx context.Context, session accountdomain.AuthS
 		return s.finishSession(ctx, session, payload)
 	}
 	commit := accountdomain.MuseBindingCommit{OldEmail: rebindResult.OldEmail, NewEmail: rebindResult.BoundEmail, Owner: payload.Reservation, KeepOld: payload.Reg.ACS.KeepOld}
+	// Persist a receipt in the same transaction as account and pool changes.
+	state["muse_last_rebind_task"] = session.ID
 	if err := s.saveBinding(ctx, expected, state, payload.Reg, commit); err != nil {
 		payload.failProvider(err, "account_save_failed")
 		return s.finishSession(ctx, session, payload)
 	}
-	payload.Reservation = ""
-	payload.Result = &ResultView{
-		AccountID: payload.AccountID, Email: rebindResult.BoundEmail, BoundEmail: rebindResult.BoundEmail,
-		KeptOldEmail: commit.KeepOld, OldEmail: rebindResult.OldEmail, NewEmail: rebindResult.NewEmail,
-	}
-	payload.Status = "done"
+	payload.bindingCommitted(commit.OldEmail, commit.NewEmail, commit.KeepOld)
 	return s.finishSession(ctx, session, payload)
+}
 
+func (p *sessionPayload) bindingCommitted(oldEmail, newEmail string, keep bool) {
+	p.Status, p.Reservation, p.ErrorCode = "done", "", ""
+	p.Result = &ResultView{AccountID: p.AccountID, Email: newEmail, BoundEmail: newEmail, NewEmail: newEmail, OldEmail: oldEmail, KeptOldEmail: keep}
 }
 
 type BindingCheck struct {

@@ -23,7 +23,7 @@ func (p *sessionPayload) awaitLogin() {
 	}
 }
 
-// ContinueLogin authorizes only a single registration's existing account.
+// ContinueLogin authorizes only the selected task's existing account.
 // Reuse the dispatched OTP (or the already confirmed session) exactly once.
 func (s *Service) ContinueLogin(ctx context.Context, id string, adminID uint64) (SessionView, error) {
 	unlock := s.sessionLock(id)
@@ -32,7 +32,7 @@ func (s *Service) ContinueLogin(ctx context.Context, id string, adminID uint64) 
 		unlock()
 		return SessionView{}, err
 	}
-	if p.Kind != "register" || session.TaskType != "register" || p.Status != "awaiting_login" {
+	if !p.allows("approve_login") {
 		unlock()
 		return s.view(session, p), ErrSessionDone
 	}
@@ -110,7 +110,7 @@ func (s *Service) SelectAccount(ctx context.Context, id string, admin uint64, me
 	if err != nil {
 		return SessionView{}, err
 	}
-	if p.Status != "awaiting_account_selection" || (p.Kind != "login" && session.TaskType != "register") {
+	if !p.allows("select_account") {
 		return s.view(session, p), ErrSessionDone
 	}
 	if !p.Reg.CanSelectMetaAccount(metaID) {

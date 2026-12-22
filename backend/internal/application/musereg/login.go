@@ -189,12 +189,11 @@ func (s *Service) confirmLogin(ctx context.Context, session accountdomain.AuthSe
 		if len(payload.Reg.MetaAccounts) > 0 {
 			return s.awaitAccountSelection(ctx, session, payload, loginErr)
 		}
-		payload.failProvider(loginErr, "muse_login_failed")
-		if (payload.LoginApproved || input.metaID != "") && payload.ErrorCode == "muse_login_access_failed" &&
-			(payload.Reg.Outcome == accountdomain.MuseWaitlist || payload.Reg.Outcome == accountdomain.MuseCheckpoint) {
-			payload.Status = "done"
-			payload.RegistrationResult = recordResult(payload.Reg, false)
-		}
+		payload.resolveAccessError(loginErr, true)
+		return s.finishSession(ctx, session, payload)
+	}
+	if payload.Reg.Outcome != accountdomain.MuseProduct {
+		payload.Status, payload.ErrorCode = "failed", "muse_login_access_failed"
 		return s.finishSession(ctx, session, payload)
 	}
 	if !sameLoginIdentity(expected.UserID, state["frl_account_id"], loginResult) {

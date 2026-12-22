@@ -3,6 +3,7 @@ package musereg
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
@@ -122,7 +123,19 @@ func (s *Service) recoverTasks(ctx context.Context) error {
 // An account transaction may have committed after the last session checkpoint.
 // Reconstruct its public summary without repeating any external operation.
 func (s *Service) finishInterrupted(ctx context.Context, session account.AuthSession, p *sessionPayload) error {
+	wasConfirming := p.Status == "confirming"
 	p.Status, p.ErrorCode = "failed", "interrupted"
+	if p.Kind == "rebind" && wasConfirming && p.Reg.ACS != nil {
+		acs := p.Reg.ACS
+		c, state, err := s.accounts.GetCredentialState(ctx, p.AccountID)
+		if err != nil && !errors.Is(err, repository.ErrNotFound) {
+			return err
+		}
+		if err == nil && c.Provider == account.ProviderMuse && c.ID == p.AccountID && state["muse_last_rebind_task"] == session.ID &&
+			acs.NewEmail != "" && strings.EqualFold(c.Email, acs.NewEmail) && strings.EqualFold(state["bound_email"], acs.NewEmail) && strings.EqualFold(acs.OldEmail, p.RebindOldEmail) {
+			p.bindingCommitted(acs.OldEmail, acs.NewEmail, acs.KeepOld)
+		}
+	}
 	if store, ok := s.sessions.(recordStore); ok && p.trackedAccess() && p.RecordID != "" {
 		row, err := store.GetRecord(ctx, session.AdminID, p.RecordID)
 		if err != nil && !errors.Is(err, repository.ErrNotFound) {

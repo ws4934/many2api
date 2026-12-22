@@ -164,14 +164,6 @@ var errorMessages = map[string]string{
 	"muse_login_no_frl":        "登录响应缺少会话信息，请重试或重新导入账号",
 }
 
-func terminal(status string) bool {
-	switch status {
-	case "done", "failed", "blocked", "cancelled":
-		return true
-	}
-	return false
-}
-
 // Apply the same allowlist on read (including old encrypted records) and
 // before storage. No partial result is exposed if the account write failed.
 func (p *sessionPayload) stripPrivateData() {
@@ -255,16 +247,17 @@ func (p *sessionPayload) recordEvent() {
 	}
 }
 
-// Older sessions have the same persisted steps. Only a failed final read
-// needs reconciliation; preserve explicit rejections and local save errors.
+// A lost confirmation response or an uncommitted local save needs a read-only check.
 func (p *sessionPayload) bindingReview() bool {
 	if p.Kind != "rebind" || p.Status != "failed" {
 		return false
 	}
 	for i := len(p.Events) - 1; i >= 0; i-- {
 		switch p.Events[i].State {
+		case "confirming":
+			return p.ErrorCode == "interrupted"
 		case "binding_verified":
-			return false
+			return p.ErrorCode == "account_save_failed"
 		case "checking_final":
 			return true
 		}
@@ -312,7 +305,7 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 	if status == "awaiting_account_selection" {
 		choices = p.Reg.MetaAccounts
 	}
-	return SessionView{MetaAccounts: choices, BindingReview: bindingReview, Startup: startup, Upstream: p.Upstream, ManualReason: manualReasons[p.ManualReason], ManualFallback: p.ManualFallback && p.Status == "awaiting_otp", RegistrationResult: p.RegistrationResult, MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
+	return SessionView{Actions: p.actions(), MetaAccounts: choices, BindingReview: bindingReview, Startup: startup, Upstream: p.Upstream, ManualReason: manualReasons[p.ManualReason], ManualFallback: p.ManualFallback && p.Status == "awaiting_otp", RegistrationResult: p.RegistrationResult, MailRoute: emailprovider.MailRoute(p.EmailProvider), NextSessionID: next,
 		SessionID: session.ID, Kind: p.Kind, AccountID: p.AccountID, State: status,
 		Email: p.Reg.Email, Mailbox: p.Reg.Mailbox, EmailProvider: p.EmailProvider,
 		ExpiresAt: session.ExpiresAt, Logs: logs, Result: p.Result,

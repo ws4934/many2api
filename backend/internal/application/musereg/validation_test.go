@@ -321,7 +321,7 @@ func TestLoginRejectsUnconfirmedCredentialReplacement(t *testing.T) {
 		{"invalid response", "/api/auth/native/confirm-otp", 200, `{"success":false,"auth_meta_session":{"frl_access_token":"fixture"}}`, "muse_confirm_unexpected"},
 		{"unknown account", "/api/auth/native/confirm-otp", 200, `{"registration_state":"completion_required"}`, "account_not_found"},
 		{"unknown access", "/access", 503, "", "muse_login_access_failed"},
-		{"waiting", "/access", 200, `{"resolvedDestination":"waitlist","status":{"hasHatchAccess":false}}`, "muse_login_access_failed"},
+		{"waiting", "/access", 200, `{"resolvedDestination":"waitlist","status":{"hasHatchAccess":false}}`, ""},
 		{"empty workspace", "/api/session", 200, "{}", "muse_login_session_failed"},
 		{"rejected workspace", "/api/session", 401, "", "muse_login_session_failed"},
 	} {
@@ -385,10 +385,13 @@ func TestLoginRejectsUnconfirmedCredentialReplacement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.want != "" && (before.EncryptedAccessToken != after.EncryptedAccessToken || before.EncryptedRefreshToken != after.EncryptedRefreshToken || before.EncryptedState != after.EncryptedState) {
+			if tc.name == "waiting" && (v.RegistrationResult != "waitlist" || v.Result != nil) {
+				t.Fatal(v)
+			}
+			if (tc.want != "" || tc.name == "waiting") && (before.EncryptedAccessToken != after.EncryptedAccessToken || before.EncryptedRefreshToken != after.EncryptedRefreshToken || before.EncryptedState != after.EncryptedState) {
 				t.Fatal("replaced unverified credentials")
 			}
-			if tc.want == "" && before.EncryptedAccessToken == after.EncryptedAccessToken {
+			if tc.want == "" && tc.name != "waiting" && before.EncryptedAccessToken == after.EncryptedAccessToken {
 				t.Fatal("verified login not saved")
 			}
 		})
