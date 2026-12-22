@@ -1,21 +1,18 @@
 import { canAct } from "./task-actions";
-import { useMutation } from "@tanstack/react-query";
-import { MetaAccountChoice } from "./meta-account-choice";
+import { useTaskCommand } from "./use-task-command";
+import { TaskPrompt } from "./task-prompt";
 import { StartupProgress } from "./startup-progress";
 import { UpstreamButton } from "./upstream-response";
 import { CheckBindingButton } from "./binding-dialog";
-import { privateMutation, stateLabel } from "./queries";
+import { stateLabel } from "./queries";
 import { AlertCircle, CheckCircle2, Copy, RefreshCw, XCircle } from "lucide-react";
-import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
-import { cancelMuseRegistration, continueMuseRegistrationLogin, selectMuseAccount, submitMuseRegistrationOTP, type MuseBatchItemDTO, type MuseBatchDTO, type MuseRegistrationSessionDTO } from "@/features/muse-register/muse-register-api";
+import type { MuseBatchItemDTO, MuseBatchDTO, MuseRegistrationSessionDTO } from "@/features/muse-register/muse-register-api";
 
 export function BatchPanel({ batch, error, fetching, cancelling, onCancel, onRefresh }: {
   batch: MuseBatchDTO | null; error: string; fetching: boolean; cancelling: boolean; onRefresh?: () => void; onCancel: () => void;
@@ -61,12 +58,9 @@ export function BatchPanel({ batch, error, fetching, cancelling, onCancel, onRef
               {item.registrationResult ? t(`museRegister.records.status.${item.registrationResult}`) : stateLabel(item.state, t)}
             </Badge>
             {item.result?.accountId ? <span className="text-muted-foreground">#{item.result.accountId}</span> : null}
-            {item.manualReason && <span className="text-xs text-muted-foreground">{item.manualReason}</span>}
-            {running && item.state === "awaiting_otp" && item.sessionId && item.actions?.includes("submit_otp") && (
-              <BatchManualCode key={item.sessionId} sessionId={item.sessionId} disabled={cancelling} onRefresh={onRefresh} />
-            )}
-            {running && item.sessionId && (item.actions?.includes("approve_login") || item.actions?.includes("select_account")) && (
-              <BatchDecision key={item.sessionId + item.state} item={item} sessionId={item.sessionId} disabled={cancelling} onRefresh={onRefresh} />
+            {item.manualReason && !canAct(item, "submit_otp") && <span className="text-xs text-muted-foreground">{item.manualReason}</span>}
+            {running && item.sessionId && !error && (
+              <BatchPrompt key={item.sessionId} item={item} batchId={batch.id} disabled={cancelling} />
             )}
             {item.errorMessage ? <><span className="w-full break-words text-destructive sm:w-auto">{item.errorMessage}</span><UpstreamButton diagnostic={item} /></> : null}
           </div>
@@ -76,95 +70,16 @@ export function BatchPanel({ batch, error, fetching, cancelling, onCancel, onRef
   );
 }
 
-function LoginDecision({ submitting, onLogin, onCancel, batch }: {
-  submitting: boolean; onLogin: () => void; onCancel: () => void; batch?: boolean;
-}) {
+function BatchPrompt({ item, batchId, disabled }: { item: MuseBatchItemDTO; batchId: string; disabled: boolean }) {
   const { t } = useTranslation();
-  return (
-    <div className="space-y-2 rounded-lg border border-primary/25 bg-primary/5 p-3 text-sm">
-      <p role="status" className="font-medium">{t("museRegister.existingPrompt")}</p>
-      <p className="leading-6 text-muted-foreground">{t("museRegister.existingHelp")}</p>
-      <div className="flex flex-wrap gap-2 pt-1">
-        <Button size="sm" disabled={submitting} onClick={onLogin}>{submitting && <Spinner />}{t("museRegister.continueLogin")}</Button>
-        <Button size="sm" variant="outline" disabled={submitting} onClick={onCancel}>{t(batch ? "museRegister.skipItem" : "common.cancel")}</Button>
-      </div>
-    </div>
-  );
-}
-
-function BatchDecision({ item, sessionId, disabled, onRefresh }: {
-  item: MuseBatchItemDTO; sessionId: string; disabled: boolean; onRefresh?: () => void;
-}) {
-  const { t } = useTranslation();
-  const choice = useMutation({
-    ...privateMutation,
-    mutationFn: (action: "login" | "skip" | { account: string }) => {
-      if (action === "skip") return cancelMuseRegistration(sessionId);
-      if (action === "login") return continueMuseRegistrationLogin(sessionId);
-      return selectMuseAccount(sessionId, false, action.account);
-    },
-    onError: (err: Error) => toast.error(err.message),
-    onSettled: () => onRefresh?.(),
-  });
-  const busy = disabled || choice.isPending || choice.isSuccess;
-  const skip = () => choice.mutate("skip");
+  const command = useTaskCommand(item, { source: "batch", id: batchId });
+  const decision = canAct(item, "approve_login") || canAct(item, "select_account");
+  if (!decision && !canAct(item, "submit_otp") && !canAct(item, "cancel")) return null;
   return (
     <div className="basis-full space-y-2">
-      <p className="text-xs text-muted-foreground" role="status">{t("museRegister.batchDecision")}</p>
-      {item.actions?.includes("select_account") ? (
-        <MetaAccountChoice session={item} cancelLabel={t("museRegister.skipItem")} busy={busy} onSelect={(account) => choice.mutate({ account })} onCancel={skip} />
-      ) : (
-        <LoginDecision batch submitting={busy} onLogin={() => choice.mutate("login")} onCancel={skip} />
-      )}
+      {decision && <p className="text-xs text-muted-foreground" role="status">{t("museRegister.batchDecision")}</p>}
+      <TaskPrompt session={item} command={command} disabled={disabled} />
     </div>
-  );
-}
-
-function BatchManualCode({ sessionId, disabled, onRefresh }: { sessionId: string; disabled: boolean; onRefresh?: () => void }) {
-  const { t } = useTranslation();
-  const [submitted, setSubmitted] = useState(false);
-  const submit = useMutation({
-    ...privateMutation,
-    mutationFn: (code: string) => submitMuseRegistrationOTP(sessionId, code),
-    onSuccess: () => setSubmitted(true),
-    onError: (err: Error) => toast.error(err.message),
-    onSettled: () => onRefresh?.(),
-  });
-  return (
-    <div className="basis-full space-y-2 rounded-lg bg-background p-3">
-      <p role="status" className="text-xs text-muted-foreground">{t(submitted ? "museRegister.states.confirming" : "museRegister.manualFallback")}</p>
-      {!submitted && <CodeInput busy={disabled || submit.isPending} pending={submit.isPending}
-        onSubmit={(code) => submit.mutate(code, { onSettled: submit.reset })} />}
-    </div>
-  );
-}
-
-// Scope the code to the visible prompt. Expiry, cancellation and a session
-// change all unmount the input, including any unsubmitted digits.
-function CodeInput({ busy, pending, onSubmit, onResend }: {
-  busy: boolean;
-  pending: boolean;
-  onSubmit: (code: string) => void;
-  onResend?: () => void;
-}) {
-  const { t } = useTranslation();
-  const [otp, setOtp] = useState("");
-  const inputId = useId();
-  return (
-    <form onSubmit={(event) => {
-      event.preventDefault();
-      if (!busy && otp) {
-        onSubmit(otp);
-        setOtp("");
-      }
-    }}>
-      <Label htmlFor={inputId} className="mb-1.5 block text-xs">{t("museRegister.otpLabel")}</Label>
-      <div className="flex flex-wrap gap-2">
-        <Input className="min-w-24 flex-1" id={inputId} value={otp} disabled={busy} autoComplete="off" onChange={(event) => setOtp(event.target.value.replace(/[^0-9]/g, "").slice(0, 8))} placeholder={t("museRegister.otpPlaceholder")} />
-        <Button type="submit" disabled={busy || !otp}>{pending ? <Spinner /> : <CheckCircle2 />}{t("museRegister.submitOtp")}</Button>
-        {onResend ? <Button type="button" variant="outline" onClick={() => { setOtp(""); onResend(); }} disabled={busy}>{t("museRegister.resend")}</Button> : null}
-      </div>
-    </form>
   );
 }
 
@@ -177,15 +92,16 @@ function InfoRow({ label, value, mono }: { label: string; value: string; mono?: 
   );
 }
 
-export function SessionDetails({ onOpenChild, bindingBusy, session, submitting, pending, onLogin, onSelectAccount, onCancel, onRebind, onSubmit, onResend, onPrepareRegistration }: {
+export function SessionDetails({ onOpenChild, bindingBusy, session, command, onRebind, onPrepareRegistration }: {
   onPrepareRegistration?: () => void;
-  onOpenChild?: () => void; bindingBusy: boolean;
-  session: MuseRegistrationSessionDTO; submitting: boolean; pending: boolean;
-  onSelectAccount: (id: string) => void;
-  onLogin: () => void; onCancel: () => void; onRebind: (id: number) => void;
-  onSubmit: (code: string) => void; onResend: () => void;
+  onOpenChild?: () => void;
+  bindingBusy: boolean;
+  session: MuseRegistrationSessionDTO;
+  command: ReturnType<typeof useTaskCommand>;
+  onRebind: (id: number) => void;
 }) {
   const { t } = useTranslation();
+  const { submitting } = command;
   const copy = (value: string) => {
     void navigator.clipboard?.writeText(value).then(() => toast.success(t("museRegister.copied"))).catch(() => undefined);
   };
@@ -216,34 +132,7 @@ export function SessionDetails({ onOpenChild, bindingBusy, session, submitting, 
           </div>
         </div>
       )}
-      {canAct(session, "select_account") && (
-        <MetaAccountChoice session={session} busy={submitting} onSelect={onSelectAccount} onCancel={onCancel} />
-      )}
-      {canAct(session, "approve_login") && (
-        <LoginDecision submitting={submitting} onLogin={onLogin} onCancel={onCancel} />
-      )}
-      {canAct(session, "submit_otp") ? (
-        <div className="rounded-lg border border-border/70 bg-secondary/25 p-3">
-          {session.manualFallback && <p role="status" className="mb-2 text-xs text-muted-foreground">{session.manualReason && session.manualReason + " · "}{t("museRegister.manualFallback")}</p>}
-          {session.state === "auto_waiting" ? (
-            <>
-              <p className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />{t("museRegister.autoWaiting")}</p>
-              <details key={session.sessionId} className="mt-2 text-xs">
-                <summary className="mb-2 cursor-pointer">{t("museRegister.providers.manual")}</summary>
-                <CodeInput busy={submitting} pending={pending} onSubmit={onSubmit} />
-              </details>
-            </>
-          ) : (
-            <CodeInput
-              key={session.sessionId}
-              busy={submitting}
-              pending={pending}
-              onSubmit={onSubmit}
-              onResend={canAct(session, "resend") ? onResend : undefined}
-            />
-          )}
-        </div>
-      ) : null}
+      <TaskPrompt session={session} command={command} />
       {onPrepareRegistration ? (
         <div className="space-y-2 rounded-lg border border-border bg-secondary/30 p-3 text-sm">
           <p role="status">{t(session.emailProvider === "manual" ? "museRegister.unregisteredManual" : "museRegister.unregisteredReleased")}</p>

@@ -10,7 +10,7 @@ export function MetaAccountChoice({ session, busy, onSelect, onCancel, cancelLab
   busy: boolean;
   cancelLabel?: string;
   onSelect: (id: string) => void;
-  onCancel: () => void;
+  onCancel?: () => void;
 }) {
   const { t } = useTranslation();
   const accounts = session.metaAccounts ?? [];
@@ -36,7 +36,7 @@ export function MetaAccountChoice({ session, busy, onSelect, onCancel, cancelLab
       ))}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <UpstreamButton diagnostic={session} />
-        <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={busy}>{cancelLabel ?? t("common.cancel")}</Button>
+        {onCancel && <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={busy}>{cancelLabel ?? t("common.cancel")}</Button>}
       </div>
     </section>
   );

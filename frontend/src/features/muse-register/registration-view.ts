@@ -32,6 +32,7 @@ const view = z.object({
   sessionId: taskId,
   loginSessionId: taskId.optional(),
   rebindSessionId: taskId.optional(),
+  seenChildId: taskId.optional(),
   batchId: taskId,
 }).transform((data) => {
   const backupProxyIds = data.proxyProfileId ? [...new Set(data.backupProxyIds)].filter((id) => id !== data.proxyProfileId) : [];
