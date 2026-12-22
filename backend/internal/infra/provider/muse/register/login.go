@@ -3,6 +3,7 @@ package register
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -123,6 +124,23 @@ func hasVerificationStep(value any) bool {
 	}
 }
 
+// Interpret only explicit native decisions. A malformed response or a generic
+// HTTP error isn't proof that an account was refused or needs verification.
+func nativeDecision(out map[string]any) *RegistrationError {
+	if hasVerificationStep(out["challenge"]) || hasVerificationStep(out["checkpoint"]) {
+		return regErr(http.StatusConflict, "muse_confirm_challenge", "需要额外验证", false)
+	}
+	switch strings.ToLower(strField(out, "registration_state")) {
+	case "blocked", "denied", "rejected":
+		return regErr(http.StatusForbidden, "muse_request_blocked", "Muse 拒绝了请求", false)
+	}
+	switch strings.ToUpper(strField(asMap(out["error"]), "code")) {
+	case "DENIED", "ACCESS_DENIED", "BLOCKED":
+		return regErr(http.StatusForbidden, "muse_request_blocked", "Muse 拒绝了请求", false)
+	}
+	return nil
+}
+
 // confirmOTP submits the code once, without creating an account or starting
 // a login. Callers must honor the user's selected action on the result.
 func (r *Registrar) confirmOTP(ctx context.Context, reg *RegistrationState, code string) (map[string]any, error) {
@@ -138,14 +156,14 @@ func (r *Registrar) confirmOTP(ctx context.Context, reg *RegistrationState, code
 	if out["type"] == "invalidCode" {
 		return nil, regErr(http.StatusBadRequest, "otp_invalid", "验证码无效或已过期", false).withResponse(resp, data)
 	}
+	if decision := nativeDecision(out); decision != nil && resp.StatusCode < 500 {
+		return nil, decision.withResponse(resp, data)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, startHTTPError(resp, data, "muse_confirm_otp_failed")
 	}
 	if !validResponse(out) {
 		return nil, regErr(http.StatusBadGateway, "muse_confirm_unexpected", "验证码确认响应无效", false).withResponse(resp, data)
-	}
-	if hasVerificationStep(out["challenge"]) || hasVerificationStep(out["checkpoint"]) {
-		return nil, regErr(http.StatusConflict, "muse_confirm_challenge", "需要额外验证", false).withResponse(resp, data)
 	}
 	if out["registration_state"] == "account_selection_required" {
 		if out["auth_meta_session"] != nil {
@@ -226,6 +244,10 @@ func (r *Registrar) FinishLogin(ctx context.Context, reg *RegistrationState, log
 	// A refreshed cookie is not enough: confirm product access and the
 	// assigned workspace, without accepting terms or waking a VM on login.
 	if err := r.checkRegistrationAccess(ctx, reg, true); err != nil || reg.Outcome != accountdomain.MuseProduct {
+		var cause *RegistrationError
+		if err != nil && (!errors.As(err, &cause) || cause.Code != "muse_access_failed") {
+			return nil, err
+		}
 		return nil, regErr(http.StatusBadGateway, "muse_login_access_failed", "无法确认账号访问权限，保留原凭据", false).withCause(err)
 	}
 	if err := r.verifiedWorkspace(ctx, reg, ""); err != nil {

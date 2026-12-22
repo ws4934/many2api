@@ -105,10 +105,11 @@ func classifyProviderFailure(err error, fallback string) *StartFailure {
 
 func (p *sessionPayload) failProvider(err error, fallback string) {
 	cause := classifyProviderFailure(err, fallback)
-	p.Status, p.ErrorCode, p.Upstream = "failed", cause.code, cause.upstream
-	if p.ErrorCode == "muse_account_selection_required" {
-		p.Status = "blocked"
-	}
+	p.ErrorCode, p.Upstream = cause.code, cause.upstream
+	p.Status, _ = failureDecision(cause.code)
+	if p.Registered != nil {
+		p.Status = "failed"
+	} // Follow-up failure cannot reclassify registration.
 	p.failedPhases = cause.phases
 }
 

@@ -13,7 +13,7 @@ export type MuseRegistrationOptionsDTO = {
   batchMaxEmails?: number;
 };
 
-const registrationResults = ["success", "age", "waitlist", "face", "checkpoint", "failed", "cancelled"] as const;
+const registrationResults = ["success", "age", "waitlist", "face", "checkpoint", "blocked", "failed", "cancelled"] as const;
 type RegistrationResult = typeof registrationResults[number];
 const registrationResult = isOptional(isOneOf(...registrationResults));
 
@@ -61,6 +61,7 @@ export type MuseBatchDTO = {
   state: string;
   total: number;
   completed: number;
+  blocked?: number;
   waitingAccess?: number;
   cancelled?: number;
   succeeded: number;
@@ -261,7 +262,7 @@ const batchItemValidator = hasShape({
   ...diagnosticFields, manualReason: isOptional(isString), errorMessage: isOptional(isString),
 });
 const decodeBatch = createObjectDecoder<MuseBatchDTO>("muse batch", {
-  waitingAccess: isOptional(isNumber), cancelled: isOptional(isNumber),
+  blocked: isOptional(isNumber), waitingAccess: isOptional(isNumber), cancelled: isOptional(isNumber),
   id: isString, state: isString, total: isNumber, completed: isNumber, succeeded: isNumber, failed: isNumber,
   createdAt: isString, updatedAt: isString, items: isArrayOf(batchItemValidator),
 });
@@ -465,7 +466,7 @@ export function toggleMailbox({ id, disabled }: { id: number; disabled: boolean 
   return apiRequest(`/api/admin/v1/muse/email-pool/${id}/disabled`, { method: "PUT", retryAuth: false, body: { disabled } }, decodeDisabled);
 }
 
-const outcomes = ["PRODUCT", "AGE_CHECKPOINT", "WAITLIST", "FAIL"] as const;
+const outcomes = ["PRODUCT", "AGE_CHECKPOINT", "WAITLIST", "BLOCKED", "FAIL"] as const;
 export type RegistrationOutcome = typeof outcomes[number];
 export type RegistrationStatsGroup = {
   id: string;
@@ -477,13 +478,13 @@ export type RegistrationStatsGroup = {
 
 export type RegistrationTotals = {
   total: number; successes: number; unsuccessful: number; failures: number;
-  checkpoints: number; waitlisted: number; successRate: number;
+  checkpoints: number; blocked?: number; waitlisted: number; successRate: number;
 };
 
 const decodeStats = createObjectDecoder<{ groups: RegistrationStatsGroup[]; totals: RegistrationTotals }>("Muse registration statistics", {
   totals: hasShape({
     total: isNumber, successes: isNumber, unsuccessful: isNumber, failures: isNumber,
-    checkpoints: isNumber, waitlisted: isNumber, successRate: isNumber,
+    checkpoints: isNumber, blocked: isOptional(isNumber), waitlisted: isNumber, successRate: isNumber,
   }),
   groups: isArrayOf(hasShape({
     id: isString, name: isString, successes: isNumber, successRate: isNumber,

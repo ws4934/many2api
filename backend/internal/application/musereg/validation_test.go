@@ -293,12 +293,16 @@ func TestNoSentEventWithoutConfirmedDelivery(t *testing.T) {
 		if _, err := s.Start(ctx, 1, StartInput{}); err == nil {
 			t.Fatal("accepted invalid response", i)
 		}
-		page, err := s.Records(ctx, 1, "failed", 1, 1)
+		status, code := "failed", "muse_send_otp_failed"
+		if i == 2 {
+			status, code = "blocked", "muse_dispatch_rejected"
+		}
+		page, err := s.Records(ctx, 1, status, 1, 1)
 		if err != nil || page.Total != 1 {
 			t.Fatal("failed record missing", i, err)
 		}
 		row, err := s.Record(ctx, 1, page.Items[0].ID)
-		if err != nil || row.ErrorMessage != errorMessages["muse_send_otp_failed"] {
+		if err != nil || row.ErrorMessage != errorMessages[code] {
 			t.Fatal("missing failure", i, err)
 		}
 		for _, ev := range row.Timeline {

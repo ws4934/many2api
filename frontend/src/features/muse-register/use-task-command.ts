@@ -42,7 +42,7 @@ export function useTaskCommand(task: MuseRegistrationSessionDTO | MuseBatchItemD
       cacheSession(client, data);
       if (context.source === "batch") return;
       if (data.bindingReview) toast.warning(t("museRegister.bindingReviewHelp"));
-      else if (data.state === "done" && data.registrationResult && data.registrationResult !== "success") {
+      else if ((data.state === "done" || data.registrationResult === "checkpoint") && data.registrationResult && data.registrationResult !== "success") {
         toast.info(t(`museRegister.records.status.${data.registrationResult}`));
       } else if (data.state === "done") {
         if (context.source === "dialog") {

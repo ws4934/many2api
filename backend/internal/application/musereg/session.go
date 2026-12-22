@@ -92,7 +92,7 @@ func (s *Service) finishSession(ctx context.Context, session accountdomain.AuthS
 		switch payload.Status {
 		case "cancelled":
 			payload.RegistrationResult = "cancelled"
-		case "blocked", "failed":
+		case "failed":
 			payload.RegistrationResult = "failed"
 		case "done":
 			if payload.RegistrationResult == "" && payload.Result == nil {
@@ -101,6 +101,9 @@ func (s *Service) finishSession(ctx context.Context, session accountdomain.AuthS
 		}
 	}
 	legacyUnsaved := payload.Kind == "register" && !payload.LoginApproved && payload.AccountID == 0 && payload.RecordID == "" && payload.Status != "cancelled"
+	if payload.Status == "blocked" && payload.Registered == nil && payload.Kind != "rebind" {
+		_, payload.RegistrationResult = failureDecision(payload.ErrorCode)
+	}
 	if payload.RegistrationResult == "waitlist" && reg.Checkpoint == "checkpoint" {
 		payload.Events = append(payload.Events, sessionEvent{State: "waitlist_verification", At: s.now()})
 	}

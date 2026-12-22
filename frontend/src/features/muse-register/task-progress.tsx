@@ -46,7 +46,7 @@ export function BatchPanel({ batch, error, fetching, cancelling, onCancel, onRef
       </div>
       <p className="mb-3 text-xs leading-5 text-muted-foreground">{t("museRegister.batchProgress", {
         completed: batch.completed, total: batch.total, succeeded: batch.succeeded, failed: batch.failed,
-        waiting: batch.waitingAccess ?? 0, cancelled: batch.cancelled ?? 0,
+        blocked: batch.blocked ?? 0, waiting: batch.waitingAccess ?? 0, cancelled: batch.cancelled ?? 0,
       })}</p>
       <div className="space-y-2">
         {batch.items.map((item) => (
@@ -54,7 +54,7 @@ export function BatchPanel({ batch, error, fetching, cancelling, onCancel, onRef
             <span className="w-6 shrink-0 text-muted-foreground">#{item.index}</span>
             <span className="min-w-0 flex-1 truncate font-mono">{item.email}</span>
             <Badge variant="outline">{t(`museRegister.providers.${item.provider}`)}</Badge>
-            <Badge variant={item.registrationResult === "success" ? "default" : item.registrationResult === "failed" || item.state === "failed" ? "destructive" : "secondary"}>
+            <Badge variant={item.registrationResult === "success" ? "default" : item.registrationResult === "failed" || item.registrationResult === "blocked" || item.state === "failed" ? "destructive" : "secondary"}>
               {item.registrationResult ? t(`museRegister.records.status.${item.registrationResult}`) : stateLabel(item.state, t)}
             </Badge>
             {item.result?.accountId ? <span className="text-muted-foreground">#{item.result.accountId}</span> : null}
@@ -146,7 +146,7 @@ export function SessionDetails({ onOpenChild, bindingBusy, session, command, onR
           <UpstreamButton diagnostic={session} />
         </div>
       ) : session.errorMessage ? (
-        <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
+        <div className={session.registrationResult === "checkpoint" ? "flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/5 p-3 text-xs text-amber-700 dark:text-amber-400" : "flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive"}>
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <div className="min-w-0 space-y-2">
             <p className="break-words text-sm">{session.kind === "login" && session.errorCode === "account_not_found" ? t("museRegister.domainNotFound") : session.errorMessage}</p>

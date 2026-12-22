@@ -125,7 +125,11 @@ func settleRegistrationMailbox(tx *gorm.DB, id string, change account.MuseRecord
 			return result.Error
 		}
 	}
-	return claim.Updates(endReview(now, cmp.Or(change.ErrorCode, change.Result, "interrupted"))).Error
+	reason := cmp.Or(change.ErrorCode, change.Result, "interrupted")
+	if change.Result == "checkpoint" || change.Result == "blocked" {
+		reason = change.Result
+	}
+	return claim.Updates(endReview(now, reason)).Error
 }
 
 func updateMuseTask(tx *gorm.DB, v account.AuthSession) error {

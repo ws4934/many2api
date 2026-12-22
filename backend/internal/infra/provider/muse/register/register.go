@@ -830,11 +830,19 @@ func (r *Registrar) sendOTP(ctx context.Context, reg *RegistrationState, log fun
 	if err != nil {
 		return nil, err
 	}
+	var out map[string]any
+	parsed := json.Unmarshal(unframeJSON(data), &out) == nil
+	if parsed && resp.StatusCode < 500 {
+		if decision := nativeDecision(out); decision != nil {
+			return nil, decision.withResponse(resp, data)
+		}
+		if out["otp_sent"] == false || out["success"] == false {
+			return nil, regErr(http.StatusForbidden, "muse_dispatch_rejected", "Muse 未接受发码请求", false).withResponse(resp, data)
+		}
+	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return nil, startHTTPError(resp, data, "muse_send_otp_failed")
 	}
-	var out map[string]any
-	parsed := json.Unmarshal(unframeJSON(data), &out) == nil
 	confirmed := validOTPDispatch(out)
 	pending := !confirmed && resp.StatusCode == http.StatusCreated &&
 		reg.EmailProvider == "manual" && reg.SavedLoginID == "" && manualOTPReceipt(out)
@@ -931,6 +939,9 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 		}
 	}
 	completionData := r.jsonBody(data)
+	if decision := nativeDecision(completionData); decision != nil {
+		return nil, decision.withResponse(resp, data)
+	}
 	session := asMap(completionData["auth_meta_session"])
 	if !validResponse(completionData) || !validResponse(session) {
 		return nil, regErr(http.StatusBadGateway, "muse_register_completion_failed", "上游未确认账号创建结果", false).withResponse(resp, data)

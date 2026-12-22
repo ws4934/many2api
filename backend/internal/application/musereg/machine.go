@@ -34,7 +34,7 @@ var (
 		"awaiting_account_selection": {commands: []commandEdge{{selectAccount, "confirming"}, cancelEdge}},
 		"auto_waiting":               {commands: codeEdges, results: []string{"awaiting_otp", "failed"}},
 		"awaiting_otp":               {commands: codeEdges},
-		"resending":                  {results: []string{"auto_waiting", "awaiting_otp", "awaiting_login", "failed"}},
+		"resending":                  {results: []string{"auto_waiting", "awaiting_otp", "awaiting_login", "failed", "blocked"}},
 		"confirming":                 {results: []string{"awaiting_login", "awaiting_account_selection", "rebind_pending", "done", "blocked", "failed"}},
 		"rebind_pending":             {commands: []commandEdge{cancelEdge}, results: []string{"rebind_starting", "failed"}},
 		"rebind_starting":            {results: []string{"done", "failed"}},
@@ -129,6 +129,19 @@ func (p *sessionPayload) validTransition() bool {
 	return true
 }
 
+// Execution phase and business result are separate: an unresolved challenge
+// stops authentication but belongs in verification, not transport failures.
+func failureDecision(code string) (phase, result string) {
+	switch code {
+	case "muse_confirm_challenge":
+		return "blocked", "checkpoint"
+	case "registration_blocked", "muse_request_blocked", "muse_dispatch_rejected", "geo_blocked", "accountscenter_rejected", "accountscenter_delete_failed", "accountscenter_verify_failed", "accountscenter_add_failed", "already_registered", "muse_account_selection_required":
+		return "blocked", "blocked"
+	default:
+		return "failed", "failed"
+	}
+}
+
 // Interpret only definitive access decisions. A failed session or credential
 // write must never become success just because an earlier check passed.
 func (p *sessionPayload) resolveAccessError(err error, login bool) {
@@ -149,10 +162,6 @@ func (p *sessionPayload) resolveAccessError(err error, login bool) {
 	case "geo_blocked", "muse_access_failed", "muse_login_access_failed":
 		if p.Reg.Outcome == account.MuseWaitlist || p.Reg.Outcome == account.MuseCheckpoint {
 			p.Status, p.RegistrationResult, p.ErrorCode = "done", recordResult(p.Reg, false), ""
-		} else if p.ErrorCode == "geo_blocked" {
-			p.Status = "blocked"
 		}
-	case "already_registered":
-		p.Status = "blocked"
 	}
 }

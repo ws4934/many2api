@@ -144,8 +144,15 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 		if initialState == emailpool.Review {
 			failure = emailpool.Review
 		}
+		_, result := failureDecision(code)
+		step := "start_failed"
+		if result != "failed" {
+			step = result
+			if failure == emailpool.Review {
+				reason = result
+			}
+		}
 		_ = s.settle(usedFor, failure, 0, reason)
-		step, result := "start_failed", "failed"
 		if errors.Is(ctx.Err(), context.Canceled) {
 			step, result = "cancelled", "cancelled"
 			code, upstream = "", nil

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, ChartNoAxesColumn, Check, Clock3, LockKeyhole, RefreshCw, X } from "lucide-react";
+import { ArrowRight, Ban, ChartNoAxesColumn, Check, Clock3, LockKeyhole, RefreshCw, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
@@ -9,10 +9,11 @@ import { cn } from "@/shared/lib/cn";
 import { getRegistrationStats, type RegistrationOutcome, type RegistrationStatsGroup, type RegistrationTotals } from "./muse-register-api";
 
 const marks = {
-  PRODUCT: { Icon: Check, color: "text-green-600 dark:text-green-400", label: "PRODUCT" },
-  AGE_CHECKPOINT: { Icon: LockKeyhole, color: "text-amber-500 dark:text-amber-400", label: "AGE / CHECKPOINT" },
-  WAITLIST: { Icon: Clock3, color: "text-amber-500 dark:text-amber-400", label: "WAITLIST" },
-  FAIL: { Icon: X, color: "text-red-500 dark:text-red-400", label: "FAIL" },
+  PRODUCT: { Icon: Check, color: "text-green-600 dark:text-green-400" },
+  AGE_CHECKPOINT: { Icon: LockKeyhole, color: "text-amber-500 dark:text-amber-400" },
+  WAITLIST: { Icon: Clock3, color: "text-amber-500 dark:text-amber-400" },
+  BLOCKED: { Icon: Ban, color: "text-orange-600 dark:text-orange-400" },
+  FAIL: { Icon: X, color: "text-red-500 dark:text-red-400" },
 } as const;
 
 function ResultMark({ outcome, small }: { outcome: RegistrationOutcome; small?: boolean }) {
@@ -81,7 +82,7 @@ function Totals({ totals }: { totals: RegistrationTotals }) {
       </dl>
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t px-4 py-3 text-xs text-muted-foreground">
         <span>{t("museRegister.stats.breakdown")}</span>
-        {([["FAIL", totals.failures], ["AGE_CHECKPOINT", totals.checkpoints], ["WAITLIST", totals.waitlisted]] as const).map(([key, count]) => (
+        {([["FAIL", totals.failures], ["BLOCKED", totals.blocked ?? 0], ["AGE_CHECKPOINT", totals.checkpoints], ["WAITLIST", totals.waitlisted]] as const).map(([key, count]) => (
           <span key={key} className="inline-flex items-center gap-1.5">
             <ResultMark outcome={key} />{t(`museRegister.stats.${key}`)}
             <strong className="text-sm font-semibold tabular-nums text-foreground">{format(count)}</strong>
@@ -118,7 +119,7 @@ export function RegistrationStats() {
             {(Object.keys(marks) as RegistrationOutcome[]).map((outcome) => (
               <span key={outcome} className="inline-flex items-center gap-1">
                 <span className="grid size-4 place-items-center rounded border"><ResultMark outcome={outcome} small /></span>
-                {marks[outcome].label}
+                {t("museRegister.stats." + outcome)}
               </span>
             ))}
             <span className="inline-flex items-center gap-1 border-l pl-3">{t("museRegister.stats.latest")}<ArrowRight className="size-3" /></span>

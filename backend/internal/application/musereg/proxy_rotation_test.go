@@ -167,7 +167,7 @@ func TestConnectFailoverAttribution(t *testing.T) {
 
 func TestAccessDecisionNeverChangesRoute(t *testing.T) {
 	for _, tc := range []struct{ dest, result string }{
-		{"waitlist", "waitlist"}, {"face_verification", "face"}, {"age_verification", "age"}, {"waitlist_joined", "waitlist"}, {"checkpoint", "checkpoint"}, {"geo", "failed"}, {"invalid", "failed"},
+		{"waitlist", "waitlist"}, {"face_verification", "face"}, {"age_verification", "age"}, {"waitlist_joined", "waitlist"}, {"checkpoint", "checkpoint"}, {"geo", "blocked"}, {"invalid", "failed"},
 	} {
 		t.Run(tc.dest, func(t *testing.T) {
 			s, changes := registrationFixtureWithOverride(t, tc.dest, func(w http.ResponseWriter, r *http.Request) bool {
@@ -222,8 +222,12 @@ func TestNoReplayAfterUpstreamRequest(t *testing.T) {
 				}
 			} else {
 				v, row := awaitRegistration(t, s, input)
-				if row.Status != "failed" || v.AccountID != 0 {
-					t.Fatal(row.Status)
+				want := "failed"
+				if tc.path == "/api/auth/native/register-completion" && tc.status == http.StatusForbidden {
+					want = "blocked"
+				}
+				if row.Status != want || v.State != want || v.AccountID != 0 {
+					t.Fatal(row.Status, v.State)
 				}
 				uncertain := slices.ContainsFunc(row.Timeline, func(event account.MuseRecordEvent) bool {
 					return event.Step == "submission_uncertain"

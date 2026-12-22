@@ -23,6 +23,7 @@ const (
 	MuseProduct       MuseOutcome = "PRODUCT"
 	MuseCheckpoint    MuseOutcome = "AGE_CHECKPOINT"
 	MuseWaitlist      MuseOutcome = "WAITLIST"
+	MuseBlocked       MuseOutcome = "BLOCKED"
 	MuseFail          MuseOutcome = "FAIL"
 	MuseOutcomeWindow             = 30
 )
@@ -34,6 +35,8 @@ func (o MuseOutcome) Result(checkpoint string) string {
 		return "success"
 	case MuseWaitlist:
 		return "waitlist"
+	case MuseBlocked:
+		return "blocked"
 	case MuseCheckpoint:
 		if checkpoint == "age" || checkpoint == "face" {
 			return checkpoint
@@ -54,6 +57,8 @@ func MuseOutcomeForResult(result string) MuseOutcome {
 		return MuseCheckpoint
 	case "waitlist":
 		return MuseWaitlist
+	case "blocked":
+		return MuseBlocked
 	case "failed":
 		return MuseFail
 	default:

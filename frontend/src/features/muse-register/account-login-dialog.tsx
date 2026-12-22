@@ -32,7 +32,7 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck }: {
   const { query: sessionQuery, session, active, expired } = useTaskSession("login", sessionId);
   const command = useTaskCommand(session, { source: "dialog", accountId });
   const done = session?.state === "done";
-  const pendingAccess = done && session.registrationResult && session.registrationResult !== "success";
+  const pendingAccess = (done || session?.registrationResult === "checkpoint") && session.registrationResult && session.registrationResult !== "success";
   const startMutation = useMutation({
     ...privateMutation,
     onMutate: () => setSessionId(null),
@@ -82,14 +82,14 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck }: {
           ) : session ? (
             <div className="space-y-3 rounded-lg border border-border/70 bg-secondary/20 p-3">
               <div className="flex items-center gap-2 text-xs">
-                <Badge variant={session.state === "done" ? "default" : session.state === "failed" || session.state === "blocked" ? "destructive" : "secondary"}>
+                <Badge variant={pendingAccess ? "outline" : session.state === "done" ? "default" : session.state === "failed" || session.state === "blocked" ? "destructive" : "secondary"}>
                   {pendingAccess ? t(`museRegister.records.status.${session.registrationResult}`) : stateLabel(session.state, t)}
                 </Badge>
                 <span className="text-muted-foreground">{session.email || label}</span>
                 {sessionQuery.isFetching && <Spinner className="ml-auto" />}
               </div>
               {session.startup && <StartupProgress timing={session.startup} />}
-              {pendingAccess && <p role="status" className="text-xs text-amber-700 dark:text-amber-400">{t("museRegister.boundPending")}</p>}
+              {pendingAccess && done && <p role="status" className="text-xs text-amber-700 dark:text-amber-400">{t("museRegister.boundPending")}</p>}
               <TaskPrompt key={session.sessionId} session={session} command={command} />
               {session.errorMessage ? <><p className="text-xs text-destructive">{session.errorMessage}</p><UpstreamButton diagnostic={session} /></> : null}
               {session.state === "done" && session.result?.accountId === Number(accountId) ? (

@@ -176,6 +176,10 @@ func (s *Service) resend(ctx context.Context, session account.AuthSession, p *se
 	p.Status = previous
 	if dispatch, err := r.ResendOTP(ctx, p.Reg, discardProviderLog); err != nil {
 		problem := classifyProviderFailure(err, "muse_resend_failed")
+		if phase, _ := failureDecision(problem.code); phase == "blocked" {
+			p.failProvider(problem, "muse_resend_failed")
+			return s.finishSession(ctx, session, p)
+		}
 		p.ErrorCode, p.Upstream = "muse_resend_failed", problem.upstream
 		progress("resend_failed")
 	} else {

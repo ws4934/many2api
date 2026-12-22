@@ -127,7 +127,7 @@ func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSes
 		change.Event.At = payload.UpdatedAt
 		change.ErrorCode = payload.ErrorCode
 		// The shared upstream error also covers waitlists and identity checks.
-		if change.ErrorCode == "geo_blocked" && change.Result != "" && change.Result != "failed" {
+		if change.ErrorCode == "geo_blocked" && (change.Result == "waitlist" || accountdomain.MuseOutcomeForResult(change.Result) == accountdomain.MuseCheckpoint) {
 			change.ErrorCode = ""
 		}
 		if change.ErrorCode != "" {
@@ -162,7 +162,11 @@ func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSes
 		if change.ReleaseMailbox {
 			return s.settle(owner, emailpool.Available, 0, "")
 		}
-		return s.settle(owner, emailpool.Review, 0, cmp.Or(payload.ErrorCode, payload.RegistrationResult, payload.Status))
+		reason := cmp.Or(payload.ErrorCode, payload.RegistrationResult, payload.Status)
+		if payload.Status == "blocked" && payload.RegistrationResult != "" {
+			reason = payload.RegistrationResult
+		}
+		return s.settle(owner, emailpool.Review, 0, reason)
 	}
 	return nil
 }

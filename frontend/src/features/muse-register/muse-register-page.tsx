@@ -174,7 +174,7 @@ export function MuseRegisterPage() {
     setStartError(undefined);
     setAutoRebind(false);
   } : undefined;
-  const completedResult = session?.state === "done" && (session.kind === "register" || session.kind === "login") ? session.registrationResult : undefined;
+  const completedResult = (session?.state === "done" || session?.registrationResult === "checkpoint") && (session.kind === "register" || session.kind === "login") ? session.registrationResult : undefined;
   const view = serializeRegistrationView({
     mode, proxyProfileId, autoRotateProxy, backupProxyIds, poolId, rebindAccountId: accountMissing ? "" : rebindAccountId, rebindNodeId, rebindDraft, followUpDraft, autoRebind, usePool,
     registerInvite: inviteDrafts.register.mode, batchInvite: inviteDrafts.batch.mode,

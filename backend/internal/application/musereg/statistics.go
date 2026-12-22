@@ -25,14 +25,15 @@ type RegistrationTotals struct {
 	Successes    int64 `json:"successes"`
 	Unsuccessful int64 `json:"unsuccessful"`
 	Failures     int64 `json:"failures"`
+	Blocked      int64 `json:"blocked"`
 	Checkpoints  int64 `json:"checkpoints"`
 	Waitlisted   int64 `json:"waitlisted"`
 	SuccessRate  int64 `json:"successRate"`
 }
 
 func registrationTotals(counts map[account.MuseOutcome]int64) RegistrationTotals {
-	totals := RegistrationTotals{Successes: counts[account.MuseProduct], Failures: counts[account.MuseFail], Checkpoints: counts[account.MuseCheckpoint], Waitlisted: counts[account.MuseWaitlist]}
-	totals.Unsuccessful = totals.Failures + totals.Checkpoints + totals.Waitlisted
+	totals := RegistrationTotals{Successes: counts[account.MuseProduct], Blocked: counts[account.MuseBlocked], Failures: counts[account.MuseFail], Checkpoints: counts[account.MuseCheckpoint], Waitlisted: counts[account.MuseWaitlist]}
+	totals.Unsuccessful = totals.Blocked + totals.Failures + totals.Checkpoints + totals.Waitlisted
 	totals.Total = totals.Successes + totals.Unsuccessful
 	if totals.Total != 0 {
 		totals.SuccessRate = (100*totals.Successes + totals.Total/2) / totals.Total

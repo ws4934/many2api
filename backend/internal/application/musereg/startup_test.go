@@ -269,11 +269,11 @@ func TestManualDispatchReceipt(t *testing.T) {
 		{"empty object", `{}`, "awaiting_otp", true},
 		{"existing", `{"flow":null,"has_muse_account":true}`, "awaiting_login", true},
 		{"prefixed", `for (;;);{"registration_state":"otp_sent","flow":null}`, "awaiting_otp", false},
-		{"refused", `{"success":false}`, "failed", false},
-		{"negative", `{"flow":"register","otp_sent":false}`, "failed", false},
+		{"refused", `{"success":false}`, "blocked", false},
+		{"negative", `{"flow":"register","otp_sent":false}`, "blocked", false},
 		{"error code", `{"flow":"register","error_code":42}`, "failed", false},
-		{"blocked", `{"registration_state":"blocked"}`, "failed", false},
-		{"error", `{"error":{"code":"DENIED"}}`, "failed", false},
+		{"blocked", `{"registration_state":"blocked"}`, "blocked", false},
+		{"error", `{"error":{"code":"DENIED"}}`, "blocked", false},
 		{"malformed", `{"flow":`, "failed", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -296,10 +296,13 @@ func TestManualDispatchReceipt(t *testing.T) {
 				t.Fatal(err)
 			}
 			v = waitStart(t, s, v.SessionID, func(v SessionView) bool { return v.Startup != nil && v.Startup.FinishedAt != 0 })
-			if v.State != tc.want || v.Startup.DispatchPending != tc.pending || v.Startup.Sent != (tc.want != "failed" && !tc.pending) || sends.Load() != 1 || confirms.Load() != 0 || v.AccountID != 0 {
+			if v.State != tc.want || v.Startup.DispatchPending != tc.pending || v.Startup.Sent != (!terminal(tc.want) && !tc.pending) || sends.Load() != 1 || confirms.Load() != 0 || v.AccountID != 0 {
 				t.Fatal(v.State, v.Startup, v.ErrorCode, sends.Load(), confirms.Load())
 			}
-			if tc.want == "failed" {
+			if terminal(tc.want) {
+				if v.RegistrationResult != tc.want {
+					t.Fatal(v.RegistrationResult)
+				}
 				return
 			}
 			if tc.pending {
@@ -438,7 +441,11 @@ func TestManualDispatchApprovedLogin(t *testing.T) {
 				t.Fatal("not recorded as login", err)
 			}
 			if tc.errorCode != "" {
-				if v.State != "failed" || v.Result != nil || v.AccountID != 0 || boots.Load() != 0 || v.Upstream.HTTPStatus() != 200 {
+				wantState, wantResult := "failed", "failed"
+				if tc.errorCode == "muse_confirm_challenge" {
+					wantState, wantResult = "blocked", "checkpoint"
+				}
+				if v.State != wantState || v.RegistrationResult != wantResult || row.Result != wantResult || v.Result != nil || v.AccountID != 0 || boots.Load() != 0 || v.Upstream.HTTPStatus() != 200 {
 					t.Fatal("unverified login", v.State)
 				}
 				return

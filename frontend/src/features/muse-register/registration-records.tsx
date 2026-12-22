@@ -46,7 +46,7 @@ function downloadRecords(rows: RegistrationRecord[]) {
 
 function StateBadge({ state }: { state: RecordStatus }) {
   const { t } = useTranslation();
-  const Icon = state === "success" ? Check : state === "failed" ? X : state === "age" || state === "face" || state === "checkpoint" ? LockKeyhole : Clock3;
+  const Icon = state === "success" ? Check : state === "failed" || state === "blocked" ? X : state === "age" || state === "face" || state === "checkpoint" ? LockKeyhole : Clock3;
   return (
     <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border bg-background px-1.5 py-0.5 text-xs font-medium">
       {state !== "cancelled" && <Icon className={cn("size-3.5", state === "success" ? "text-green-600" : state === "failed" ? "text-red-500" :
@@ -111,7 +111,7 @@ function RecordDetails({ id }: { id: string }) {
                 <span aria-hidden className="absolute top-3 bottom-0 left-1.5 w-px bg-border group-last:hidden" />
                 <span aria-hidden className={cn("relative mt-1 size-3 shrink-0 rounded-full border-2 border-background bg-muted-foreground/50 ring-1 ring-border",
                   event.step === "released" || event.step === "saved" || (event.step === "finished" && record.status === "success") ? "bg-green-600" :
-                  event.step.includes("failed") ? "bg-red-500" : !record.finishedAt && "group-last:bg-primary")} />
+                  event.step === "blocked" ? "bg-orange-500" : event.step.includes("failed") ? "bg-red-500" : !record.finishedAt && "group-last:bg-primary")} />
                 <div className="min-w-0 flex-1">
                   <p className="text-sm leading-5">{t(`${ns}.step.${event.step}`)}</p>
                   {event.fromProxy && event.toProxy && (

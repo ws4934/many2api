@@ -282,7 +282,7 @@ func (s *Service) Records(ctx context.Context, admin uint64, status string, page
 	if admin == 0 || !ok {
 		return RecordPage{}, ErrSessionForbidden
 	}
-	if page < 1 || page > 10000000 || size < 1 || size > 100 || !slices.Contains([]string{"", "queued", "running", "success", "age", "face", "checkpoint", "waitlist", "failed", "cancelled"}, status) {
+	if page < 1 || page > 10000000 || size < 1 || size > 100 || !slices.Contains([]string{"", "queued", "running", "success", "age", "face", "checkpoint", "waitlist", "blocked", "failed", "cancelled"}, status) {
 		return RecordPage{}, InputError("无效的筛选或分页参数")
 	}
 	rows, count, err := store.ListRecords(ctx, admin, status, page, size)

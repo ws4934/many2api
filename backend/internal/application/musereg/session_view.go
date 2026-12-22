@@ -120,6 +120,8 @@ var errorMessages = map[string]string{
 	"muse_account_select_failed":      "Muse 未确认所选账号的登录会话，未保存账号。",
 	"muse_account_selection_required": "Muse 要求选择 Meta 账号，但本次会话无法继续。请重新登录并选择账号。",
 	"muse_confirm_conflict":           "Muse 返回的登录状态互相冲突，未创建或覆盖账号。",
+	"muse_dispatch_rejected":          "Muse 已拒绝发码请求，未发送验证码。",
+	"muse_request_blocked":            "Muse 拒绝了本次请求，未创建或更新账号。",
 	"muse_confirm_challenge":          "Muse 要求额外验证，请在官网完成验证后重新登录。",
 	"muse_confirm_redirect":           "验证码确认返回了跳转，但没有登录会话。请在 Muse 官网检查是否需要额外验证。",
 	"muse_confirm_incomplete":         "Muse 未返回登录会话或继续注册的明确状态，未保存账号。",
@@ -225,7 +227,7 @@ func (p *sessionPayload) recordEvent() {
 	if state == "starting" && p.Kind == "rebind" {
 		state = "rebind_starting"
 	}
-	if state == "done" && p.RegistrationResult != "" && p.RegistrationResult != "success" {
+	if (state == "done" || state == "blocked") && p.RegistrationResult != "" && p.RegistrationResult != "success" {
 		state = p.RegistrationResult
 	}
 	if state == "awaiting_otp" && p.ManualFallback {
@@ -249,7 +251,7 @@ func (p *sessionPayload) recordEvent() {
 
 // A lost confirmation response or an uncommitted local save needs a read-only check.
 func (p *sessionPayload) bindingReview() bool {
-	if p.Kind != "rebind" || p.Status != "failed" {
+	if p.Kind != "rebind" || (p.Status != "failed" && p.Status != "blocked") {
 		return false
 	}
 	for i := len(p.Events) - 1; i >= 0; i-- {

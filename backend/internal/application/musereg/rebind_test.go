@@ -90,7 +90,11 @@ func TestBindingCheckAndContactChanges(t *testing.T) {
 				}
 			}
 			if scenario != "remove" && scenario != "keep" {
-				if done.State != "failed" || !removed.Load() && scenario != "partial_before_remove" || after.Email != old.Email || snapshotCredential(after) != snapshotCredential(old) {
+				want := "failed"
+				if scenario == "partial_before_remove" || scenario == "partial_final" {
+					want = "blocked"
+				}
+				if done.State != want || !removed.Load() && scenario != "partial_before_remove" || after.Email != old.Email || snapshotCredential(after) != snapshotCredential(old) {
 					t.Fatal("accepted incomplete contacts", done.State, done.ErrorCode)
 				}
 				return

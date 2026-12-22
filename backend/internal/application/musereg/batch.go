@@ -58,6 +58,7 @@ type BatchItemView struct {
 }
 
 type BatchView struct {
+	Blocked       int             `json:"blocked"`
 	WaitingAccess int             `json:"waitingAccess"`
 	Cancelled     int             `json:"cancelled"`
 	ID            string          `json:"id"`
@@ -486,7 +487,9 @@ func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomai
 		switch {
 		case cancelling && slices.ContainsFunc(task.Items, func(item *batchItem) bool { return item.State == "cancelled" }):
 			task.State = "cancelled"
-		case !slices.ContainsFunc(task.Items, func(item *batchItem) bool { return item.State == "done" || item.State == "cancelled" }):
+		case !slices.ContainsFunc(task.Items, func(item *batchItem) bool {
+			return item.State == "done" || item.State == "cancelled" || item.State == "blocked"
+		}):
 			task.State = "failed"
 		default:
 			task.State = "done"
@@ -531,8 +534,12 @@ func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomai
 			case errors.Is(err, ErrNewSessionStorage):
 				current.ErrorMessage = ErrNewSessionStorage.Error()
 			}
-			current.RegistrationResult = current.State
-			s.trace(task.AdminID, current.SessionID, current.State, accountdomain.MuseRecordUpdate{Result: current.State, Finish: true, ErrorCode: current.ErrorCode})
+			if current.State == "cancelled" {
+				current.RegistrationResult = "cancelled"
+			} else {
+				current.State, current.RegistrationResult = failureDecision(current.ErrorCode)
+			}
+			s.trace(task.AdminID, current.SessionID, current.RegistrationResult, accountdomain.MuseRecordUpdate{Result: current.RegistrationResult, Finish: true, ErrorCode: current.ErrorCode})
 		} else {
 			current.State = "running"
 		}
@@ -591,14 +598,19 @@ func (s *Service) recoverBatchChild(ctx context.Context, admin uint64, item *bat
 		}
 	case "cancelled":
 		child.State = "cancelled"
-	case "failed":
+	case "failed", "blocked":
+		child.State = row.Result
+	default:
 		child.State = "failed"
+	}
+	if row.ErrorCode != "" || child.State == "failed" || child.State == "blocked" {
+		if row.ErrorCode == "muse_confirm_challenge" {
+			child.State = "blocked"
+		}
 		// A corrupt or legacy diagnostic cannot invalidate a committed result.
 		if record, err := s.recordView(row); err == nil {
 			child.ErrorCode, child.ErrorMessage, child.Upstream = record.ErrorCode, record.ErrorMessage, record.Upstream
 		}
-	default:
-		child.State = "blocked"
 	}
 	return child, nil
 }
@@ -619,6 +631,8 @@ func (s *Service) batchView(task *batchTask) BatchView {
 			switch item.RegistrationResult {
 			case "success":
 				view.Succeeded++
+			case "blocked":
+				view.Blocked++
 			case "waitlist", "age", "face", "checkpoint":
 				view.WaitingAccess++
 			default:
