@@ -13,6 +13,7 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
+var errInvalidEnvelope = fmt.Errorf("%w: 无效的任务记录", ErrSessionStorage)
 var errStaleCheckpoint = fmt.Errorf("%w: 任务状态已更新", ErrSessionStorage)
 
 type loginDecisionStore interface {
@@ -40,9 +41,8 @@ func (p *sessionPayload) matches(session accountdomain.AuthSession) bool {
 	return p.Reg.ID == "" || p.Reg.ID == session.ID
 }
 
-func (s *Service) sealSession(session *accountdomain.AuthSession, p *sessionPayload) error {
-	now := s.now()
-	if !now.Before(session.ExpiresAt) {
+func (s *Service) sealSession(session *accountdomain.AuthSession, p *sessionPayload, now time.Time, summary bool) error {
+	if !now.Before(session.ExpiresAt) && !(summary && terminal(p.Status)) {
 		return ErrSessionNotFound
 	}
 	if session.ID == "" || session.AdminID == 0 || session.Provider != accountdomain.ProviderMuse ||
@@ -85,6 +85,14 @@ func (s *Service) loadSession(ctx context.Context, sessionID string, adminID uin
 	if session.AdminID != adminID {
 		return accountdomain.AuthSession{}, nil, ErrSessionForbidden
 	}
+	row, p, err := s.decodeSession(session)
+	if err == nil && !s.now().Before(session.ExpiresAt) && (!row.Finished || !terminal(p.Status)) {
+		return accountdomain.AuthSession{}, nil, ErrSessionNotFound
+	}
+	return row, p, err
+}
+
+func (s *Service) decodeSession(session accountdomain.AuthSession) (accountdomain.AuthSession, *sessionPayload, error) {
 	plain, err := s.cipher.Decrypt(session.EncryptedState)
 	if err != nil {
 		return accountdomain.AuthSession{}, nil, ErrSessionStorage
@@ -101,7 +109,11 @@ func (s *Service) loadSession(ctx context.Context, sessionID string, adminID uin
 }
 
 func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload) error {
-	if !payload.validTransition() {
+	now := s.now()
+	archive, durable := s.sessions.(expiredStore)
+	expired := durable && !now.Before(session.ExpiresAt) && terminal(payload.Status)
+	timedOut := expired && payload.Status == "failed" && payload.ErrorCode == "session_expired" && !terminal(payload.persistedStatus)
+	if !timedOut && !payload.validTransition() {
 		return ErrSessionDone
 	}
 	// Capture ownership before sealSession removes the reservation and
@@ -118,7 +130,7 @@ func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSes
 			change.ReleaseMailbox = true
 		}
 	}
-	if err := s.sealSession(&session, payload); err != nil {
+	if err := s.sealSession(&session, payload, now, expired); err != nil {
 		return err
 	}
 	session.Revision = payload.revision
@@ -127,8 +139,12 @@ func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSes
 		session.NextPollAt = payload.UpdatedAt.Add(5 * time.Second)
 	}
 	var err error
-	if store, ok := s.sessions.(recordStore); ok && change.Finish {
+	store, hasRecords := s.sessions.(recordStore)
+	if hasRecords && change.Finish {
 		change.Event.At = payload.UpdatedAt
+		if timedOut {
+			change.Event.At = session.ExpiresAt
+		}
 		change.ErrorCode = payload.ErrorCode
 		// The shared upstream error also covers waitlists and identity checks.
 		if change.ErrorCode == "geo_blocked" && (change.Result == "waitlist" || accountdomain.MuseOutcomeForResult(change.Result) == accountdomain.MuseCheckpoint) {
@@ -138,10 +154,14 @@ func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSes
 			change.UpstreamStatus = payload.Upstream.HTTPStatus()
 			change.EncryptedUpstream = s.sealUpstream(payload.Upstream)
 		}
+	}
+	if hasRecords && change.Finish && change.MailboxID != 0 {
+		owner = "" // settled in the same transaction as the terminal state
+	}
+	if expired {
+		err = archive.FinishExpired(ctx, session, now, recordID, change)
+	} else if hasRecords && change.Finish {
 		err = store.FinishWithRecord(ctx, session, recordID, change)
-		if change.MailboxID != 0 {
-			owner = "" // settled in the same transaction as the terminal state
-		}
 	} else if store, ok := s.sessions.(loginDecisionStore); ok && payload.Kind == "login" && payload.Status == "done" && payload.Result == nil && expected != nil && payload.AccountID != 0 {
 		credential := accountdomain.Credential{
 			ID: payload.AccountID, Email: payload.Reg.Email, EncryptedState: expected.State,
@@ -176,7 +196,7 @@ func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSes
 }
 
 func (s *Service) createSession(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload) error {
-	if err := s.sealSession(&session, payload); err != nil {
+	if err := s.sealSession(&session, payload, s.now(), false); err != nil {
 		return ErrNewSessionStorage
 	}
 	if err := s.sessions.Create(ctx, session); err != nil {

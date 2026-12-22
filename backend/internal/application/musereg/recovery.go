@@ -52,17 +52,20 @@ func (s *Service) Run(ctx context.Context) {
 
 func (s *Service) recoverTasks(ctx context.Context) error {
 	now := s.now()
-	if err := s.pool.ExpireReservations(ctx, now); err != nil {
-		return err
-	}
-	if store, ok := s.sessions.(recordStore); ok {
-		if err := store.ExpireRecords(ctx, now); err != nil {
-			s.logger.Error("muse_record_expiry_failed")
+	// Recover evidence and settle the exact original lease before generic
+	// expiration can turn a committed outcome into a timeout.
+	expiryErr := s.finalizeExpired(ctx, now)
+	if expiryErr == nil {
+		if err := s.pool.ExpireReservations(ctx, now); err != nil {
+			return err
+		}
+		if store, ok := s.sessions.(recordStore); ok {
+			expiryErr = store.ExpireRecords(ctx, now)
 		}
 	}
 	queue, ok := s.sessions.(taskQueue)
 	if !ok {
-		return nil
+		return expiryErr
 	}
 	s.mu.Lock()
 	running := make([]string, 0, len(s.cancels)+len(s.batchCancels))
@@ -125,14 +128,25 @@ func (s *Service) recoverTasks(ctx context.Context) error {
 			}
 		}
 	}
-	return nil
+	return expiryErr
 }
 
 // An account transaction may have committed after the last session checkpoint.
 // Reconstruct its public summary without repeating any external operation.
 func (s *Service) finishInterrupted(ctx context.Context, session account.AuthSession, p *sessionPayload) error {
-	wasConfirming := p.Status == "confirming"
+	wasConfirming := p.Status == "confirming" || p.Status == "reconciling"
+	previous := p.Status
 	p.Status, p.ErrorCode = "failed", "interrupted"
+	if !s.now().Before(session.ExpiresAt) && !wasConfirming {
+		p.ErrorCode = "session_expired"
+	}
+	if previous == "rebind_starting" && p.Registered != nil {
+		if child, err := s.Get(ctx, p.NextSessionID, session.AdminID); err == nil && child.Kind == "rebind" && child.AccountID == p.AccountID {
+			p.Status, p.ErrorCode, p.Result = "done", "", p.Registered
+			_, err = s.finishSession(ctx, session, p)
+			return err
+		}
+	}
 	if wasConfirming && p.AccountID != 0 && (p.Kind == "rebind" || (p.Kind == "login" && !p.LoginApproved)) {
 		if err := s.restoreAccountCommit(ctx, session.ID, p); err != nil {
 			return err
@@ -147,10 +161,10 @@ func (s *Service) finishInterrupted(ctx context.Context, session account.AuthSes
 		if err != nil && !errors.Is(err, repository.ErrNotFound) {
 			return err
 		}
-		if row.AccountID != 0 && row.Result != "" {
+		if row.AccountID != 0 && row.Result == "success" {
 			p.AccountID, p.RegistrationResult, p.Reservation = row.AccountID, row.Result, ""
 			result := &ResultView{Existing: p.LoginApproved, AccountID: row.AccountID, AccountCreated: p.ExpectedCredential == nil, Email: p.Reg.Email}
-			if p.FollowUp != nil && row.Result == "success" {
+			if p.FollowUp != nil {
 				p.Registered, p.ErrorCode = result, "followup_failed"
 			} else {
 				p.Result, p.Status, p.ErrorCode = result, "done", ""

@@ -275,6 +275,9 @@ func (s *Service) storeBatch(ctx context.Context, session accountdomain.AuthSess
 	if create {
 		return s.sessions.Create(ctx, session)
 	}
+	if store, ok := s.sessions.(expiredStore); ok && session.Finished && !task.UpdatedAt.Before(session.ExpiresAt) {
+		return store.FinishExpired(ctx, session, task.UpdatedAt, "", accountdomain.MuseRecordUpdate{})
+	}
 	return s.sessions.Update(ctx, session)
 }
 
@@ -292,10 +295,15 @@ func (s *Service) loadBatch(ctx context.Context, adminID uint64, id string) (acc
 	if session.Kind != batchKind || session.Provider != accountdomain.ProviderMuse {
 		return session, nil, ErrSessionNotFound
 	}
+	return s.decodeBatch(ctx, session)
+}
+
+func (s *Service) decodeBatch(ctx context.Context, session accountdomain.AuthSession) (accountdomain.AuthSession, *batchTask, error) {
+	adminID := session.AdminID
 	raw, err := s.cipher.Decrypt(session.EncryptedState)
 	var task batchTask
-	if err != nil || json.Unmarshal([]byte(raw), &task) != nil || task.ID != id || task.AdminID != adminID || !task.ExpiresAt.Equal(session.ExpiresAt) {
-		return session, nil, ErrSessionStorage
+	if err != nil || json.Unmarshal([]byte(raw), &task) != nil || task.ID != session.ID || task.AdminID != adminID || (session.Finished && !terminal(task.State)) || !task.ExpiresAt.Equal(session.ExpiresAt) {
+		return session, nil, errInvalidEnvelope
 	}
 	// Legacy checkpoints recorded session completion, not product access.
 	// Reconcile only those items using this authenticated batch's own IDs.

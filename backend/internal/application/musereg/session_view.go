@@ -143,6 +143,7 @@ var errorMessages = map[string]string{
 	"accountscenter_delete_failed":    "未能移除原邮箱，请核对绑定状态",
 	"already_registered":              "邮箱已有 Muse 账号，已停止注册。可在邮箱池中登录复查",
 	"followup_failed":                 "账号已保存，自动换绑未完成，请核对邮箱后单独换绑",
+	"session_expired":                 "会话已过期，未重新发码或提交，请重新开始。",
 	"interrupted":                     "操作被中断，结果尚未确认，请先核对账号和邮箱状态",
 	"pool_conflict":                   "邮箱占用已变化，请核对实际绑定状态",
 

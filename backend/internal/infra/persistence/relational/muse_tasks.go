@@ -16,6 +16,7 @@ import (
 // Keep only routing metadata outside the encrypted task envelope. Auth
 // sessions for other providers continue to use the configured runtime store.
 type museTaskModel struct {
+	SummaryUntil   *time.Time
 	TaskType       string `gorm:"size:16"`
 	CreatedAt      time.Time
 	ID             string `gorm:"primaryKey;size:64"`
@@ -57,14 +58,14 @@ func (r *MuseTaskStore) ActiveTaskIDs(ctx context.Context, ids []string, now tim
 
 func (r *MuseTaskStore) Get(ctx context.Context, id string, now time.Time) (account.AuthSession, error) {
 	var row museTaskModel
-	err := r.db.db.WithContext(ctx).Where("id=? AND expires_at>?", id, now).Take(&row).Error
+	err := r.db.db.WithContext(ctx).Where("id=? AND (expires_at>? OR (finished=true AND summary_until>?))", id, now, now).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		err = repository.ErrNotFound
 	}
 	if err != nil {
 		return account.AuthSession{}, err
 	}
-	return account.AuthSession{TaskType: row.TaskType, ID: id, AdminID: row.AdminID, Provider: account.ProviderMuse, Kind: row.Kind, Revision: row.Revision, Finished: row.Finished, EncryptedState: row.EncryptedState, ExpiresAt: row.ExpiresAt}, nil
+	return row.session(), nil
 }
 
 func (r *MuseTaskStore) Update(ctx context.Context, v account.AuthSession) error {
@@ -94,15 +95,7 @@ func (r *MuseTaskStore) FinishWithRecord(ctx context.Context, v account.AuthSess
 		if err := updateMuseTask(tx, v); err != nil {
 			return err
 		}
-		if change.MailboxID != 0 {
-			if !v.Finished || !change.Finish || recordID != v.ID {
-				return repository.ErrConflict
-			}
-			if err := settleRegistrationMailbox(tx, v.ID, change); err != nil {
-				return err
-			}
-		}
-		return updateMuseRecord(tx, v.AdminID, recordID, change)
+		return finishMuseRecord(tx, v, recordID, change)
 	})
 }
 
@@ -153,7 +146,7 @@ func (r *MuseTaskStore) Delete(ctx context.Context, id string) error {
 // compare-and-swap still precedes every non-repeatable external operation.
 func (r *MuseTaskStore) Due(ctx context.Context, now time.Time, running []string) ([]account.AuthSession, error) {
 	db := r.db.db.WithContext(ctx)
-	if err := db.Where("expires_at<=?", now).Delete(&museTaskModel{}).Error; err != nil {
+	if err := db.Where("finished=true AND expires_at<=? AND (summary_until IS NULL OR summary_until<=?)", now, now).Delete(&museTaskModel{}).Error; err != nil {
 		return nil, err
 	}
 	for ids := range slices.Chunk(running, 500) {
@@ -182,6 +175,69 @@ func (r *MuseTaskStore) Due(ctx context.Context, now time.Time, running []string
 func (r *MuseTaskStore) Recent(ctx context.Context, adminID uint64, now time.Time) ([]account.MuseTaskRef, error) {
 	var rows []account.MuseTaskRef
 	err := r.db.db.WithContext(ctx).Model(&museTaskModel{}).Select("id,task_type,created_at,finished").
-		Where("admin_id=? AND task_type<>'' AND expires_at>?", adminID, now).Order("finished ASC, created_at DESC").Limit(32).Find(&rows).Error
+		Where("admin_id=? AND task_type<>'' AND (expires_at>? OR (finished=true AND summary_until>?))", adminID, now, now).Order("finished ASC, created_at DESC").Limit(32).Find(&rows).Error
 	return rows, err
+}
+
+func finishMuseRecord(tx *gorm.DB, v account.AuthSession, recordID string, change account.MuseRecordUpdate) error {
+	if !change.Finish {
+		if change.MailboxID != 0 {
+			return repository.ErrConflict
+		}
+		return nil
+	}
+	if change.MailboxID != 0 {
+		if !v.Finished || recordID != v.ID {
+			return repository.ErrConflict
+		}
+		if err := settleRegistrationMailbox(tx, v.ID, change); err != nil {
+			return err
+		}
+	}
+	return updateMuseRecord(tx, v.AdminID, recordID, change)
+}
+
+func (row museTaskModel) session() account.AuthSession {
+	return account.AuthSession{TaskType: row.TaskType, ID: row.ID, AdminID: row.AdminID, Provider: account.ProviderMuse, Kind: row.Kind, Revision: row.Revision, Finished: row.Finished, EncryptedState: row.EncryptedState, ExpiresAt: row.ExpiresAt}
+}
+
+// Return expired work to the internal finalizer, never the interactive API.
+// Finalize children before their parent so a committed outcome wins over TTL.
+func (r *MuseTaskStore) ExpiredWork(ctx context.Context, now time.Time) ([]account.AuthSession, error) {
+	var rows []museTaskModel
+	err := r.db.db.WithContext(ctx).Where("finished=false AND expires_at<=? AND kind IN ?", now, []string{"muse_register", "muse_batch"}).Order("CASE WHEN task_type='rebind' THEN 0 WHEN kind='muse_batch' THEN 2 ELSE 1 END, expires_at, id").Limit(64).Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	out := make([]account.AuthSession, len(rows))
+	for i := range rows {
+		out[i] = rows[i].session()
+	}
+	return out, nil
+}
+
+// Never extend an interactive deadline. Replace the encrypted work with a
+// redacted, terminal-only receipt for one day and settle the exact claim
+// in the same transaction. A duplicate sweeper loses the revision check.
+func (r *MuseTaskStore) FinishExpired(ctx context.Context, v account.AuthSession, now time.Time, recordID string, change account.MuseRecordUpdate) error {
+	if !v.Finished || v.ExpiresAt.After(now) || v.Provider != account.ProviderMuse || v.EncryptedState == "" {
+		return repository.ErrConflict
+	}
+	return r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := changedOne(expiredRow(tx, v, now).Updates(map[string]any{
+			"finished": true, "encrypted_state": v.EncryptedState, "summary_until": now.Add(24 * time.Hour), "revision": v.Revision + 1,
+		})); err != nil {
+			return err
+		}
+		return finishMuseRecord(tx, v, recordID, change)
+	})
+}
+
+func expiredRow(tx *gorm.DB, v account.AuthSession, now time.Time) *gorm.DB {
+	return tx.Model(&museTaskModel{}).Where("id=? AND kind=? AND admin_id=? AND revision=? AND finished=false AND expires_at=? AND expires_at<=?", v.ID, v.Kind, v.AdminID, v.Revision, v.ExpiresAt, now)
+}
+
+// An unreadable expired envelope cannot authorize any account operation.
+func (r *MuseTaskStore) DiscardExpired(ctx context.Context, v account.AuthSession, now time.Time) error {
+	return expiredRow(r.db.db.WithContext(ctx), v, now).Delete(&museTaskModel{}).Error
 }

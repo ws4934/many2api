@@ -43,9 +43,12 @@ func updateMuseRecord(tx *gorm.DB, admin uint64, id string, patch account.MuseRe
 	}
 	if patch.Event.Step == "expired" {
 		if row.ExpiresAt.After(patch.Event.At) {
-			return nil
+			if patch.ErrorCode != "session_expired" {
+				return nil
+			}
+		} else {
+			patch.Event.At = row.ExpiresAt
 		}
-		patch.Event.At = row.ExpiresAt
 		if row.Result == "" {
 			patch.Result = "failed"
 		}

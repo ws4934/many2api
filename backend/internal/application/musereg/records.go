@@ -221,6 +221,9 @@ func terminalRecord(p *sessionPayload) account.MuseRecordUpdate {
 	if n := len(p.Events); n > 0 && p.Events[n-1].State == "waitlist_verification" {
 		change.Earlier = append(change.Earlier, account.MuseRecordEvent{Step: "waitlist_verification", At: p.Events[n-1].At})
 	}
+	if p.ErrorCode == "session_expired" && p.Kind != "rebind" && p.Registered == nil {
+		step = "expired"
+	}
 	if p.ErrorCode == "muse_account_selection_required" {
 		step = "account_selection_required"
 	}
