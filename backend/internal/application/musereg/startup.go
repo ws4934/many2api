@@ -220,13 +220,7 @@ func (s *Service) runStartup(ctx context.Context, session account.AuthSession, p
 	p.Startup.DispatchPending = dispatch.DispatchPending
 	p.Startup.Sent = !dispatch.DispatchPending
 	s.progress(admin, record)(dispatch.DispatchStep())
-	p.Status = "awaiting_otp"
-	if inbox.SupportsAutoOTP() {
-		p.Status = "auto_waiting"
-	}
-	if p.Kind == "register" && !p.LoginApproved && (p.AccountID != 0 || p.existingAddress()) {
-		p.awaitLogin()
-	}
+	p.waitForOTP(inbox.SupportsAutoOTP())
 	now := s.now()
 	p.Deadline = now.Add(min(plan.cfg.OTPTimeout, session.ExpiresAt.Sub(now)))
 	saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

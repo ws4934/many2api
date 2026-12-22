@@ -245,3 +245,69 @@ func TestBatchDecisionsArePerChild(t *testing.T) {
 		}
 	}
 }
+
+func TestInterruptedStandaloneLogin(t *testing.T) {
+	ctx := t.Context()
+	var login atomic.Bool
+	var calls atomic.Int32
+	s, _ := accountFlowFixture(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+		if !login.Load() {
+			return false
+		}
+		switch r.URL.Path {
+		case "/api/auth/native/send-otp":
+			io.WriteString(w, `{"flow":"login"}`)
+		case "/api/auth/native/confirm-otp":
+			calls.Add(1)
+			w.Header().Add("Set-Cookie", "hatch_sess=renewed; Domain=.muse.ai; Path=/; HttpOnly; Secure")
+			io.WriteString(w, `{"auth_meta_session":{"frl_access_token":"fixture","frl_account_id":"id"}}`)
+		default:
+			return false
+		}
+		return true
+	}, false)
+	_, row := awaitRegistration(t, s, StartInput{})
+	login.Store(true)
+	for _, committed := range []bool{true, false} {
+		v, err := s.StartLogin(ctx, 1, LoginInput{AccountID: row.AccountID, EmailProvider: "manual"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if committed {
+			store := s.sessions
+			s.sessions = missedFinish{store}
+			_, err = s.SubmitOTP(ctx, v.SessionID, 1, "123456")
+			s.sessions = store
+			if !errors.Is(err, ErrSessionStorage) {
+				t.Fatal(err)
+			}
+		} else {
+			session, p, err := s.loadSession(ctx, v.SessionID, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.Status = "confirming"
+			if err = s.saveSession(ctx, session, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		session, p, err := s.loadSession(ctx, v.SessionID, 1)
+		if err != nil || p.Status != "confirming" {
+			t.Fatal(err)
+		}
+		if err := s.finishInterrupted(ctx, session, p); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.Get(ctx, v.SessionID, 1)
+		if err != nil || calls.Load() != 1 {
+			t.Fatal(err, calls.Load())
+		}
+		if committed {
+			if got.State != "done" || got.RegistrationResult != "success" || got.Result == nil || !got.Result.Existing || got.Result.AccountID != row.AccountID {
+				t.Fatal("lost committed login", got.State, got.ErrorCode)
+			}
+		} else if got.State != "failed" || got.ErrorCode != "interrupted" || got.Result != nil {
+			t.Fatal("used a different task's receipt", got.State, got.ErrorCode)
+		}
+	}
+}

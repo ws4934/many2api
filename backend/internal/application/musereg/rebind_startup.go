@@ -200,10 +200,7 @@ func (s *Service) dispatchRebind(ctx context.Context, plan *rebindStart) (Sessio
 	payload.Reg = reg
 	payload.Reservation = owner
 	payload.ExpectedCredential = &plan.expected
-	payload.Status = "awaiting_otp"
-	if emailProv.SupportsAutoOTP() {
-		payload.Status = "auto_waiting"
-	}
+	payload.waitForOTP(emailProv.SupportsAutoOTP())
 	now := s.now()
 	if !plan.async {
 		session.NextPollAt = now.Add(2 * time.Second)

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	accountapp "github.com/chenyme/grok2api/backend/internal/application/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
@@ -125,15 +126,9 @@ func (s *Service) recoverTasks(ctx context.Context) error {
 func (s *Service) finishInterrupted(ctx context.Context, session account.AuthSession, p *sessionPayload) error {
 	wasConfirming := p.Status == "confirming"
 	p.Status, p.ErrorCode = "failed", "interrupted"
-	if p.Kind == "rebind" && wasConfirming && p.Reg.ACS != nil {
-		acs := p.Reg.ACS
-		c, state, err := s.accounts.GetCredentialState(ctx, p.AccountID)
-		if err != nil && !errors.Is(err, repository.ErrNotFound) {
+	if wasConfirming && p.AccountID != 0 && (p.Kind == "rebind" || (p.Kind == "login" && !p.LoginApproved)) {
+		if err := s.restoreAccountCommit(ctx, session.ID, p); err != nil {
 			return err
-		}
-		if err == nil && c.Provider == account.ProviderMuse && c.ID == p.AccountID && state["muse_last_rebind_task"] == session.ID &&
-			acs.NewEmail != "" && strings.EqualFold(c.Email, acs.NewEmail) && strings.EqualFold(state["bound_email"], acs.NewEmail) && strings.EqualFold(acs.OldEmail, p.RebindOldEmail) {
-			p.bindingCommitted(acs.OldEmail, acs.NewEmail, acs.KeepOld)
 		}
 	}
 	if store, ok := s.sessions.(recordStore); ok && p.trackedAccess() && p.RecordID != "" {
@@ -153,6 +148,39 @@ func (s *Service) finishInterrupted(ctx context.Context, session account.AuthSes
 	}
 	_, err := s.finishSession(ctx, session, p)
 	return err
+}
+
+const (
+	loginReceipt  = "muse_last_login_task"
+	rebindReceipt = "muse_last_rebind_task"
+)
+
+// The task ID and binding must both match. A changed credential alone
+// could have come from a different task or an automatic token refresh.
+func (s *Service) restoreAccountCommit(ctx context.Context, id string, p *sessionPayload) error {
+	c, state, err := s.accounts.GetCredentialState(ctx, p.AccountID)
+	if errors.Is(err, accountapp.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if c.Provider != account.ProviderMuse || c.ID != p.AccountID || c.Email == "" || !strings.EqualFold(c.Email, state["bound_email"]) {
+		return nil
+	}
+	switch p.Kind {
+	case "login":
+		if state[loginReceipt] == id && strings.EqualFold(c.Email, p.Reg.Email) {
+			p.Status, p.ErrorCode, p.RegistrationResult = "done", "", "success"
+			p.Result = &ResultView{Existing: true, AccountID: c.ID, Email: c.Email, VMID: c.UserID, FrlAccountID: state["frl_account_id"]}
+		}
+	case "rebind":
+		acs := p.Reg.ACS
+		if acs != nil && state[rebindReceipt] == id && strings.EqualFold(c.Email, acs.NewEmail) && strings.EqualFold(acs.OldEmail, p.RebindOldEmail) {
+			p.bindingCommitted(acs.OldEmail, acs.NewEmail, acs.KeepOld)
+		}
+	}
+	return nil
 }
 
 func (s *Service) resumeMailbox(ctx context.Context, session account.AuthSession, p *sessionPayload) {

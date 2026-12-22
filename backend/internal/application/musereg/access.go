@@ -1,0 +1,131 @@
+package musereg
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/chenyme/grok2api/backend/internal/domain/account"
+	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
+)
+
+// A local account ID is not an upstream identity. Check the exact account,
+// address and credential snapshot before continuing a login or rebind.
+func (s *Service) boundAccount(ctx context.Context, p *sessionPayload, email string) (account.Credential, map[string]string, bool) {
+	c, state, err := s.accounts.GetCredentialState(ctx, p.AccountID)
+	address := strings.TrimSpace(state["bound_email"])
+	if address == "" {
+		address = strings.TrimSpace(c.Email)
+	}
+	ok := err == nil && c.ID == p.AccountID && c.Provider == account.ProviderMuse && state != nil &&
+		address != "" && strings.EqualFold(address, email) &&
+		(p.ExpectedCredential == nil || *p.ExpectedCredential == snapshotCredential(c))
+	return c, state, ok
+}
+
+// Every entry point uses the same decision before either inserting an account
+// or refreshing an existing one. Checking access never implies registration.
+func (s *Service) confirmAccess(ctx context.Context, session account.AuthSession, p *sessionPayload, r *museregister.Registrar, cmd sessionCommand) (SessionView, error) {
+	login := p.Kind == "login" || p.LoginApproved
+	if p.Kind == "login" && !p.LoginApproved && p.AccountID == 0 {
+		return s.failSession(ctx, session, p, "account_state_failed")
+	}
+	var expected account.Credential
+	state := map[string]string{}
+	if p.AccountID != 0 {
+		var ok bool
+		expected, state, ok = s.boundAccount(ctx, p, p.Reg.Email)
+		if !ok || !login {
+			return s.failSession(ctx, session, p, "account_state_failed")
+		}
+	}
+	result, err := s.checkAccess(ctx, session, p, r, cmd, login)
+	if p.Startup != nil && (result != nil || p.Reg.Existing || len(p.Reg.MetaAccounts) > 0) {
+		p.Startup.Sent, p.Startup.DispatchPending = true, false
+	}
+	// A pending outcome can arrive without a workspace. Do not attribute it
+	// to a saved account when the selected Meta identity contradicts it.
+	if id := state["frl_account_id"]; id != "" && p.Reg.Existing && p.Reg.FrlAccountID != "" && id != p.Reg.FrlAccountID {
+		return s.failSession(ctx, session, p, "identity_mismatch")
+	}
+	if err != nil {
+		if len(p.Reg.MetaAccounts) > 0 || (!login && p.Reg.Existing) {
+			return s.awaitDecision(ctx, session, p, err)
+		}
+		p.resolveAccessError(err, login)
+		return s.finishSession(ctx, session, p)
+	}
+	if result.Existing != login {
+		p.Status, p.ErrorCode = "blocked", "already_registered"
+		return s.finishSession(ctx, session, p)
+	}
+	switch p.Reg.Outcome {
+	case account.MuseProduct:
+	case account.MuseWaitlist, account.MuseCheckpoint:
+		p.Status, p.RegistrationResult = "done", recordResult(p.Reg, false)
+		return s.finishSession(ctx, session, p)
+	default:
+		return s.failSession(ctx, session, p, "muse_access_failed")
+	}
+	if p.AccountID != 0 && !sameLoginIdentity(expected.UserID, state["frl_account_id"], result) {
+		return s.failSession(ctx, session, p, "identity_mismatch")
+	}
+	encoded, err := json.Marshal(result.Cookies)
+	if err != nil || strings.TrimSpace(result.HatchSess) == "" {
+		return s.failSession(ctx, session, p, "account_save_failed")
+	}
+	rememberLoginRoute(state, p.Reg)
+	state["browser"], state["bound_email"] = result.IdentityKey, result.Email
+	if result.FrlAccessToken != "" {
+		// Never pair fresh access with cookies from another Meta session.
+		delete(state, "meta_cookies")
+		state["frl_access_token"] = result.FrlAccessToken
+		if result.FrlAccountID != "" {
+			state["frl_account_id"] = result.FrlAccountID
+		}
+	}
+	if meta := result.MetaCookiesJSON(); meta != "" && meta != "[]" {
+		state["meta_cookies"] = meta
+	}
+	if p.AccountID != 0 {
+		return s.refreshAccount(ctx, session, p, expected, result, state, string(encoded))
+	}
+	return s.saveNewAccount(ctx, session, p, result, state, string(encoded))
+}
+
+func (s *Service) checkAccess(ctx context.Context, session account.AuthSession, p *sessionPayload, r *museregister.Registrar, cmd sessionCommand, login bool) (*museregister.RegistrationResult, error) {
+	progress := s.batchProgress(session.AdminID, p.RecordID)
+	defer progress.flush()
+	p.Reg.Progress = progress.step
+	p.Reg.ProxySIDRotated = func(proxy museregister.TaskProxy, reason string) {
+		progress.flush()
+		s.trace(session.AdminID, p.RecordID, "proxy_sid_rotated", account.MuseRecordUpdate{
+			GroupID: proxy.GroupID, GroupName: proxy.GroupName, Attempted: true, Event: account.MuseRecordEvent{Reason: reason},
+		})
+	}
+	if login {
+		return cmd.finish(ctx, r, p.Reg)
+	}
+	return r.ConfirmAndComplete(ctx, p.Reg, cmd.value, p.Profile, p.InviteCodes, discardProviderLog)
+}
+
+// An OTP can reveal an existing account or a choice of identities. Persist
+// either challenge even if the caller disconnects after submitting the code.
+func (s *Service) awaitDecision(ctx context.Context, session account.AuthSession, p *sessionPayload, cause error) (SessionView, error) {
+	p.awaitLogin()
+	if len(p.Reg.MetaAccounts) > 0 {
+		p.Status = "awaiting_account_selection"
+		p.Baseline = nil
+		p.ManualFallback = false
+		p.Upstream = classifyProviderFailure(cause, "muse_account_selection_required").upstream
+	}
+	saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer stop()
+	if err := s.saveSession(saveCtx, session, p); err != nil {
+		return SessionView{}, err
+	}
+	s.trace(session.AdminID, p.RecordID, p.Status, account.MuseRecordUpdate{LoginOnly: true})
+	s.stopPolling(session.ID, nil)
+	return s.view(session, p), nil
+}

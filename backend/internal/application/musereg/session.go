@@ -71,6 +71,11 @@ func (p *sessionPayload) trackedAccess() bool {
 	return p.Kind == "register" || (p.Kind == "login" && p.LoginApproved)
 }
 
+func (s *Service) failSession(ctx context.Context, session accountdomain.AuthSession, p *sessionPayload, code string) (SessionView, error) {
+	p.Status, p.ErrorCode = "failed", code
+	return s.finishSession(ctx, session, p)
+}
+
 func (s *Service) finishSession(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload) (SessionView, error) {
 	defer s.cleanupSessionRuntime(session.ID)
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -80,14 +85,22 @@ func (s *Service) finishSession(ctx context.Context, session accountdomain.AuthS
 	if payload.Startup != nil && payload.Startup.FinishedAt == 0 {
 		payload.Startup.FinishedAt = s.now().UnixMilli()
 	}
-	// A finished task can have a known access result without a local account.
-	unsaved := payload.trackedAccess() && payload.Registered == nil && (payload.AccountID == 0 || payload.LoginApproved && payload.Reservation != "") && payload.Status != "cancelled"
-	legacyUnsaved := unsaved && payload.RecordID == ""
-	if unsaved {
-		payload.RegistrationResult = recordResult(reg, false)
-	} else if payload.trackedAccess() && payload.Registered == nil && payload.Status == "cancelled" {
-		payload.RegistrationResult = "cancelled"
+	// A child failure must not overwrite an already committed registration.
+	// Conversely a provisional access snapshot is not authoritative after an
+	// identity conflict, cancellation or failed save.
+	if payload.trackedAccess() && payload.Registered == nil {
+		switch payload.Status {
+		case "cancelled":
+			payload.RegistrationResult = "cancelled"
+		case "blocked", "failed":
+			payload.RegistrationResult = "failed"
+		case "done":
+			if payload.RegistrationResult == "" && payload.Result == nil {
+				payload.RegistrationResult = recordResult(reg, false)
+			}
+		}
 	}
+	legacyUnsaved := payload.Kind == "register" && !payload.LoginApproved && payload.AccountID == 0 && payload.RecordID == "" && payload.Status != "cancelled"
 	if payload.RegistrationResult == "waitlist" && reg.Checkpoint == "checkpoint" {
 		payload.Events = append(payload.Events, sessionEvent{State: "waitlist_verification", At: s.now()})
 	}
@@ -98,7 +111,7 @@ func (s *Service) finishSession(ctx context.Context, session accountdomain.AuthS
 		s.logger.Warn("muse_session_failed", "task_id", session.ID, "kind", payload.Kind, "error_code", payload.ErrorCode, "reason", failureMessage(payload.ErrorCode, payload.Upstream.HTTPStatus()))
 	}
 	if legacyUnsaved {
-		s.recordRegistration(session.ID, reg, false)
+		s.recordOutcome(session.ID, reg, payload.RegistrationResult)
 	}
 	return s.view(session, payload), nil
 }

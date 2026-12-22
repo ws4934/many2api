@@ -144,7 +144,7 @@ func TestMetaAccountSelection(t *testing.T) {
 }
 
 func TestSelectExistingLocalAccount(t *testing.T) {
-	for _, scenario := range []string{"refresh", "waitlist", "mismatch", "domain"} {
+	for _, scenario := range []string{"refresh", "waitlist", "mismatch", "mismatch_waitlist", "domain"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			var login atomic.Bool
@@ -160,7 +160,7 @@ func TestSelectExistingLocalAccount(t *testing.T) {
 				case "/api/auth/native/select-account":
 					w.Header().Add("Set-Cookie", "hatch_sess=new-fixture; Domain=.muse.ai; Path=/; HttpOnly; Secure")
 					frl := "id"
-					if scenario == "mismatch" || scenario == "domain" {
+					if scenario == "mismatch" || scenario == "mismatch_waitlist" || scenario == "domain" {
 						frl = "different"
 					}
 					io.WriteString(w, `{"auth_meta_session":{"frl_access_token":"fixture","frl_account_id":"`+frl+`"}}`)
@@ -170,7 +170,7 @@ func TestSelectExistingLocalAccount(t *testing.T) {
 					}
 					io.WriteString(w, `{"status":"assigned","vm_id":"vm-domain","vm_name":"domain","endpoint_url":"wss://domain.example"}`)
 				case "/access":
-					if scenario != "waitlist" {
+					if scenario != "waitlist" && scenario != "mismatch_waitlist" {
 						return false
 					}
 					io.WriteString(w, `{"resolvedDestination":"waitlist","status":{"hasHatchAccess":false,"isTosAccepted":false}}`)
@@ -212,7 +212,11 @@ func TestSelectExistingLocalAccount(t *testing.T) {
 				if v.State != "done" || v.RegistrationResult != "waitlist" || v.Result != nil || snapshotCredential(before) != snapshotCredential(after) {
 					t.Fatal("waitlist overwrote account", v.State, v.RegistrationResult)
 				}
-			case "mismatch":
+			case "mismatch", "mismatch_waitlist":
+				rows, err := s.ListEmailPool(ctx, "gmail")
+				if err != nil || len(rows) != 1 || rows[0].LastError == "waitlist" {
+					t.Fatal("annotated a different account", err)
+				}
 				if v.ErrorCode != "identity_mismatch" || snapshotCredential(before) != snapshotCredential(after) {
 					t.Fatal("identity check", v.ErrorCode)
 				}

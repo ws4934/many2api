@@ -3,7 +3,6 @@ package musereg
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -319,13 +318,7 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 		reason, upstream = cause.code, cause.upstream
 		return SessionView{}, cause
 	}
-	payload.Status = "auto_waiting"
-	if !emailProv.SupportsAutoOTP() {
-		payload.Status = "awaiting_otp"
-	}
-	if !payload.LoginApproved && (entry.AccountID != 0 || payload.existingAddress()) {
-		payload.awaitLogin()
-	}
+	payload.waitForOTP(emailProv.SupportsAutoOTP())
 	now := s.now()
 	session := accountdomain.AuthSession{TaskType: taskType,
 		ID: sessionID, Provider: accountdomain.ProviderMuse, AdminID: adminID, Kind: sessionKind,
@@ -347,80 +340,13 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 	return s.view(session, payload), nil
 }
 
-func (s *Service) confirmRegistration(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload, registrar *museregister.Registrar, input sessionCommand) (SessionView, error) {
-	progress := s.batchProgress(session.AdminID, payload.RecordID)
-	payload.Reg.Progress = progress.step
-	payload.Reg.ProxySIDRotated = func(proxy museregister.TaskProxy, reason string) {
-		progress.flush()
-		s.trace(session.AdminID, payload.RecordID, "proxy_sid_rotated", accountdomain.MuseRecordUpdate{
-			GroupID: proxy.GroupID, GroupName: proxy.GroupName, Attempted: true,
-			Event: accountdomain.MuseRecordEvent{Reason: reason},
-		})
-	}
-	var result *museregister.RegistrationResult
-	var err error
-	if payload.LoginApproved {
-		result, err = input.finish(ctx, registrar, payload.Reg)
-	} else {
-		result, err = registrar.ConfirmAndComplete(ctx, payload.Reg, input.value, payload.Profile, payload.InviteCodes, discardProviderLog)
-	}
-	progress.flush()
-	if err != nil {
-		if len(payload.Reg.MetaAccounts) > 0 {
-			return s.awaitAccountSelection(ctx, session, payload, err)
-		}
-		if !payload.LoginApproved && payload.Reg.Existing && payload.Kind == "register" {
-			payload.awaitLogin()
-			if err := s.saveSession(ctx, session, payload); err != nil {
-				return SessionView{}, err
-			}
-			s.progress(session.AdminID, session.ID)(payload.Status)
-			return s.view(session, payload), nil
-		}
-		payload.resolveAccessError(err, payload.LoginApproved)
-		return s.finishSession(ctx, session, payload)
-	}
-	if result.Existing != payload.LoginApproved {
-		payload.Status, payload.ErrorCode = "blocked", "already_registered"
-		return s.finishSession(ctx, session, payload)
-	}
-	switch payload.Reg.Outcome {
-	case accountdomain.MuseProduct:
-		// Only a verified product account may enter the credential store.
-	case accountdomain.MuseWaitlist, accountdomain.MuseCheckpoint:
-		payload.Status = "done"
-		return s.finishSession(ctx, session, payload)
-	default:
-		payload.Status, payload.ErrorCode = "failed", "muse_access_failed"
-		return s.finishSession(ctx, session, payload)
-	}
-	// Persist the account using the same cookie-jar/credential path as import.
-	encoded, err := json.Marshal(result.Cookies)
-	if err != nil {
-		payload.Status = "failed"
-		payload.ErrorCode = "account_save_failed"
-		return s.finishSession(ctx, session, payload)
-	}
+func (s *Service) saveNewAccount(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload, result *museregister.RegistrationResult, state map[string]string, jar string) (SessionView, error) {
 	hatchSess := strings.TrimSpace(result.HatchSess)
-	if hatchSess == "" {
-		payload.Status = "failed"
-		payload.ErrorCode = "account_save_failed"
-		return s.finishSession(ctx, session, payload)
-	}
-	state := map[string]string{"browser": result.IdentityKey, "bound_email": result.Email}
-	rememberLoginRoute(state, payload.Reg)
-	if result.FrlAccessToken != "" {
-		state["frl_access_token"] = result.FrlAccessToken
-		state["frl_account_id"] = result.FrlAccountID
-	}
-	if metaJSON := result.MetaCookiesJSON(); metaJSON != "" && metaJSON != "[]" {
-		state["meta_cookies"] = metaJSON
-	}
 	seed := provider.CredentialSeed{
 		Provider: accountdomain.ProviderMuse, AuthType: accountdomain.AuthTypeOAuth,
 		Name: accountdomain.MuseEmailName(result.Email), Email: result.Email, UserID: result.VMID,
 		SourceKey:   "muse:" + security.HashToken(hatchSess)[:24],
-		AccessToken: string(encoded), RefreshToken: string(encoded),
+		AccessToken: jar, RefreshToken: jar,
 		ExpiresAt: result.ExpiresAt, State: state,
 	}
 	commit := accountdomain.MuseRegistrationCommit{

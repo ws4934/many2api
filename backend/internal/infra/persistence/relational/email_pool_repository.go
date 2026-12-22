@@ -246,9 +246,9 @@ func (r *EmailPoolRepository) ClaimDomainLogin(ctx context.Context, email, owner
 // A manual address supplies no credentials and never replaces existing ones.
 // A saved login must still match both IDs selected by the administrator.
 func (r *EmailPoolRepository) ClaimSingleGmail(ctx context.Context, email string, poolID, accountID uint64, owner string) (emailpool.Entry, bool, error) {
- var available bool
- var row emailPoolEntryModel
- err := r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	var available bool
+	var row emailPoolEntryModel
+	err := r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		now := time.Now().UTC()
 		query := tx.Model(&row).Where("kind=? AND disabled=false AND reserved_until IS NULL", emailpool.KindGmail)
 		if email != "" {
@@ -265,13 +265,17 @@ func (r *EmailPoolRepository) ClaimSingleGmail(ctx context.Context, email string
 			query = query.Where("id=? AND account_id=? AND status='used' AND health='bound' AND "+primaryMailboxSQL, poolID, accountID)
 		}
 		// Capture availability under the same claim, before overwriting health.
-  var prior emailPoolEntryModel
-  err := query.Session(&gorm.Session{}).Clauses(clause.Locking{Strength:"UPDATE"}).Take(&prior).Error
-  if errors.Is(err,gorm.ErrRecordNotFound) {return repository.ErrNotFound}
-  if err != nil {return err}
-  available = emailpool.Entry(prior).State(now)==emailpool.Available
-  result := query.Where("id=? AND updated_at=?",prior.ID,prior.UpdatedAt).Clauses(clause.Returning{}).Updates(map[string]any{
-   "status": emailpool.StatusUsed, "health": emailpool.Reserved, "reserved_until": now.Add(preflightTTL),
+		var prior emailPoolEntryModel
+		err := query.Session(&gorm.Session{}).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&prior).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return repository.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		available = emailpool.Entry(prior).State(now) == emailpool.Available
+		result := query.Where("id=? AND updated_at=?", prior.ID, prior.UpdatedAt).Clauses(clause.Returning{}).Updates(map[string]any{
+			"status": emailpool.StatusUsed, "health": emailpool.Reserved, "reserved_until": now.Add(preflightTTL),
 			"account_id": gorm.Expr(poolOwnerSQL), "last_error": gorm.Expr(poolAccessSQL), "used_at": now, "used_for": owner, "updated_at": now,
 		})
 		if result.Error != nil {

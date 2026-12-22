@@ -2,7 +2,6 @@ package musereg
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -12,7 +11,6 @@ import (
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 	settingsdomain "github.com/chenyme/grok2api/backend/internal/domain/settings"
 	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
-	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
 // StartLogin accepts either one domain address or an existing local account.
@@ -120,16 +118,13 @@ func (s *Service) StartLogin(ctx context.Context, adminID uint64, input LoginInp
 		s.logger.Warn("muse_login_start_failed", "task_id", sessionID, "error_code", failure.code, "reason", failure.Error(), "phases", failure.phases)
 		return SessionView{}, failure
 	}
-	status := "awaiting_otp"
-	if auto {
-		status = "auto_waiting"
-	}
 	expectedCredential := snapshotCredential(credential)
 	payload := &sessionPayload{ExpectedCredential: &expectedCredential,
 		Baseline: baseline, Since: since,
-		Kind: "login", AccountID: input.AccountID, Reg: reg, Status: status, EmailProvider: providerName,
+		Kind: "login", AccountID: input.AccountID, Reg: reg, EmailProvider: providerName,
 		CreatedAt: s.now(), UpdatedAt: s.now(),
 	}
+	payload.waitForOTP(auto)
 	now := s.now()
 	session := accountdomain.AuthSession{
 		ID: sessionID, Provider: accountdomain.ProviderMuse, AdminID: adminID, Kind: sessionKind, TaskType: "login",
@@ -159,72 +154,19 @@ func sameLoginIdentity(vm, frl string, result *museregister.RegistrationResult) 
 	return matched || (vm == "" && frl == "")
 }
 
-func (s *Service) confirmLogin(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload, registrar *museregister.Registrar, input sessionCommand) (SessionView, error) {
-
-	expected, state, stateErr := s.accounts.GetCredentialState(ctx, payload.AccountID)
-	currentEmail := strings.TrimSpace(state["bound_email"])
-	if currentEmail == "" {
-		currentEmail = strings.TrimSpace(expected.Email)
-	}
-	if stateErr == nil && (expected.Provider != accountdomain.ProviderMuse || state == nil || !strings.EqualFold(currentEmail, payload.Reg.Email)) {
-		stateErr = repository.ErrConflict
-	}
-	if stateErr != nil || (payload.ExpectedCredential != nil && *payload.ExpectedCredential != snapshotCredential(expected)) {
-		payload.Status = "failed"
-		payload.ErrorCode = "account_state_failed"
-		return s.finishSession(ctx, session, payload)
-	}
-	loginResult, loginErr := input.finish(ctx, registrar, payload.Reg)
-	if loginErr != nil {
-		if len(payload.Reg.MetaAccounts) > 0 {
-			return s.awaitAccountSelection(ctx, session, payload, loginErr)
-		}
-		payload.resolveAccessError(loginErr, true)
-		return s.finishSession(ctx, session, payload)
-	}
-	if payload.Reg.Outcome != accountdomain.MuseProduct {
-		payload.Status, payload.ErrorCode = "failed", "muse_login_access_failed"
-		return s.finishSession(ctx, session, payload)
-	}
-	if !sameLoginIdentity(expected.UserID, state["frl_account_id"], loginResult) {
-		payload.Status, payload.ErrorCode = "failed", "identity_mismatch"
-		return s.finishSession(ctx, session, payload)
-	}
-	encoded, err := json.Marshal(loginResult.Cookies)
-	if err != nil || strings.TrimSpace(loginResult.HatchSess) == "" {
-		payload.Status = "failed"
-		payload.ErrorCode = "account_save_failed"
-		return s.finishSession(ctx, session, payload)
-	}
-	if state == nil {
-		state = map[string]string{}
-	}
-	rememberLoginRoute(state, payload.Reg)
-	state["browser"] = loginResult.IdentityKey
-	state["bound_email"] = loginResult.Email
-	if loginResult.FrlAccessToken != "" {
-		// Never pair a fresh login with an older Meta session.
-		delete(state, "meta_cookies")
-		state["frl_access_token"] = loginResult.FrlAccessToken
-		if loginResult.FrlAccountID != "" {
-			state["frl_account_id"] = loginResult.FrlAccountID
-		}
-	}
-	if metaJSON := loginResult.MetaCookiesJSON(); metaJSON != "" && metaJSON != "[]" {
-		state["meta_cookies"] = metaJSON
-	}
+func (s *Service) refreshAccount(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload, expected accountdomain.Credential, loginResult *museregister.RegistrationResult, state map[string]string, jar string) (SessionView, error) {
 	var review *accountdomain.MuseLoginReview
 	if payload.LoginApproved {
 		review = &accountdomain.MuseLoginReview{TaskID: payload.RecordID, AdminID: session.AdminID, VMID: loginResult.VMID}
+	} else {
+		// Standalone re-login has no registration record. Store a receipt with
+		// the credential so recovery never repeats OTP confirmation.
+		state[loginReceipt] = session.ID
 	}
-	if err := s.accounts.UpdateLoggedInCredential(ctx, expected, string(encoded), string(encoded), loginResult.ExpiresAt, state, review); err != nil {
-		payload.Status = "failed"
-		payload.ErrorCode = "account_save_failed"
-		return s.finishSession(ctx, session, payload)
+	if err := s.accounts.UpdateLoggedInCredential(ctx, expected, jar, jar, loginResult.ExpiresAt, state, review); err != nil {
+		return s.failSession(ctx, session, payload, "account_save_failed")
 	}
-	if review != nil {
-		payload.Reservation, payload.RegistrationResult = "", "success"
-	}
+	payload.Reservation, payload.RegistrationResult = "", "success"
 	vmid := strings.TrimSpace(loginResult.VMID)
 	if vmid == "" {
 		vmid = expected.UserID
@@ -235,5 +177,4 @@ func (s *Service) confirmLogin(ctx context.Context, session accountdomain.AuthSe
 	}
 	payload.Status = "done"
 	return s.finishSession(ctx, session, payload)
-
 }

@@ -72,17 +72,21 @@ func (r *MuseTaskStore) Update(ctx context.Context, v account.AuthSession) error
 }
 
 // Standalone re-login has no registration record or mailbox reservation.
- // Only annotate the same primary binding if the credential is still current.
+// Only annotate the same primary binding if the credential is still current.
 func (r *MuseTaskStore) FinishLoginDecision(ctx context.Context, v account.AuthSession, c account.Credential, decision string) error {
- if !v.Finished || !slices.Contains([]string{"waitlist","age","face","checkpoint"},decision) {return repository.ErrConflict}
- return r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-  if err:=updateMuseTask(tx,v);err!=nil{return err}
-  unchanged:=tx.Model(&accountCredentialModel{}).Select("1").Where("account_id=? AND encrypted_state=? AND encrypted_primary=? AND encrypted_refresh=?",c.ID,c.EncryptedState,c.EncryptedAccessToken,c.EncryptedRefreshToken)
-  return tx.Model(&emailPoolEntryModel{}).
-    Where("account_id=? AND email=? AND health='bound' AND reserved_until IS NULL AND "+primaryMailboxSQL,c.ID,normalizePoolEmail(c.Email)).
-    Where("EXISTS (?)",unchanged).
-    Updates(map[string]any{"last_error":decision,"updated_at":time.Now().UTC()}).Error
- })
+	if !v.Finished || !slices.Contains([]string{"waitlist", "age", "face", "checkpoint"}, decision) {
+		return repository.ErrConflict
+	}
+	return r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := updateMuseTask(tx, v); err != nil {
+			return err
+		}
+		unchanged := tx.Model(&accountCredentialModel{}).Select("1").Where("account_id=? AND encrypted_state=? AND encrypted_primary=? AND encrypted_refresh=?", c.ID, c.EncryptedState, c.EncryptedAccessToken, c.EncryptedRefreshToken)
+		return tx.Model(&emailPoolEntryModel{}).
+			Where("account_id=? AND email=? AND health='bound' AND reserved_until IS NULL AND "+primaryMailboxSQL, c.ID, normalizePoolEmail(c.Email)).
+			Where("EXISTS (?)", unchanged).
+			Updates(map[string]any{"last_error": decision, "updated_at": time.Now().UTC()}).Error
+	})
 }
 
 func (r *MuseTaskStore) FinishWithRecord(ctx context.Context, v account.AuthSession, recordID string, change account.MuseRecordUpdate) error {

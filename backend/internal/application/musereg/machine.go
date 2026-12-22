@@ -108,9 +108,10 @@ func (p *sessionPayload) validTransition() bool {
 	if !ok || from.final || p.Status == "" {
 		return false
 	}
+	// An in-phase write only records progress.
 	if p.persistedStatus == p.Status {
 		return true
-	} // progress only
+	}
 	for _, edge := range from.commands {
 		if edge.destination(p) == p.Status {
 			return edge.action != approveLogin || p.LoginApproved

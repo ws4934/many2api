@@ -134,10 +134,7 @@ func (s *Service) executeCommand(ctx context.Context, id string, admin uint64, c
 		if p.Kind == "rebind" {
 			return s.confirmRebind(ctx, session, p, r, cmd.value)
 		}
-		if (p.Kind == "login" && !p.LoginApproved) || (p.AccountID != 0 && p.LoginApproved) {
-			return s.confirmLogin(ctx, session, p, r, cmd)
-		}
-		return s.confirmRegistration(ctx, session, p, r, cmd)
+		return s.confirmAccess(ctx, session, p, r, cmd)
 	default:
 		return SessionView{}, ErrSessionStorage
 	}
@@ -187,9 +184,7 @@ func (s *Service) resend(ctx context.Context, session account.AuthSession, p *se
 			p.Startup.Sent = !dispatch.DispatchPending
 		}
 		progress(dispatch.DispatchStep())
-		if p.Kind == "register" && !p.LoginApproved && p.existingAddress() {
-			p.awaitLogin()
-		}
+		p.waitForOTP(previous == "auto_waiting")
 	}
 	saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()

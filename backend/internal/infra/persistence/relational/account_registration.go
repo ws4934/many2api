@@ -209,9 +209,9 @@ func (r *AccountRepository) CommitMuseLogin(ctx context.Context, expected accoun
 			return repository.ErrConflict
 		}
 		if review == nil {
-   return tx.Model(&emailPoolEntryModel{}).
-    Where("account_id=? AND email=? AND health='bound' AND reserved_until IS NULL",id,normalizePoolEmail(expected.Email)).
-    Updates(map[string]any{"last_error":"","used_for":"login","updated_at":now}).Error
+			return tx.Model(&emailPoolEntryModel{}).
+				Where("account_id=? AND email=? AND health='bound' AND reserved_until IS NULL", id, normalizePoolEmail(expected.Email)).
+				Updates(map[string]any{"last_error": "", "used_for": "login", "updated_at": now}).Error
 		}
 		if review.TaskID == "" || review.AdminID == 0 {
 			return repository.ErrConflict

@@ -15,6 +15,10 @@ import (
 
 var errStaleCheckpoint = fmt.Errorf("%w: 任务状态已更新", ErrSessionStorage)
 
+type loginDecisionStore interface {
+	FinishLoginDecision(context.Context, accountdomain.AuthSession, accountdomain.Credential, string) error
+}
+
 // Keep the immutable owner, ID and deadline inside the authenticated data as
 // well as in the storage index. An intact ciphertext must not be transferable
 // to another row or become valid again by extending the outer expiry.
@@ -43,6 +47,9 @@ func (s *Service) sealSession(session *accountdomain.AuthSession, p *sessionPayl
 	}
 	if session.ID == "" || session.AdminID == 0 || session.Provider != accountdomain.ProviderMuse ||
 		session.Kind != sessionKind || !p.matches(*session) {
+		return ErrSessionStorage
+	}
+	if _, ok := phases[p.Status]; !ok {
 		return ErrSessionStorage
 	}
 	session.Finished = terminal(p.Status)
@@ -131,10 +138,12 @@ func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSes
 		if change.MailboxID != 0 {
 			owner = "" // settled in the same transaction as the terminal state
 		}
-	} else if store, ok := s.sessions.(interface {
-		FinishLoginDecision(context.Context, accountdomain.AuthSession, accountdomain.Credential, string) error
-	}); ok && payload.Kind == "login" && payload.Status == "done" && payload.Result == nil && expected != nil && payload.AccountID != 0 {
-		err = store.FinishLoginDecision(ctx, session, accountdomain.Credential{ID: payload.AccountID, Email: payload.Reg.Email, EncryptedState: expected.State, EncryptedAccessToken: expected.Primary, EncryptedRefreshToken: expected.Refresh}, payload.RegistrationResult)
+	} else if store, ok := s.sessions.(loginDecisionStore); ok && payload.Kind == "login" && payload.Status == "done" && payload.Result == nil && expected != nil && payload.AccountID != 0 {
+		credential := accountdomain.Credential{
+			ID: payload.AccountID, Email: payload.Reg.Email, EncryptedState: expected.State,
+			EncryptedAccessToken: expected.Primary, EncryptedRefreshToken: expected.Refresh,
+		}
+		err = store.FinishLoginDecision(ctx, session, credential, payload.RegistrationResult)
 	} else {
 		err = s.sessions.Update(ctx, session)
 	}

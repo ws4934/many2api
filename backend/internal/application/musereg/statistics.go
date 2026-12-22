@@ -55,11 +55,17 @@ type RegistrationGroup struct {
 
 // Fallback for sessions started before private registration records existed.
 func (s *Service) recordRegistration(id string, reg *museregister.RegistrationState, saved bool) {
+	if reg != nil {
+		s.recordOutcome(id, reg, recordResult(reg, saved))
+	}
+}
+
+func (s *Service) recordOutcome(id string, reg *museregister.RegistrationState, result string) {
 	store, ok := s.sessions.(registrationHistory)
-	if !ok || reg == nil || reg.TaskProxy == nil || reg.TaskProxy.GroupID == "" {
+	if !ok || reg.TaskProxy == nil || reg.TaskProxy.GroupID == "" {
 		return
 	}
-	outcome := account.MuseOutcomeForResult(recordResult(reg, saved))
+	outcome := account.MuseOutcomeForResult(result)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := store.RecordRegistration(ctx, account.MuseRegistrationSample{

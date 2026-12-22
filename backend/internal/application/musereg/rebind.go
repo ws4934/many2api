@@ -15,7 +15,6 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
 	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
-	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
 type OmniMailDomainOptions struct {
@@ -203,22 +202,12 @@ func validateRebind(input RebindInput, cfg Config) error {
 }
 func (s *Service) confirmRebind(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload, registrar *museregister.Registrar, code string) (SessionView, error) {
 
-	expected, state, stateErr := s.accounts.GetCredentialState(ctx, payload.AccountID)
-	currentEmail := strings.TrimSpace(state["bound_email"])
-	if currentEmail == "" {
-		currentEmail = strings.TrimSpace(expected.Email)
+	expected, state, ok := s.boundAccount(ctx, payload, payload.RebindOldEmail)
+	if !ok {
+		return s.failSession(ctx, session, payload, "account_state_failed")
 	}
-	if stateErr == nil && (expected.Provider != accountdomain.ProviderMuse || state == nil || !strings.EqualFold(currentEmail, payload.RebindOldEmail)) {
-		stateErr = repository.ErrConflict
-	}
-	if stateErr != nil || (payload.ExpectedCredential != nil && *payload.ExpectedCredential != snapshotCredential(expected)) {
-		payload.Status = "failed"
-		payload.ErrorCode = "account_state_failed"
-		return s.finishSession(ctx, session, payload)
-	}
-	if payload.Reg.ACS == nil || !strings.EqualFold(currentEmail, payload.Reg.ACS.OldEmail) {
-		payload.Status, payload.ErrorCode = "failed", "contact_mismatch"
-		return s.finishSession(ctx, session, payload)
+	if payload.Reg.ACS == nil || !strings.EqualFold(payload.RebindOldEmail, payload.Reg.ACS.OldEmail) {
+		return s.failSession(ctx, session, payload, "contact_mismatch")
 	}
 	payload.Reg.Progress = func(step string) {
 		if eventLabels[step] != "" {
@@ -233,7 +222,7 @@ func (s *Service) confirmRebind(ctx context.Context, session accountdomain.AuthS
 	}
 	commit := accountdomain.MuseBindingCommit{OldEmail: rebindResult.OldEmail, NewEmail: rebindResult.BoundEmail, Owner: payload.Reservation, KeepOld: payload.Reg.ACS.KeepOld}
 	// Persist a receipt in the same transaction as account and pool changes.
-	state["muse_last_rebind_task"] = session.ID
+	state[rebindReceipt] = session.ID
 	if err := s.saveBinding(ctx, expected, state, payload.Reg, commit); err != nil {
 		payload.failProvider(err, "account_save_failed")
 		return s.finishSession(ctx, session, payload)
