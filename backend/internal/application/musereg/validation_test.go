@@ -489,3 +489,40 @@ func TestManualHandoffAfterMailboxFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestOldDispatchReceiptIsExplainedWithoutReopening(t *testing.T) {
+	s := registrationTestService(t, "")
+	const old = "muse_send_otp_failed"
+	reply := &register.UpstreamResponse{Status: 201, Format: "json", Source: "POST /api/auth/native/send-otp", Body: loginDispatchWithoutMuse}
+	p := &sessionPayload{Kind: "register", Status: "failed", Reg: &register.RegistrationState{}, ErrorCode: old, Upstream: reply, Startup: &StartupTiming{StartedAt: 100, FinishedAt: 200}}
+	v := s.view(account.AuthSession{}, p)
+	if v.State != "failed" || len(v.Actions) != 0 || v.ErrorCode != interruptedDispatch || !v.Startup.Sent || v.Startup.DispatchPending || v.AccountID != 0 {
+		t.Fatal("history should show the receipt and leave the session closed", v.State, v.ErrorCode, v.Startup)
+	}
+	email, err := s.cipher.Encrypt("fixture@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := account.MuseRegistrationRecord{Status: "failed", Result: "failed", EncryptedEmail: email, UpstreamStatus: 201, ErrorCode: old, EncryptedUpstream: s.sealUpstream(reply)}
+	detail, err := s.recordView(row)
+	if err != nil || detail.Status != "failed" || detail.Result != "failed" || detail.ErrorCode != v.ErrorCode || detail.ErrorMessage != v.ErrorMessage || detail.Upstream == nil || detail.Upstream.Body != reply.Body {
+		t.Fatal("history detail did not match the saved receipt", err, detail.ErrorCode)
+	}
+	item := &batchItem{State: "failed", RegistrationResult: "failed", ErrorCode: old, Upstream: reply}
+	batch := s.batchView(&batchTask{Items: []*batchItem{item}})
+	if batch.Failed != 1 || batch.Items[0].ErrorCode != v.ErrorCode || item.ErrorCode != old || p.ErrorCode != old || p.Startup.Sent {
+		t.Fatal("read projection changed a saved result")
+	}
+	for _, other := range []*register.UpstreamResponse{
+		nil,
+		{Status: 201, Format: "json", Body: `{"flow":"login"}`},
+		{Status: 201, Format: "json", Body: `{"registration_state":"otp_sent","otp_sent":false}`},
+		{Status: 201, Format: "json", Body: `{"registration_state":"otp_sent","error":{"code":"DENIED"}}`},
+		{Status: 201, Format: "json", Source: "POST /api/auth/native/confirm-otp", Body: loginDispatchWithoutMuse},
+		{Status: 429, Format: "json", Body: loginDispatchWithoutMuse},
+	} {
+		if receiptCode(old, other) != old {
+			t.Fatal("reclassified unconfirmed delivery")
+		}
+	}
+}

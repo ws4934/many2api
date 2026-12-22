@@ -647,6 +647,9 @@ func (s *Service) batchView(task *batchTask) BatchView {
 			Actions: []string{}, Index: index + 1, Email: item.Email, Provider: item.Provider, State: item.State, RegistrationResult: item.RegistrationResult,
 			SessionID: item.SessionID, Result: item.Result, ErrorCode: item.ErrorCode, ErrorMessage: item.ErrorMessage, Upstream: item.Upstream.Safe(), ManualReason: item.ManualReason,
 		}
+		if code := receiptCode(iv.ErrorCode, iv.Upstream); code != iv.ErrorCode {
+			iv.ErrorCode, iv.ErrorMessage = code, failureMessage(code, iv.Upstream.HTTPStatus())
+		}
 		if terminal(item.State) {
 			view.Completed++
 			switch item.RegistrationResult {

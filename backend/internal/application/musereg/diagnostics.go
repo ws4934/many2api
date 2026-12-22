@@ -144,9 +144,14 @@ func (s *Service) openUpstream(sealed string) *museregister.UpstreamResponse {
 	return safe.Safe()
 }
 
-// Tasks saved before the account selection step was recognized still have
-// the upstream state in their encrypted response. Reclassify on read only.
-func confirmationCode(code string, reply *museregister.UpstreamResponse) string {
+const interruptedDispatch = "muse_dispatch_interrupted"
+
+// Older sessions may have stopped on a valid dispatch or account-selection
+// receipt. Explain the original outcome without replaying or reopening it.
+func receiptCode(code string, reply *museregister.UpstreamResponse) string {
+	if code == "muse_send_otp_failed" && reply.ConfirmsOTPDispatch() {
+		return interruptedDispatch
+	}
 	if code != "muse_confirm_incomplete" || reply.HTTPStatus() != 200 || reply.Format != "json" {
 		return code
 	}

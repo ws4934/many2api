@@ -45,7 +45,7 @@ var eventLabels = map[string]string{
 	"checking_final":             "复核最终绑定列表",
 	"original_removed":           "已确认原邮箱移除",
 	"binding_verified":           "已核实邮箱绑定",
-	"awaiting_login":             "邮箱已注册，等待选择登录或取消",
+	"awaiting_login":             "等待选择登录并检查权限或取消",
 	"account_selection_required": "Muse 要求选择账号，原会话已结束",
 	"awaiting_account_selection": "验证码已确认，等待选择 Meta 账号",
 	"selecting_account":          "正在使用所选 Meta 账号登录",
@@ -130,6 +130,7 @@ var errorMessages = map[string]string{
 	"accountscenter_incomplete":       "账号中心返回的数据不完整，未释放原邮箱，请核对绑定状态",
 	"accountscenter_graphql_failed":   "无法读取账号中心结果，未释放原邮箱，请核对绑定状态",
 	"rebind_session_invalid":          "无法确认换绑后的会话，已保留原凭据和邮箱占用，请核对绑定状态",
+	interruptedDispatch:               "Muse 已确认发码，但原会话在收码前结束。请重新开始并使用新验证码。",
 	"muse_send_otp_failed":            "未能确认验证码已发送，请核对邮箱",
 	"muse_account_select_failed":      "Muse 未确认所选账号的登录会话，未保存账号。",
 	"muse_account_selection_required": "Muse 要求选择 Meta 账号，但本次会话无法继续。请重新登录并选择账号。",
@@ -288,7 +289,7 @@ func (p *sessionPayload) bindingReview() bool {
 
 func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) SessionView {
 	bindingReview := p.bindingReview()
-	code := confirmationCode(p.ErrorCode, p.Upstream)
+	code := receiptCode(p.ErrorCode, p.Upstream)
 	status := p.Status
 	if status == "reconciling" {
 		code = ""
@@ -330,6 +331,9 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 	if p.Startup != nil {
 		timing := *p.Startup
 		timing.ProxyChecks = slices.Clone(timing.ProxyChecks)
+		if code == interruptedDispatch {
+			timing.Sent, timing.DispatchPending = true, false
+		}
 		timing.ObservedAt = s.now().UnixMilli()
 		startup = &timing
 	}

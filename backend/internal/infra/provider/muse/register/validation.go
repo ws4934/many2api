@@ -229,6 +229,18 @@ func validOTPDispatch(out map[string]any) bool {
 	}
 }
 
+// ConfirmsOTPDispatch reuses the live parser when displaying a historical
+// send-otp failure. A 2xx status or a routing hint alone is not evidence.
+func (u *UpstreamResponse) ConfirmsOTPDispatch() bool {
+	if u == nil || (u.Status != http.StatusOK && u.Status != http.StatusCreated) || u.Format != "json" ||
+		(u.Source != "" && u.Source != "POST /api/auth/native/send-otp") {
+		return false
+	}
+	var out map[string]any
+	return json.Unmarshal(unframeJSON([]byte(u.Body)), &out) == nil &&
+		out["registration_state"] == "otp_sent" && validOTPDispatch(out)
+}
+
 // Routing hints are not proof of verification or delivery. When missing,
 // preserve the manual input and rely on the existing OTP confirmation.
 func manualOTPReceipt(out map[string]any) bool {

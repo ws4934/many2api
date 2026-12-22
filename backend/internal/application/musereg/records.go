@@ -270,9 +270,13 @@ func (s *Service) recordView(row account.MuseRegistrationRecord) (RecordView, er
 				v.VerificationKind = v.Upstream.Verification.Kind
 			}
 		}
-		if code := confirmationCode(v.ErrorCode, v.Upstream); code != v.ErrorCode {
+		if code := receiptCode(v.ErrorCode, v.Upstream); code != v.ErrorCode {
 			v.ErrorCode, v.ErrorMessage = code, failureMessage(code, row.UpstreamStatus)
 		}
+	}
+	// The list does not load the receipt, so it cannot determine delivery.
+	if row.EncryptedUpstream == "" && row.ErrorCode == "muse_send_otp_failed" && (row.UpstreamStatus == 200 || row.UpstreamStatus == 201) {
+		v.ErrorMessage = "发码响应未通过本地校验，请查看任务详情"
 	}
 	if row.Timeline != "" {
 		if err = json.Unmarshal([]byte(row.Timeline), &v.Timeline); err != nil {

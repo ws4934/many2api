@@ -16,7 +16,7 @@ function LoginDecision({ submitting, onLogin, onCancel, batch }: {
   const { t } = useTranslation();
   return (
     <div className="space-y-2 rounded-lg border border-primary/25 bg-primary/5 p-3 text-sm">
-      <p role="status" className="font-medium">{t("museRegister.existingPrompt")}</p>
+      <p role="status" className="font-medium">{t("museRegister.loginFlowPrompt")}</p>
       <p className="leading-6 text-muted-foreground">{t("museRegister.existingHelp")}</p>
       <div className="flex flex-wrap gap-2 pt-1">
         <Button size="sm" disabled={submitting} onClick={onLogin}>{submitting && <Spinner />}{t("museRegister.continueLogin")}</Button>
