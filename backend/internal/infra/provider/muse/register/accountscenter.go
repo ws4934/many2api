@@ -291,11 +291,20 @@ func centerResponseFailure(out map[string]any) *RegistrationError {
 		}
 	}
 	data := asMap(out["data"])
+	// Route, forms and contact-list queries can return HTTP 200 with an
+	// explicit denial. Do not treat it as a missing list or a usable form,
+	// even when GraphQL marks the response as partial.
+	route := asMap(data["fx_accounts_center_route_requirement"])
+	fx := asMap(data["fxcal_settings"])
+	if route["can_user_access_unified_contact_point_settings"] == false || data["xfb_is_feta_account_eligible_for_flow"] == false ||
+		centerResultRejected(route) || centerResultRejected(fx) || centerResultRejected(asMap(fx["contact_point_node"])) || centerResultRejected(asMap(fx["node"])) {
+		return rejected
+	}
 	final, hasFinal := asMap(out["extensions"])["is_final"]
 	next, hasNext := out["hasNext"]
 	if len(errs) > 0 || data == nil || (hasNext && next != false) || (hasFinal && final != true) {
 		for _, raw := range data {
-			if mutationRejected(asMap(raw)) {
+			if centerResultRejected(asMap(raw)) {
 				return rejected
 			}
 		}
@@ -314,7 +323,7 @@ func centerAuthError(item map[string]any) bool {
 	return false
 }
 
-func mutationRejected(result map[string]any) bool {
+func centerResultRejected(result map[string]any) bool {
 	return (result["success"] != nil && !boolField(result, "success")) || responseHasError(result)
 }
 
@@ -339,14 +348,8 @@ var centerMutations = map[string]struct{ field, code string }{
 // A contradictory receipt must never fall through to incomplete-read recovery.
 func centerOperationFailure(out map[string]any, operation string, variables map[string]any) *RegistrationError {
 	failure := centerResponseFailure(out)
-	if failure == nil && (operation == centerManage || operation == centerRoot) {
-		fx := asMap(asMap(out["data"])["fxcal_settings"])
-		if mutationRejected(fx) || mutationRejected(asMap(fx["contact_point_node"])) || mutationRejected(asMap(fx["node"])) {
-			return regErr(http.StatusBadRequest, "accountscenter_rejected", "账号中心拒绝了联系方式查询", false)
-		}
-		if extractContactPoints(out) == nil {
-			return regErr(http.StatusBadGateway, "accountscenter_list_incomplete", "联系方式列表缺失或不完整", false)
-		}
+	if failure == nil && (operation == centerManage || operation == centerRoot) && extractContactPoints(out) == nil {
+		return regErr(http.StatusBadGateway, "accountscenter_list_incomplete", "联系方式列表缺失或不完整", false)
 	}
 	rule, mutation := centerMutations[operation]
 	if failure != nil && failure.Code != "accountscenter_incomplete" {
@@ -366,7 +369,7 @@ func centerOperationFailure(out map[string]any, operation string, variables map[
 	expectedID := strField(variables, "client_mutation_id")
 	expectedAddress := strings.TrimSpace(strField(variables, "contact_point"))
 	for _, part := range parts {
-		if mutationRejected(part) {
+		if centerResultRejected(part) {
 			return regErr(http.StatusBadRequest, rule.code, "账号中心未确认操作", false)
 		}
 		echo := part["client_mutation_id"]

@@ -531,6 +531,7 @@ func TestRebindVerificationSnapshot(t *testing.T) {
 		{"stale target", 1, true},
 		{"already removed", 0, true},
 		{"original still pending", 0, false},
+		{"contact ineligible", 0, false},
 		{"wrong receipt", 0, false},
 		{"verification refused", 0, false},
 	} {
@@ -561,6 +562,9 @@ func TestRebindVerificationSnapshot(t *testing.T) {
 					const target = `{"contact_point_type":"EMAIL","contact_point_status":"CONFIRMED","normalized_contact_point":"new@example.org"}`
 					var contacts string
 					switch tc.name {
+					case "contact ineligible":
+						io.WriteString(w, `{"data":{"xfb_is_feta_account_eligible_for_flow":false,"fxcal_settings":{"node":{"all_contact_points":[`+old+","+target+`]}}}}`)
+						return true
 					case "already removed":
 						contacts = target
 					case "original still pending":
@@ -590,6 +594,9 @@ func TestRebindVerificationSnapshot(t *testing.T) {
 			v, err = s.SubmitOTP(ctx, v.SessionID, 1, "123456")
 			if err != nil || (v.State == "done") != tc.success || verifies.Load() != 1 || adds.Load() != 1 || deletes.Load() != tc.wantDeletes {
 				t.Fatal("unexpected side effects or outcome", v.State, v.ErrorCode, err, verifies.Load(), adds.Load(), deletes.Load())
+			}
+			if tc.name == "contact ineligible" && (v.State != "blocked" || v.ErrorCode != "accountscenter_rejected" || reads.Load() != 1) {
+				t.Fatal("replayed a refused contact query or lost its decision", v.State, v.ErrorCode, reads.Load())
 			}
 			if tc.name == "wrong receipt" && (v.ErrorCode != "accountscenter_receipt_mismatch" || v.Upstream == nil || !strings.Contains(v.Upstream.Source, "VerifyContactPointMutation")) {
 				t.Fatal("lost the cause or response of a conflicting receipt", v.ErrorCode)
