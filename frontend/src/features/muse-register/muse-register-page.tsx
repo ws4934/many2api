@@ -199,7 +199,7 @@ export function MuseRegisterPage() {
       if (museFailure(error)?.errorCode === "rebind_account_missing") {
         void queryClient.invalidateQueries({ queryKey: ["accounts", "muse"] });
       }
-      setStartError({ diagnostic: museFailure(error), message: error instanceof ApiError && ["museStartPending", "museStartConflict", "museNewSessionStorage", "museRegistrationInvalid", "museRegistrationStartFailed", "museProxyFailed", "adminUnauthorized", "invalidRequest"].includes(error.code)
+      setStartError({ diagnostic: museFailure(error), message: error instanceof ApiError && ["museStartPending", "museStartConflict", "museRegistrationNotFound", "museNewSessionStorage", "museRegistrationInvalid", "museRegistrationStartFailed", "museProxyFailed", "adminUnauthorized", "invalidRequest"].includes(error.code)
         ? error.message : t("apiErrors.museRegistrationFailed") }, slot);
     },
   });
@@ -227,7 +227,7 @@ export function MuseRegisterPage() {
       toast.success(t("museRegister.batchStarted"));
     },
     onError: (error: Error) => {
-      setStartError({ diagnostic: museFailure(error), message: error instanceof ApiError && ["museStartPending", "museStartConflict", "museRegistrationInvalid", "adminUnauthorized", "invalidRequest"].includes(error.code)
+      setStartError({ diagnostic: museFailure(error), message: error instanceof ApiError && ["museStartPending", "museStartConflict", "museRegistrationNotFound", "museRegistrationInvalid", "adminUnauthorized", "invalidRequest"].includes(error.code)
         ? error.message : t("apiErrors.museRegistrationFailed") }, "batch");
     },
   });

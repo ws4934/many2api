@@ -87,9 +87,9 @@ func (h *Handler) writeSession(c *gin.Context, status int, view museregapp.Sessi
 	case errors.As(err, &startErr):
 		response.ErrorWithDetails(c, http.StatusBadGateway, "museRegistrationStartFailed", startErr.Error(), startErr.Details())
 	case errors.Is(err, museregapp.ErrStartPending):
-		response.Error(c, http.StatusConflict, "museStartPending", err.Error())
+		response.Error(c, http.StatusConflict, "museStartPending", museregapp.ErrStartPending.Error())
 	case errors.Is(err, museregapp.ErrStartConflict):
-		response.Error(c, http.StatusConflict, "museStartConflict", err.Error())
+		response.Error(c, http.StatusConflict, "museStartConflict", museregapp.ErrStartConflict.Error())
 	case errors.Is(err, museregapp.ErrTaskProxy):
 		response.Error(c, http.StatusBadGateway, "museProxyFailed", museregapp.ErrTaskProxy.Message)
 	case errors.Is(err, museregapp.ErrNewSessionStorage):

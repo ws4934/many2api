@@ -71,6 +71,9 @@ func startOnce[T any](ctx context.Context, s *Service, admin uint64, request sta
 	}
 	now := s.now()
 	selected, err := store.ClaimStart(ctx, account.MuseStartClaim{TaskID: id, AdminID: admin, Intent: intent, Scope: scope, Key: key, Now: now, HoldUntil: now.Add(registrationStartBudget + time.Minute)})
+	if errors.Is(err, repository.ErrNotFound) {
+		return empty, ErrSessionNotFound
+	}
 	if errors.Is(err, repository.ErrConflict) {
 		return empty, ErrStartConflict
 	}

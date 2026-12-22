@@ -36,6 +36,21 @@ func (r *MuseTaskStore) ClaimStart(ctx context.Context, c account.MuseStartClaim
 				return err
 			}
 			if current != id {
+				// Request keys outlive short interactive sessions. A key is
+				// still replayable while its task exists, or the creator
+				// still holds a live reservation. Never dispatch it again.
+				var live bool
+				err := tx.Raw(`SELECT COALESCE(
+                    (SELECT finished=false OR expires_at>? OR COALESCE(summary_until>?,false)
+                        FROM muse_tasks WHERE id=?),
+                    EXISTS (SELECT 1 FROM muse_task_starts WHERE slot=? AND task_id=? AND expires_at>?))`,
+					c.Now, c.Now, current, c.Scope, current, c.Now).Scan(&live).Error
+				if err != nil {
+					return err
+				}
+				if !live {
+					return repository.ErrNotFound
+				}
 				id = current
 				return nil
 			}

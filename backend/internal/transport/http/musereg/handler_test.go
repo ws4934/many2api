@@ -114,6 +114,8 @@ func TestSessionErrorsAreRedacted(t *testing.T) {
 		status int
 		code   string
 	}{
+		{museregapp.ErrStartPending, http.StatusConflict, "museStartPending"},
+		{museregapp.ErrStartConflict, http.StatusConflict, "museStartConflict"},
 		{museregapp.ErrNewSessionStorage, http.StatusInternalServerError, "museNewSessionStorage"},
 		{museregapp.ErrTaskProxy, http.StatusBadGateway, "museProxyFailed"},
 		{museregapp.ErrSessionStorage, http.StatusInternalServerError, "museSessionStorage"},

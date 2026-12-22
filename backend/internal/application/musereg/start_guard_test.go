@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestCreateRetriesJoinOneSession(t *testing.T) {
@@ -139,4 +140,32 @@ func TestStartClaimFailureAndRelease(t *testing.T) {
 	}
 	waitStart(t, s, next.SessionID, func(v SessionView) bool { return v.State == "awaiting_otp" })
 	_, _ = s.Cancel(ctx, next.SessionID, 1)
+}
+
+func TestStartRetryAfterReceiptExpired(t *testing.T) {
+	ctx := t.Context()
+	var sends atomic.Int32
+	s, _ := registrationFixtureWithOverride(t, "main_app", func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/api/auth/native/send-otp" {
+			sends.Add(1)
+		}
+		return false
+	})
+	input := StartInput{AsyncStart: true, RequestID: "lost-reply", EmailProvider: "manual", Email: "lost@gmail.com"}
+	first, err := s.Start(ctx, 1, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitStart(t, s, first.SessionID, func(v SessionView) bool { return v.State == "awaiting_otp" })
+	if _, err = s.Cancel(ctx, first.SessionID, 1); err != nil {
+		t.Fatal(err)
+	}
+	other := NewService(s.registrar, s.pool, s.profiles, s.accounts, s.sessions, s.cipher, s.cfg)
+	other.now = func() time.Time { return first.ExpiresAt.Add(time.Minute) }
+	if err = other.recoverTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = other.Start(ctx, 1, input); !errors.Is(err, ErrSessionNotFound) || sends.Load() != 1 {
+		t.Fatal("expired task must not replay or report pending", err, sends.Load())
+	}
 }
