@@ -194,7 +194,8 @@ func MetaCookiesJSON(reg *RegistrationState) string {
 // of only the failed request, including when it followed a redirect.
 type ConnectionFailure struct {
 	error
-	Phases []egress.ConnectionPhase
+	Phases     []egress.ConnectionPhase
+	redirected bool
 }
 
 func (e *ConnectionFailure) Unwrap() error { return e.error }
@@ -410,11 +411,23 @@ func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, targ
 		request.Header.Del("Accept-Language")
 	}
 	var trace *infraegress.ConnectionTrace
-	failure := func(err error) error {
+	failure := func(err error) *ConnectionFailure {
 		if reg.TaskProxy != nil && lease.ProxyURL != "" && ctx.Err() != context.Canceled {
 			err = taskProxyFailure(err)
 		}
-		return &ConnectionFailure{error: err, Phases: trace.Finish()}
+		phases := trace.Finish()
+		// Keep the wire failure for diagnostics, but flag a possibly committed
+		// registration separately. A truncated response is not a rejection.
+		if method == http.MethodPost && len(phases) > 0 {
+			switch phases[len(phases)-1].Stage {
+			case "write", "first_byte", "headers", "body":
+				switch request.URL.Path {
+				case "/api/auth/native/send-otp", "/api/auth/native/confirm-otp", "/api/auth/native/register-completion", "/api/hatch/accept-tos":
+					reg.step("submission_uncertain")
+				}
+			}
+		}
+		return &ConnectionFailure{error: err, Phases: phases}
 	}
 	send := func(req *http.Request, external bool) (*http.Response, error) {
 		req, trace = infraegress.TraceConnection(req, lease.ProxyURL)
@@ -444,7 +457,9 @@ func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, targ
 			if errors.As(sendErr, &urlErr) && strings.HasPrefix(urlErr.Err.Error(), "failed to parse Location header") {
 				return nil, regErr(http.StatusBadGateway, "muse_redirect_invalid", "跳转地址无效", false)
 			}
-			return nil, failure(sendErr)
+			wire := failure(sendErr)
+			wire.redirected = req.Response != nil
+			return nil, wire
 		}
 		resp.Request = req
 		return resp, nil
@@ -497,19 +512,60 @@ func (r *Registrar) authHeaders(reg *RegistrationState) map[string]string {
 	return h
 }
 
+// Eligibility depends on the failing phase, not just the HTTP status or
+// error text. A proxy CONNECT 502 is not a 502 response from the site.
+func failedProxyDial(err error) bool {
+	var wire *ConnectionFailure
+	var problem *RegistrationError
+	if !errors.As(err, &wire) || wire.redirected || !errors.As(err, &problem) || len(wire.Phases) == 0 {
+		return false
+	}
+	switch wire.Phases[len(wire.Phases)-1].Stage {
+	case "connection", "dns", "tcp", "proxy_tls", "tunnel", "socks":
+		switch problem.Code {
+		case "muse_proxy_timeout", "muse_proxy_dns_failed", "muse_proxy_refused", "muse_proxy_unreachable", "muse_proxy_reset", "muse_proxy_eof":
+			return true
+		}
+		status := ProxyConnectStatus(problem.Code)
+		return status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
+	}
+	return false
+}
+
 // Start performs GET /, restart and send-otp. The email provider must have
 // resolved reg.Email/Mailbox before this call.
 func (r *Registrar) Start(ctx context.Context, reg *RegistrationState, email string, log func(string)) (*RegisterStartResult, error) {
+	return r.StartWithFallback(ctx, reg, email, log, nil, nil)
+}
+
+// StartWithFallback can change the route only before the first response to the
+// initial page GET. No account state, POST or access decision is ever replayed.
+func (r *Registrar) StartWithFallback(ctx context.Context, reg *RegistrationState, email string, log func(string), backups []TaskProxy, switched func(TaskProxy, TaskProxy, error)) (*RegisterStartResult, error) {
 	reg.Email = strings.TrimSpace(email)
 	if log == nil {
 		log = func(string) {}
 	}
-	homeResp, homeBody, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/", "html", nil, nil)
-	if err != nil {
-		return nil, err
-	}
-	if homeResp.StatusCode != http.StatusOK {
-		return nil, startHTTPError(homeResp, homeBody, "muse_home_failed")
+	for {
+		resp, body, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/", "html", nil, nil)
+		if err == nil {
+			if resp.StatusCode != http.StatusOK {
+				return nil, startHTTPError(resp, body, "muse_home_failed")
+			}
+			break
+		}
+		if resp != nil || ctx.Err() != nil || len(backups) == 0 || reg.TaskProxy == nil ||
+			reg.TaskProxy.EncryptedProxyURL == "" || !failedProxyDial(err) {
+			return nil, err
+		}
+		next := backups[0]
+		backups = backups[1:]
+		if next.EncryptedProxyURL == "" {
+			return nil, err
+		}
+		if switched != nil {
+			switched(*reg.TaskProxy, next, err)
+		}
+		reg.TaskProxy = &next
 	}
 	reg.Cookies = seedRegistrationCookies(reg.Cookies)
 	reg.step("home")

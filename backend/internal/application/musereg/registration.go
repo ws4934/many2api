@@ -24,14 +24,16 @@ func (s *Service) Start(ctx context.Context, adminID uint64, input StartInput) (
 	if adminID == 0 {
 		return SessionView{}, ErrSessionForbidden
 	}
-	proxy, err := s.taskProxy(ctx, input.ProxyProfileID)
+	proxy, backups, err := s.registrationRoutes(ctx, input.ProxyProfileID, input.AutoRotateProxy, input.BackupProxyIDs)
 	if err != nil {
 		return SessionView{}, err
 	}
-	return s.startRegistration(ctx, adminID, input, proxy, "")
+	return s.startRegistration(ctx, adminID, input, proxy, backups, "")
 }
 
-func (s *Service) startRegistration(ctx context.Context, adminID uint64, input StartInput, proxy museregister.TaskProxy, sessionID string) (SessionView, error) {
+func (s *Service) startRegistration(ctx context.Context, adminID uint64, input StartInput, proxy museregister.TaskProxy, backups []museregister.TaskProxy, sessionID string) (SessionView, error) {
+	ctx, cancel := context.WithTimeout(ctx, registrationStartBudget)
+	defer cancel()
 	cfg, registrar := s.snapshot()
 	inviteCodes, err := cfg.resolveInviteCodes(input.InviteMode, input.InviteCodes)
 	if err != nil {
@@ -104,7 +106,7 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 			code, upstream = "", nil
 			event.Phases = nil
 		}
-		s.trace(adminID, sessionID, step, accountdomain.MuseRecordUpdate{Event: event, Result: result, Finish: true, ErrorCode: code, UpstreamStatus: upstream.HTTPStatus(), EncryptedUpstream: s.sealUpstream(upstream), Attempted: attempted, GroupID: proxy.GroupID})
+		s.trace(adminID, sessionID, step, accountdomain.MuseRecordUpdate{Event: event, Result: result, Finish: true, ErrorCode: code, UpstreamStatus: upstream.HTTPStatus(), EncryptedUpstream: s.sealUpstream(upstream), Attempted: attempted, GroupID: proxy.GroupID, GroupName: proxy.GroupName})
 	}()
 	credential, err := s.mailboxCredential(entry, cfg)
 	if err != nil {
@@ -155,7 +157,7 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 	reg.EmailProvider = emailProv.Name()
 	payload := &sessionPayload{
 		RecordID: sessionID, Reservation: usedFor, PoolID: entry.ID, FollowUp: input.AutoRebind,
-		Baseline: baseline, Since: since, Deadline: s.now().Add(cfg.OTPTimeout),
+		Baseline: baseline, Since: since,
 		Kind: "register", Reg: reg, Status: "starting", EmailProvider: emailProv.Name(),
 		Profile:     museregister.RegistrationProfile{FirstName: strings.TrimSpace(input.FirstName), LastName: strings.TrimSpace(input.LastName), DateOfBirth: strings.TrimSpace(input.DateOfBirth)},
 		InviteCodes: inviteCodes, CreatedAt: s.now(),
@@ -170,7 +172,15 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 	// connection/start failures even if no interactive session can be created.
 	attempted = true
 	progress.step("connecting")
-	startResult, err := registrar.Start(ctx, reg, prepared.Email, discardProviderLog)
+	startResult, err := registrar.StartWithFallback(ctx, reg, prepared.Email, discardProviderLog, backups, func(from, to museregister.TaskProxy, cause error) {
+		progress.flush()
+		proxy = to
+		failure := classifyStartFailure(cause, false)
+		s.trace(adminID, sessionID, "proxy_rotated", accountdomain.MuseRecordUpdate{
+			GroupID: to.GroupID, GroupName: to.GroupName, Attempted: true,
+			Event: accountdomain.MuseRecordEvent{FromProxy: from.GroupName, ToProxy: to.GroupName, Reason: failure.code, Phases: failure.phases},
+		})
+	})
 	progress.flush()
 	if err != nil {
 		_ = emailProv.Close()
@@ -194,6 +204,7 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 		ID: sessionID, Provider: accountdomain.ProviderMuse, AdminID: adminID, Kind: sessionKind,
 		Interval: 2 * time.Second, NextPollAt: now.Add(2 * time.Second), ExpiresAt: now.Add(cfg.SessionTTL).Truncate(time.Microsecond),
 	}
+	payload.Deadline = now.Add(min(cfg.OTPTimeout, cfg.SessionTTL))
 	if err := s.createSession(ctx, session, payload); err != nil {
 		reason = "muse_new_session_storage"
 		_ = emailProv.Close()
@@ -205,7 +216,7 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 	s.active[sessionID] = struct{}{}
 	s.providers[sessionID] = emailProv
 	s.mu.Unlock()
-	s.startAutoWorker(sessionID, adminID, emailProv, baseline, since, cfg.OTPTimeout)
+	s.startAutoWorker(sessionID, adminID, emailProv)
 	return s.view(session, payload), nil
 }
 
@@ -277,7 +288,7 @@ func (s *Service) confirmRegistration(ctx context.Context, session accountdomain
 		AdminID: session.AdminID, TaskID: payload.RecordID, At: s.now(), Result: recordResult(payload.Reg, true),
 	}
 	if proxy := payload.Reg.TaskProxy; proxy != nil {
-		commit.GroupID = proxy.GroupID
+		commit.GroupID, commit.GroupName = proxy.GroupID, proxy.GroupName
 	}
 	id, err := s.accounts.CommitMuseRegistration(ctx, seed, payload.Reservation, commit)
 	if err != nil {
@@ -305,7 +316,13 @@ func (s *Service) confirmRegistration(ctx context.Context, session accountdomain
 		payload.NextSessionID = uuid.NewString()
 		payload.Registered = payload.Result
 		payload.Status = "rebind_pending"
-		payload.Reg = &museregister.RegistrationState{ID: session.ID, Email: result.Email, TaskProxy: payload.Reg.TaskProxy}
+		// Hand off only a value snapshot of the final route, never the backup list.
+		follow := &museregister.RegistrationState{ID: session.ID, Email: result.Email, EgressAffinity: payload.Reg.EgressAffinity}
+		if payload.Reg.TaskProxy != nil {
+			route := *payload.Reg.TaskProxy
+			follow.TaskProxy = &route
+		}
+		payload.Reg = follow
 		payload.InviteCodes, payload.Baseline = nil, nil
 		payload.Profile = museregister.RegistrationProfile{}
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

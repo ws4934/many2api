@@ -48,6 +48,8 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 	if adminID == 0 {
 		return SessionView{}, ErrSessionForbidden
 	}
+	ctx, cancel := context.WithTimeout(ctx, registrationStartBudget)
+	defer cancel()
 	cfg, registrar := s.snapshot()
 	if err := s.reserveStart(ctx); err != nil {
 		return SessionView{}, err
@@ -190,7 +192,13 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 		}
 		s.trace(adminID, input.recordID, "target_ready", accountdomain.MuseRecordUpdate{EncryptedTarget: target})
 	}
-	reg.TaskProxy = taskProxy
+	if taskProxy != nil {
+		route := *taskProxy
+		reg.TaskProxy = &route
+		if input.recordID != "" && input.registrationAffinity != "" {
+			reg.EgressAffinity = input.registrationAffinity
+		}
+	}
 	reg.Mailbox = prepared.Mailbox
 	reg.Email = prepared.Email
 	reg.EmailProvider = emailProv.Name()
@@ -199,7 +207,7 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 		country = cfg.DefaultRegion
 	}
 	payload := &sessionPayload{
-		RecordID: input.recordID, Reservation: owner, Baseline: baseline, Since: since, Deadline: s.now().Add(cfg.OTPTimeout),
+		RecordID: input.recordID, Reservation: owner, Baseline: baseline, Since: since,
 		Kind: "rebind", AccountID: input.AccountID, RebindOldEmail: oldEmail,
 		Reg: reg, Status: "starting", EmailProvider: emailProv.Name(),
 		CreatedAt: s.now(),
@@ -232,6 +240,7 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 		ID: sessionID, Provider: accountdomain.ProviderMuse, AdminID: adminID, Kind: sessionKind,
 		Interval: 2 * time.Second, NextPollAt: now.Add(2 * time.Second), ExpiresAt: now.Add(cfg.SessionTTL).Truncate(time.Microsecond),
 	}
+	payload.Deadline = now.Add(min(cfg.OTPTimeout, cfg.SessionTTL))
 	if err := s.createSession(ctx, session, payload); err != nil {
 		_ = emailProv.Close()
 		return SessionView{}, err
@@ -245,7 +254,7 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 		s.mu.Lock()
 		s.providers[sessionID] = emailProv
 		s.mu.Unlock()
-		s.startAutoWorker(sessionID, adminID, emailProv, baseline, since, cfg.OTPTimeout)
+		s.startAutoWorker(sessionID, adminID, emailProv)
 	} else {
 		_ = emailProv.Close()
 	}

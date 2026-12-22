@@ -30,13 +30,15 @@ func batchLimit(cfg Config) int {
 }
 
 type BatchInput struct {
-	Lines          []string `json:"lines"`
-	Emails         []string `json:"emails"`
-	EmailsText     string   `json:"emailsText"`
-	InviteMode     string   `json:"inviteMode,omitempty"`
-	InviteCodes    []string `json:"inviteCodes"`
-	UsePool        bool     `json:"usePool"`
-	ProxyProfileID uint64   `json:"proxyProfileId,string,omitempty"`
+	Lines           []string `json:"lines"`
+	Emails          []string `json:"emails"`
+	EmailsText      string   `json:"emailsText"`
+	InviteMode      string   `json:"inviteMode,omitempty"`
+	InviteCodes     []string `json:"inviteCodes"`
+	UsePool         bool     `json:"usePool"`
+	ProxyProfileID  uint64   `json:"proxyProfileId,string,omitempty"`
+	AutoRotateProxy bool     `json:"autoRotateProxy,omitempty"`
+	BackupProxyIDs  []string `json:"backupProxyIds,omitempty"`
 }
 
 type BatchItemView struct {
@@ -91,6 +93,7 @@ type batchTask struct {
 	UpdatedAt   time.Time
 	Items       []*batchItem
 	Proxy       museregister.TaskProxy
+	Backups     []museregister.TaskProxy `json:",omitempty"`
 	ExpiresAt   time.Time
 }
 
@@ -148,7 +151,7 @@ func (s *Service) StartBatch(ctx context.Context, adminID uint64, input BatchInp
 	if err != nil {
 		return BatchView{}, err
 	}
-	proxy, err := s.taskProxy(ctx, input.ProxyProfileID)
+	proxy, backups, err := s.registrationRoutes(ctx, input.ProxyProfileID, input.AutoRotateProxy, input.BackupProxyIDs)
 	if err != nil {
 		return BatchView{}, err
 	}
@@ -224,7 +227,7 @@ func (s *Service) StartBatch(ctx context.Context, adminID uint64, input BatchInp
 	for _, item := range items {
 		item.SessionID = uuid.NewString()
 	}
-	task := &batchTask{ID: batchID, AdminID: adminID, State: "running", InviteCodes: inviteCodes, CreatedAt: now, UpdatedAt: now, Items: items, Proxy: proxy,
+	task := &batchTask{ID: batchID, AdminID: adminID, State: "running", InviteCodes: inviteCodes, CreatedAt: now, UpdatedAt: now, Items: items, Proxy: proxy, Backups: backups,
 		ExpiresAt: now.Add(24*time.Hour + time.Duration(len(items))*cfg.SessionTTL).Truncate(time.Microsecond)}
 	session := accountdomain.AuthSession{TaskType: "batch", ID: batchID, Kind: batchKind, AdminID: adminID, Provider: accountdomain.ProviderMuse, ExpiresAt: task.ExpiresAt}
 	if err := s.storeBatch(ctx, session, task, true); err != nil {
@@ -246,6 +249,7 @@ func (s *Service) storeBatch(ctx context.Context, session accountdomain.AuthSess
 	if session.Finished {
 		task.InviteCodes = nil
 		task.Proxy = museregister.TaskProxy{}
+		task.Backups = nil
 	}
 	task.UpdatedAt = s.now()
 	data, err := json.Marshal(task)
@@ -434,9 +438,7 @@ func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomai
 		if len(task.InviteCodes) == 0 {
 			mode = "none"
 		}
-		startCtx, stop := context.WithTimeout(ctx, 2*time.Minute)
-		view, err := s.startRegistration(startCtx, task.AdminID, StartInput{EmailPoolID: current.PoolID, InviteMode: mode, InviteCodes: task.InviteCodes}, task.Proxy, current.SessionID)
-		stop()
+		view, err := s.startRegistration(ctx, task.AdminID, StartInput{EmailPoolID: current.PoolID, InviteMode: mode, InviteCodes: task.InviteCodes}, task.Proxy, task.Backups, current.SessionID)
 		if err != nil {
 			current.State, current.ErrorCode, current.ErrorMessage = "failed", "start_failed", "未能启动该邮箱的注册会话"
 			var inputErr InputError
@@ -462,7 +464,7 @@ func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomai
 	view, err := s.Get(parent, current.SessionID, task.AdminID)
 	if errors.Is(err, ErrSessionNotFound) {
 		// A remote starter may still be waiting for the Gmail preflight.
-		if current.State == "starting" && ctx.Err() == nil && s.now().Sub(task.UpdatedAt) < 2*time.Minute {
+		if current.State == "starting" && ctx.Err() == nil && s.now().Sub(task.UpdatedAt) < registrationStartBudget {
 			return true, nil
 		}
 		results, err := s.batchResults(parent, task.AdminID, []string{current.SessionID})

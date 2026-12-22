@@ -210,7 +210,7 @@ func terminalRecord(p *sessionPayload) account.MuseRecordUpdate {
 		}
 		change.Attempted = true
 		if p.Reg != nil && p.Reg.TaskProxy != nil {
-			change.GroupID = p.Reg.TaskProxy.GroupID
+			change.GroupID, change.GroupName = p.Reg.TaskProxy.GroupID, p.Reg.TaskProxy.GroupName
 		}
 	}
 	change.Event.Step = step
@@ -243,7 +243,12 @@ func (s *Service) recordView(row account.MuseRegistrationRecord) (RecordView, er
 			return RecordView{}, err
 		}
 		for i := range v.Timeline {
-			v.Timeline[i].Reason = manualReasons[v.Timeline[i].Reason]
+			event := &v.Timeline[i]
+			if event.Step == "proxy_rotated" {
+				event.Reason = failureMessage(event.Reason, 0)
+			} else {
+				event.Reason = manualReasons[event.Reason]
+			}
 		}
 	}
 	return v, nil

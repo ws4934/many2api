@@ -86,23 +86,27 @@ type MuseRegistrationRecord struct {
 }
 
 type MuseRecordEvent struct {
-	Phases []egress.ConnectionPhase `json:"phases,omitempty"`
-	Step   string                   `json:"step"`
-	Reason string                   `json:"reason,omitempty"`
-	At     time.Time                `json:"at"`
+	FromProxy string                   `json:"fromProxy,omitempty"`
+	ToProxy   string                   `json:"toProxy,omitempty"`
+	Phases    []egress.ConnectionPhase `json:"phases,omitempty"`
+	Step      string                   `json:"step"`
+	Reason    string                   `json:"reason,omitempty"`
+	At        time.Time                `json:"at"`
 }
 
 // MuseRegistrationCommit identifies the record that must be saved with the account.
 type MuseRegistrationCommit struct {
-	AdminID uint64
-	TaskID  string
-	GroupID string
-	Result  string
-	At      time.Time
+	AdminID   uint64
+	TaskID    string
+	GroupID   string
+	GroupName string
+	Result    string
+	At        time.Time
 }
 
 type MuseRecordUpdate struct {
 	GroupID   string
+	GroupName string
 	Attempted bool
 	// Earlier contains only display events immediately preceding Event.
 	// Only Event may change the durable task state.

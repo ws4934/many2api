@@ -26,6 +26,8 @@ import (
 
 const sessionKind = "muse_register"
 const preflightTTLBuffer = 3 * time.Minute
+const registrationStartBudget = 2 * time.Minute
+const confirmationBudget = 2 * time.Minute
 
 var (
 	ErrTaskProxy         = museregister.ErrTaskProxy
@@ -62,18 +64,20 @@ type Config struct {
 }
 
 type StartInput struct {
-	AutoRebind     *RebindInput `json:"autoRebind,omitempty"`
-	EmailProvider  string       `json:"emailProvider"`
-	EmailPoolID    uint64       `json:"emailPoolId,omitempty"`
-	InviteMode     string       `json:"inviteMode,omitempty"`
-	InviteCodes    []string     `json:"inviteCodes"`
-	FirstName      string       `json:"firstName"`
-	LastName       string       `json:"lastName"`
-	DateOfBirth    string       `json:"dateOfBirth"`
-	ProxyProfileID uint64       `json:"proxyProfileId,string,omitempty"`
-	IdentityKey    string       `json:"identityKey"`
-	Lang           string       `json:"lang"`
-	Region         string       `json:"region"`
+	AutoRebind      *RebindInput `json:"autoRebind,omitempty"`
+	EmailProvider   string       `json:"emailProvider"`
+	EmailPoolID     uint64       `json:"emailPoolId,omitempty"`
+	InviteMode      string       `json:"inviteMode,omitempty"`
+	InviteCodes     []string     `json:"inviteCodes"`
+	FirstName       string       `json:"firstName"`
+	LastName        string       `json:"lastName"`
+	DateOfBirth     string       `json:"dateOfBirth"`
+	ProxyProfileID  uint64       `json:"proxyProfileId,string,omitempty"`
+	AutoRotateProxy bool         `json:"autoRotateProxy,omitempty"`
+	BackupProxyIDs  []string     `json:"backupProxyIds,omitempty"`
+	IdentityKey     string       `json:"identityKey"`
+	Lang            string       `json:"lang"`
+	Region          string       `json:"region"`
 }
 
 type LoginInput struct {
@@ -110,18 +114,19 @@ type InviteRedeemView struct {
 }
 
 type RebindInput struct {
-	DeleteOld       *bool `json:"deleteOld,omitempty"`
-	LegacyDeleteOld *bool `json:"delete_old,omitempty"`
-	recordID        string
-	AccountID       uint64 `json:"accountId"`
-	NewEmail        string `json:"newEmail"`
-	EmailProvider   string `json:"emailProvider"`
-	OmniMailDomain  string `json:"omnimailDomain,omitempty"`
-	Mailbox         string `json:"mailbox"`
-	Country         string `json:"country"`
-	Lang            string `json:"lang"`
-	Region          string `json:"region"`
-	EgressNodeID    uint64 `json:"egressNodeId"`
+	DeleteOld            *bool `json:"deleteOld,omitempty"`
+	LegacyDeleteOld      *bool `json:"delete_old,omitempty"`
+	recordID             string
+	registrationAffinity string
+	AccountID            uint64 `json:"accountId"`
+	NewEmail             string `json:"newEmail"`
+	EmailProvider        string `json:"emailProvider"`
+	OmniMailDomain       string `json:"omnimailDomain,omitempty"`
+	Mailbox              string `json:"mailbox"`
+	Country              string `json:"country"`
+	Lang                 string `json:"lang"`
+	Region               string `json:"region"`
+	EgressNodeID         uint64 `json:"egressNodeId"`
 	// A registration follow-up explicitly supplies the task route, including
 	// "0" for direct. Standalone rebinds retain the account's routing.
 	ProxyProfileID *uint64 `json:"proxyProfileId,string,omitempty"`
@@ -356,13 +361,15 @@ func (cfg Config) resolveInviteCodes(mode string, codes []string) ([]string, err
 	return slices.Clone(codes), nil
 }
 
-// Validate before claiming any mailboxes. Keep the encrypted snapshot so edits
-// to the address library cannot change an in-flight session or batch.
+const maxBackupProxies = 5
+
+// Resolve only the profiles explicitly selected for this task. The encrypted
+// snapshots are immutable, even if the library is edited while a batch runs.
 func (s *Service) taskProxy(ctx context.Context, id uint64) (museregister.TaskProxy, error) {
 	if id == 0 {
 		return museregister.TaskProxy{GroupID: "direct"}, nil
 	}
-	if s.profiles == nil {
+	if s.profiles == nil || s.cipher == nil {
 		return museregister.TaskProxy{}, InputError("代理地址库不可用")
 	}
 	profile, err := s.profiles.GetEgressProxyProfile(ctx, id)
@@ -380,6 +387,31 @@ func (s *Service) taskProxy(ctx context.Context, id uint64) (museregister.TaskPr
 		return museregister.TaskProxy{}, InputError("所选代理地址无效，请重新配置")
 	}
 	return museregister.TaskProxy{GroupID: strconv.FormatUint(profile.ID, 10), GroupName: profile.Name, EncryptedProxyURL: profile.EncryptedProxyURL}, nil
+}
+
+func (s *Service) registrationRoutes(ctx context.Context, id uint64, enabled bool, backupIDs []string) (museregister.TaskProxy, []museregister.TaskProxy, error) {
+	primary, err := s.taskProxy(ctx, id)
+	if err != nil || id == 0 || !enabled {
+		return primary, nil, err
+	}
+	if len(backupIDs) == 0 || len(backupIDs) > maxBackupProxies {
+		return primary, nil, InputError("请选择 1 至 5 个备用代理")
+	}
+	seen := map[uint64]bool{id: true}
+	backups := make([]museregister.TaskProxy, 0, len(backupIDs))
+	for _, raw := range backupIDs {
+		next, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil || next == 0 || seen[next] {
+			return primary, nil, InputError("备用代理无效或与已选代理重复")
+		}
+		seen[next] = true
+		route, err := s.taskProxy(ctx, next)
+		if err != nil {
+			return primary, nil, err
+		}
+		backups = append(backups, route)
+	}
+	return primary, backups, nil
 }
 
 // Options returns non-secret registration defaults for the admin UI.

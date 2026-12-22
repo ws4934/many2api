@@ -166,7 +166,7 @@ func (s *Service) resumeMailbox(ctx context.Context, session account.AuthSession
 	s.active[session.ID] = struct{}{}
 	s.mu.Unlock()
 	s.progress(session.AdminID, p.RecordID)("resumed")
-	s.startAutoWorker(session.ID, session.AdminID, prov, p.Baseline, p.Since, remaining)
+	s.startAutoWorker(session.ID, session.AdminID, prov)
 }
 
 func (s *Service) continueRebind(id string, adminID uint64) {
@@ -196,6 +196,7 @@ func (s *Service) continueRebind(id string, adminID uint64) {
 		return
 	}
 	p.FollowUp.recordID = id
+	p.FollowUp.registrationAffinity = p.Reg.EgressAffinity
 	_, err = s.startRebind(ctx, adminID, *p.FollowUp, p.NextSessionID, p.Reg.TaskProxy)
 	if err != nil {
 		p.failProvider(err, "followup_failed")

@@ -22,6 +22,8 @@ func (s *Service) StartLogin(ctx context.Context, adminID uint64, input LoginInp
 	if adminID == 0 {
 		return SessionView{}, ErrSessionForbidden
 	}
+	ctx, cancel := context.WithTimeout(ctx, registrationStartBudget)
+	defer cancel()
 	cfg, registrar := s.snapshot()
 	if err := s.reserveStart(ctx); err != nil {
 		return SessionView{}, err
@@ -158,7 +160,7 @@ func (s *Service) StartLogin(ctx context.Context, adminID uint64, input LoginInp
 	}
 	expectedCredential := snapshotCredential(credential)
 	payload := &sessionPayload{ExpectedCredential: &expectedCredential,
-		Baseline: baseline, Since: since, Deadline: s.now().Add(cfg.OTPTimeout),
+		Baseline: baseline, Since: since,
 		Kind: "login", AccountID: input.AccountID, Reg: reg, Status: status, EmailProvider: providerName,
 		CreatedAt: s.now(), UpdatedAt: s.now(),
 	}
@@ -167,6 +169,7 @@ func (s *Service) StartLogin(ctx context.Context, adminID uint64, input LoginInp
 		ID: sessionID, Provider: accountdomain.ProviderMuse, AdminID: adminID, Kind: sessionKind,
 		Interval: 2 * time.Second, NextPollAt: now.Add(2 * time.Second), ExpiresAt: now.Add(cfg.SessionTTL).Truncate(time.Microsecond),
 	}
+	payload.Deadline = now.Add(min(cfg.OTPTimeout, cfg.SessionTTL))
 	if err := s.createSession(ctx, session, payload); err != nil {
 		_ = emailProv.Close()
 		return SessionView{}, ErrNewSessionStorage
@@ -178,7 +181,7 @@ func (s *Service) StartLogin(ctx context.Context, adminID uint64, input LoginInp
 		s.mu.Lock()
 		s.providers[sessionID] = emailProv
 		s.mu.Unlock()
-		s.startAutoWorker(sessionID, adminID, emailProv, baseline, since, cfg.OTPTimeout)
+		s.startAutoWorker(sessionID, adminID, emailProv)
 	} else {
 		_ = emailProv.Close()
 	}

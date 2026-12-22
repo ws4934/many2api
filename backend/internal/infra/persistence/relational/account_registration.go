@@ -226,7 +226,7 @@ func (r *AccountRepository) CommitMuseRegistration(ctx context.Context, value ac
 			return err
 		}
 		return updateMuseRecord(tx, commit.AdminID, commit.TaskID, account.MuseRecordUpdate{
-			Event: account.MuseRecordEvent{Step: "saved", At: commit.At}, AccountID: id, Result: commit.Result, GroupID: commit.GroupID, Attempted: true,
+			Event: account.MuseRecordEvent{Step: "saved", At: commit.At}, AccountID: id, Result: commit.Result, GroupID: commit.GroupID, GroupName: commit.GroupName, Attempted: true,
 		})
 	})
 	if err != nil {

@@ -94,6 +94,10 @@ func (s *Service) completeSession(ctx context.Context, sessionID string, adminID
 	if payload.Status != "auto_waiting" && (automatic || payload.Status != "awaiting_otp") {
 		return s.view(session, payload), ErrSessionDone
 	}
+	// One budget covers the whole confirmation, including all page requests.
+	// Terminal writes use their own bounded context in finishSession.
+	ctx, cancel := context.WithTimeout(ctx, min(confirmationBudget, session.ExpiresAt.Sub(s.now())))
+	defer cancel()
 	payload.Status = "confirming"
 	payload.ErrorCode = ""
 	if err := s.saveSession(ctx, session, payload); err != nil {

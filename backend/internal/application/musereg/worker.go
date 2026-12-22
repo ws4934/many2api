@@ -10,19 +10,30 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
 )
 
-func (s *Service) startAutoWorker(sessionID string, adminID uint64, emailProv emailprovider.Provider, baseline map[string]struct{}, since time.Time, otpTimeout time.Duration) {
-	timeout := otpTimeout + 2*time.Minute
+func (s *Service) startAutoWorker(sessionID string, adminID uint64, emailProv emailprovider.Provider) {
 	s.mu.Lock()
-	ctx, cancel := context.WithTimeout(s.workerContext(), timeout)
+	ctx, cancel := context.WithCancel(s.workerContext())
 	s.cancels[sessionID] = cancel
 	s.mu.Unlock()
 	go func() {
 		defer s.stopPolling(sessionID)
-		_, payload, err := s.loadSession(ctx, sessionID, adminID)
+		session, payload, err := s.loadSession(ctx, sessionID, adminID)
 		if err != nil || payload.Status != "auto_waiting" {
 			return
 		}
-		code, _, err := emailProv.WaitOTP(ctx, payload.Reg.Email, payload.Reg.Mailbox, baseline, since, otpTimeout, 3*time.Second, "", "")
+		// A restart must neither extend nor shorten the original polling window.
+		now := s.now()
+		remaining := min(payload.Deadline.Sub(now), session.ExpiresAt.Sub(now))
+		if remaining <= 0 {
+			s.endPolling(sessionID, adminID, "otp_timeout")
+			return
+		}
+		waitCtx, stop := context.WithTimeout(ctx, remaining)
+		code, _, err := emailProv.WaitOTP(waitCtx, payload.Reg.Email, payload.Reg.Mailbox, payload.Baseline, payload.Since, remaining, 3*time.Second, "", "")
+		if waitCtx.Err() != nil {
+			err = waitCtx.Err()
+		}
+		stop()
 		if err != nil || strings.TrimSpace(code) == "" {
 			if ctx.Err() == nil || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				reason := "otp_timeout"

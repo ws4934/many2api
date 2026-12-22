@@ -49,8 +49,10 @@ func updateMuseRecord(tx *gorm.DB, admin uint64, id string, patch account.MuseRe
 			patch.Result = "failed"
 		}
 	}
-	if row.GroupID == "" {
-		row.GroupID = patch.GroupID
+	// A preflight may have used a backup. Freeze attribution with the first
+	// durable result, so recovery and email changes cannot move a sample.
+	if row.Result == "" && patch.GroupID != "" && patch.GroupID != row.GroupID {
+		row.GroupID, row.GroupName = patch.GroupID, patch.GroupName
 	}
 	if patch.Attempted || patch.Event.Step == "connecting" || patch.Event.Step == "waiting" || patch.Event.Step == "otp_sent" {
 		row.Attempted = true
@@ -63,14 +65,14 @@ func updateMuseRecord(tx *gorm.DB, admin uint64, id string, patch account.MuseRe
 		patch.Event.Step = "finished"
 		patch.ErrorCode = ""
 	}
-	if len(patch.Earlier) != 0 || row.LastStep != patch.Event.Step {
+	if len(patch.Earlier) != 0 || row.LastStep != patch.Event.Step || patch.Event.Step == "proxy_rotated" {
 		var events []account.MuseRecordEvent
 		if err := json.Unmarshal([]byte(row.Timeline), &events); err != nil {
 			return err
 		}
 		last := row.LastStep
 		add := func(event account.MuseRecordEvent) {
-			if event.Step != last {
+			if event.Step != last || event.Step == "proxy_rotated" {
 				events = append(events, event)
 				last = event.Step
 			}
