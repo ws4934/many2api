@@ -1,4 +1,4 @@
-import { ChevronRight, Copy, FileJson2, LockKeyhole } from "lucide-react";
+import { ChevronRight, Copy, ExternalLink, FileJson2, LockKeyhole } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import type { MuseDiagnostic } from "./muse-register-api";
+import { metaCheckpointUrl } from "./web-checkpoint";
 
 const ns = "museRegister.upstream";
 const codeStyle = "min-w-0 overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-xs leading-5 [overflow-wrap:anywhere]";
@@ -100,6 +101,8 @@ export function VerificationNotice({ diagnostic, result, note }: {
   const check = reply?.verification;
   const kind = check?.kind || diagnostic.verificationKind || (result === "age" || result === "face" ? result : undefined);
   const label = kind || "missing";
+  const web = kind === "web";
+  const checkpointUrl = web && reply?.format === "json" ? metaCheckpointUrl(reply.body) : undefined;
   const key = "museRegister.verification.";
   if (!kind && result !== "checkpoint") return (
     <>
@@ -114,12 +117,25 @@ export function VerificationNotice({ diagnostic, result, note }: {
         <span className="font-medium">{t(key + label, { defaultValue: t(key + "other") })}</span>
         {reply?.source && <code dir="ltr" className="min-w-0 break-all text-xs text-muted-foreground">{reply.source}</code>}
       </div>
+      {web && (
+        <p className="text-pretty text-sm leading-6 text-foreground">
+          {reply?.source === "POST /api/hatch/accept-tos" && t(key + "termsPending")}
+          {t(key + (checkpointUrl ? "webHelp" : "webNoLink"))}
+        </p>
+      )}
       {check?.field && check.value && (
         <code dir="ltr" className="block whitespace-pre-wrap break-all font-mono text-xs leading-5" aria-label={t(key + "signal")}>{check.field} = {check.value}</code>
       )}
       {!reply && <p className="text-xs leading-5 text-muted-foreground">{t(key + (kind ? "noReceipt" : "legacy"))}</p>}
       {note && <p className="text-xs leading-5 text-muted-foreground">{note}</p>}
-      <UpstreamButton diagnostic={diagnostic} />
+      <div className="flex flex-wrap items-center gap-2">
+        {checkpointUrl && (
+          <Button asChild size="sm" className="h-7 px-2.5 text-xs">
+            <a href={checkpointUrl} target="_blank" rel="noopener noreferrer"><ExternalLink />{t(key + "openWeb")}</a>
+          </Button>
+        )}
+        <UpstreamButton diagnostic={diagnostic} />
+      </div>
     </div>
   );
 }

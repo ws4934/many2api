@@ -122,7 +122,7 @@ func (s *Service) AccountRedeemInvites(ctx context.Context, accountID uint64, co
 		if errors.As(err, &regErr) && (regErr.Status == http.StatusUnauthorized || regErr.Status == http.StatusForbidden) {
 			return InviteRedeemView{}, InputError("账号登录会话已失效，请先重新登录")
 		}
-		return InviteRedeemView{}, err
+		return InviteRedeemView{}, classifyProviderFailure(err, "muse_invite_unavailable")
 	}
 	return InviteRedeemView{
 		AccountID: accountID, Email: email, Tried: out.Tried, InviteCode: out.InviteCode,

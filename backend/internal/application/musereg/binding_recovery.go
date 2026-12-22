@@ -33,7 +33,8 @@ func (p *sessionPayload) uncertainBinding() bool {
 }
 
 func (s *Service) scheduleBindingCheck(ctx context.Context, session account.AuthSession, p *sessionPayload) (SessionView, error) {
-	if !s.now().Before(session.ExpiresAt) || p.BindingChecks >= 2 {
+	// A web checkpoint requires the owner, not another background read.
+	if p.ErrorCode == "muse_confirm_challenge" || !s.now().Before(session.ExpiresAt) || p.BindingChecks >= 2 {
 		p.Status = "failed"
 		return s.finishSession(ctx, session, p)
 	}

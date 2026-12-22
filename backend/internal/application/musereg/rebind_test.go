@@ -319,6 +319,7 @@ func TestRebindFinalRead(t *testing.T) {
 	}{
 		{"confirmed-receipt", true, false},
 		{"login-expired", false, true},
+		{"web-security", false, true},
 		{"delayed-list", true, false},
 		{"partial-then-complete", true, false},
 		{"missing-receipt", false, true},
@@ -386,6 +387,9 @@ func TestRebindFinalRead(t *testing.T) {
 					} else {
 						io.WriteString(w, both)
 					}
+				case "web-security":
+					w.WriteHeader(403)
+					io.WriteString(w, webCheckpointReply)
 				case "login-expired":
 					w.WriteHeader(401)
 				case "conflicting-manage":
@@ -414,7 +418,10 @@ func TestRebindFinalRead(t *testing.T) {
 			}
 			waitStart(t, s, v.SessionID, func(v SessionView) bool { return v.State == "awaiting_otp" })
 			done, err := s.SubmitOTP(ctx, v.SessionID, 1, "123456")
-			if tc.review && err == nil {
+			if tc.name == "web-security" && (done.State == "reconciling" || done.Upstream == nil || done.Upstream.Verification.Kind != "web" || postRemoval.Load() != 1) {
+				t.Fatal("should stop on security checkpoint", done.State, done.ErrorCode, postRemoval.Load())
+			}
+			if tc.review && err == nil && tc.name != "web-security" {
 				done = exhaustBindingChecks(t, s, done)
 			}
 			if err != nil || (done.State == "done") != tc.wantOK || done.BindingReview != tc.review || adds.Load() != 1 || deletes.Load() != 1 || verifies.Load() != 1 {

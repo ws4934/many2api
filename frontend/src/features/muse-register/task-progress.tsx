@@ -187,6 +187,8 @@ export function SessionDetails({ onOpenChild, bindingBusy, session, command, onR
           </Button>
           <UpstreamButton diagnostic={session} />
         </div>
+      ) : session.upstream?.verification?.kind === "web" ? (
+        <VerificationNotice diagnostic={session} note={session.bindingReview ? t("museRegister.bindingReviewHelp") : undefined} />
       ) : session.bindingReview ? (
         <div role="status" className="space-y-2 rounded-lg border border-amber-500/25 bg-amber-500/5 p-3 text-sm leading-6">
           <p>{t("museRegister.bindingReviewHelp")}</p>

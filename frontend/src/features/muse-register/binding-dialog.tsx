@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { MuseLoginDialog } from "./account-login-dialog";
-import { UpstreamButton } from "./upstream-response";
+import { VerificationNotice } from "./upstream-response";
 import { privateMutation } from "./queries";
 import { checkMuseBinding, museFailure, syncMuseBinding } from "./muse-register-api";
 
@@ -60,8 +60,8 @@ export function BindingDialog({ accountId, onClose }: { accountId: string; onClo
         {check.isFetching ? <Spinner className="mx-auto my-6" /> :
           check.isError || !data ? (
             <div className="space-y-2" role="alert">
-              <p className="text-sm text-destructive">{issue ? check.error?.message : t("accounts.muse.bindingError")}</p>
-              <UpstreamButton diagnostic={issue} />
+              {!issue?.upstream?.verification && <p className="text-sm text-destructive">{issue ? check.error?.message : t("accounts.muse.bindingError")}</p>}
+              {issue && <VerificationNotice diagnostic={issue} />}
             </div>
           ) : (
             <div className="min-w-0 space-y-4">

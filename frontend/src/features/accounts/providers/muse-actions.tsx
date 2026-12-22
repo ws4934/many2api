@@ -13,7 +13,7 @@ import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import type { AccountUIContext } from "@/features/accounts/account-ui";
-import { UpstreamButton } from "@/features/muse-register/upstream-response";
+import { VerificationNotice } from "@/features/muse-register/upstream-response";
 import { MuseLoginDialog } from "@/features/muse-register/account-login-dialog";
 import { BindingDialog } from "@/features/muse-register/binding-dialog";
 import type { AccountDTO } from "@/features/accounts/accounts-api";
@@ -96,6 +96,8 @@ function MuseInviteDialog({ account, ctx, onClose }: { account: AccountDTO; ctx:
   const inviteQuery = useQuery({
     gcTime: 0,
     queryKey: ["muse-account-invite", account.id],
+    retry: false,
+    refetchOnWindowFocus: false,
     queryFn: () => getMuseAccountInvite(account.id),
   });
   const redeemMutation = useMutation({
@@ -112,12 +114,20 @@ function MuseInviteDialog({ account, ctx, onClose }: { account: AccountDTO; ctx:
       void queryClient.invalidateQueries({ queryKey: ["accounts"] });
       ctx.invalidate();
     },
-    onError: (error: Error) => toast.error(error.message),
+    onError: (error: Error) => {
+      if (!museFailure(error)?.upstream?.verification) toast.error(error.message);
+    },
   });
+  const diagnostic = museFailure(redeemMutation.error ?? inviteQuery.error);
+  const needsVerification = !!diagnostic?.upstream?.verification;
   const submit = () => {
     const list = codes.split(/[\n,;]+/).map((item) => item.trim()).filter(Boolean);
     if (!list.length) { toast.error(t("accounts.muse.inviteInputRequired")); return; }
-    redeemMutation.mutate(list, { onSettled: redeemMutation.reset });
+    redeemMutation.mutate(list, {
+      onSettled: (_, error) => {
+        if (!museFailure(error)?.upstream?.verification) redeemMutation.reset();
+      },
+    });
   };
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -128,7 +138,8 @@ function MuseInviteDialog({ account, ctx, onClose }: { account: AccountDTO; ctx:
         </DialogHeader>
         <div className="space-y-3">
           {inviteQuery.isPending ? <div className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner />{t("common.loading")}</div> : null}
-          {inviteQuery.isError ? <><p className="text-xs text-destructive">{inviteQuery.error.message}</p><UpstreamButton diagnostic={museFailure(inviteQuery.error)} /></> : null}
+          {inviteQuery.isError && !needsVerification && <p className="text-xs text-destructive">{inviteQuery.error.message}</p>}
+          {diagnostic && <VerificationNotice diagnostic={diagnostic} />}
           {inviteQuery.data ? (
             <div className="space-y-2">
               <div className="flex items-center gap-2 text-xs">
@@ -147,7 +158,7 @@ function MuseInviteDialog({ account, ctx, onClose }: { account: AccountDTO; ctx:
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>{t("common.close")}</Button>
-          <Button onClick={submit} disabled={redeemMutation.isPending}>{redeemMutation.isPending ? <Spinner /> : <Gift />}{t("accounts.muse.redeemInvite")}</Button>
+          <Button onClick={submit} disabled={redeemMutation.isPending || needsVerification}>{redeemMutation.isPending ? <Spinner /> : <Gift />}{t("accounts.muse.redeemInvite")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

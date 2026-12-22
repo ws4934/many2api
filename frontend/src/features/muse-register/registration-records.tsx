@@ -98,7 +98,7 @@ function RecordDetails({ id }: { id: string }) {
       {record && (
         <>
           <div className="mt-4 flex flex-wrap items-center gap-2 text-xs">
-            <StateBadge state={record.status} loginOnly={record.loginOnly} />
+            <StateBadge state={record.status} loginOnly={record.loginOnly} kind={record.verificationKind} />
             <span>{t(ns + (record.loginOnly ? ".login" : record.batch ? ".batch" : ".single"))}</span>
             <span className="ml-auto tabular-nums">{t(ns + ".duration")} {duration(record.createdAt, record.finishedAt)}</span>
           </div>
@@ -148,7 +148,7 @@ function RecordDetails({ id }: { id: string }) {
                       {event.step === "proxy_sid_rotated" ? t(`${ns}.sidReason.${event.reason}`) : event.reason}
                     </p>}
                   </>}
-                  {record.errorCode && record.finishedAt && index === (record.timeline?.length ?? 0) - 1 && (
+                  {record.errorCode && record.errorCode !== "muse_confirm_challenge" && record.finishedAt && index === (record.timeline?.length ?? 0) - 1 && (
                     <code className="block break-all text-xs text-destructive">{record.errorCode}</code>
                   )}
                   <time dateTime={event.at} className="text-xs tabular-nums text-muted-foreground">{date(event.at)}</time>
