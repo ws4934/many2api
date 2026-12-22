@@ -21,13 +21,13 @@ func accessVerification(destination string, status map[string]any) Verification 
 	ccvStatus := strField(status, "ccvStatus")
 	ccv := strings.ToLower(strings.TrimSpace(ccvStatus))
 	switch {
-	case check == "face" || check == "face_verification":
+	case check == "face" || check == "face_verification" || check == "face_check":
 		return Verification{"face", "status.checkpointType", subtype}
 	case boolField(status, "isFaceVerificationRequired"):
 		return Verification{"face", "status.isFaceVerificationRequired", "true"}
 	case dest == "face_verification" || dest == "face_check":
 		return Verification{"face", "resolvedDestination", destination}
-	case check == "age":
+	case check == "age" || check == "age_check" || check == "age_gate" || check == "age_verification":
 		return Verification{"age", "status.checkpointType", subtype}
 	case boolField(status, "isAgeGated"):
 		return Verification{"age", "status.isAgeGated", "true"}
@@ -37,10 +37,9 @@ func accessVerification(destination string, status map[string]any) Verification 
 		return Verification{"ccv", "status.ccvStatus", ccvStatus}
 	case dest == "ccv":
 		return Verification{"ccv", "resolvedDestination", destination}
+	case check != "" && check != "none" && check != "not_required":
+		return verificationCode("status.checkpointType", subtype)
 	case dest == "checkpoint":
-		if check != "" {
-			return verificationCode("status.checkpointType", subtype)
-		}
 		return Verification{"unknown", "resolvedDestination", destination}
 	}
 	return Verification{}

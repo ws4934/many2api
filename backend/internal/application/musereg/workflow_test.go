@@ -358,7 +358,8 @@ func TestWaitlistReviewAfterAccessGranted(t *testing.T) {
 			w.Header().Add("Set-Cookie", "hatch_sess=active; Domain=.muse.ai; Path=/; HttpOnly; Secure")
 			io.WriteString(w, `{"auth_meta_session":{"frl_access_token":"token","frl_account_id":"id"}}`)
 		case "/access":
-			io.WriteString(w, `{"resolvedDestination":"main_app","status":{"hasHatchAccess":true}}`)
+			// The admitted main_app pages in both captures retain isGeoGated.
+			io.WriteString(w, `{"result":"success","resolvedDestination":"main_app","status":{"hasHatchAccess":true,"waitlistStatus":"admitted","hasCompletedActivation":true,"ccvStatus":"not_required","isTosAccepted":true,"isGeoGated":true,"hasProvisionedVm":true,"hasClearedAcquisition":true}}`)
 		case "/", "/api/auth/native/restart", "/bootstrap", "/api/session":
 			return false
 		default:

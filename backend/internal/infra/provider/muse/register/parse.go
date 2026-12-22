@@ -11,6 +11,34 @@ func rscText(html string) string {
 	return strings.ReplaceAll(html, `\"`, `"`)
 }
 
+// Next streams a single RSC payload in ordered JSON string fragments.
+// Decode each frame once before joining: blindly replacing \" corrupts
+// escaped quotes and cannot recover a field split across script tags.
+func pagePayload(html string) string {
+	const marker = "self.__next_f.push("
+	var stream strings.Builder
+	for rest := html; ; {
+		_, tail, ok := strings.Cut(rest, marker)
+		if !ok {
+			break
+		}
+		rest = tail
+		var frame []json.RawMessage
+		if json.NewDecoder(strings.NewReader(tail)).Decode(&frame) != nil || len(frame) != 2 || string(frame[0]) != "1" {
+			continue
+		}
+		var piece string
+		if json.Unmarshal(frame[1], &piece) == nil {
+			stream.WriteString(piece)
+		}
+	}
+	if stream.Len() > 0 {
+		return stream.String()
+	}
+	// Legacy pages can contain one unframed, escaped object.
+	return rscText(html)
+}
+
 // extractJSONObject returns text[start:] up to the matching closing brace,
 // respecting JSON strings and escapes. start must point at '{'.
 func extractJSONObject(text string, start int) string {
@@ -57,30 +85,45 @@ func parseAccessStatus(html string) (string, map[string]any) {
 // Keep the exact object that supplied the decision. A second status object
 // on a different component of the page is not evidence for this account.
 func parseAccessSnapshot(html string) (string, map[string]any, string) {
-	text := html
-	m := resolvedDestRe.FindStringSubmatchIndex(text)
-	if m == nil {
-		text = rscText(html)
-		m = resolvedDestRe.FindStringSubmatchIndex(text)
+	text := string(unframeJSON([]byte(html)))
+	if strings.HasPrefix(text, "{") && !strings.HasPrefix(text, `{\"`) {
+		var envelope map[string]any
+		if json.Unmarshal([]byte(text), &envelope) != nil || !validResponse(envelope) {
+			return "", nil, ""
+		}
+	} else if strings.Contains(text, "self.__next_f.push(") || !resolvedDestRe.MatchString(text) {
+		text = pagePayload(html)
 	}
-	if len(m) < 4 {
+	// Never use the first of several contradictory decisions, or pair a
+	// destination with an unrelated status elsewhere on the page.
+	var raw string
+	// Duplicate renders of the same object are harmless. Reject duplicate
+	// keys in one object rather than letting the JSON decoder pick the last.
+	end := 0
+	for _, m := range resolvedDestRe.FindAllStringIndex(text, -1) {
+		if m[0] < end {
+			return "", nil, ""
+		}
+		start := enclosingObjectStart(text, m[0])
+		if start < 0 {
+			continue
+		}
+		object := extractJSONObject(text, start)
+		if object == "" || (raw != "" && raw != object) {
+			return "", nil, ""
+		}
+		raw = object
+		end = start + len(object)
+	}
+	var snapshot map[string]any
+	if raw == "" || json.Unmarshal([]byte(raw), &snapshot) != nil {
 		return "", nil, ""
 	}
-	// Only pair a destination with the status of the same object. A later
-	// component in the HTML can have an unrelated "status" object.
-	start := enclosingObjectStart(text, m[0])
-	if start < 0 {
-		return "", nil, ""
+	dest := strField(snapshot, "resolvedDestination")
+	if !validResponse(snapshot) || (productDestination(dest) && snapshot["result"] != nil && snapshot["result"] != "success") {
+		return "", nil, raw
 	}
-	var snapshot struct {
-		Destination string         `json:"resolvedDestination"`
-		Status      map[string]any `json:"status"`
-	}
-	raw := extractJSONObject(text, start)
-	if json.Unmarshal([]byte(raw), &snapshot) != nil || snapshot.Destination != text[m[2]:m[3]] {
-		return "", nil, ""
-	}
-	return snapshot.Destination, snapshot.Status, raw
+	return dest, asMap(snapshot["status"]), raw
 }
 
 // Walk backwards across complete nested siblings (including status itself
@@ -118,7 +161,10 @@ func enclosingObjectStart(text string, end int) int {
 
 // parseDisclosure extracts dynamic TOS disclosure text/version from RSC HTML.
 func parseDisclosure(html string) (string, string) {
-	text := rscText(html)
+	text := html
+	if !json.Valid([]byte(html)) {
+		text = pagePayload(html)
+	}
 	var body, version string
 	if m := disclosureTextRe.FindStringSubmatch(text); len(m) > 1 {
 		_ = json.Unmarshal([]byte(`"`+m[1]+`"`), &body)
@@ -129,12 +175,31 @@ func parseDisclosure(html string) (string, string) {
 	return body, version
 }
 
+func productDestination(dest string) bool {
+	switch strings.ToLower(strings.TrimSpace(dest)) {
+	case "main_app", "product":
+		return true
+	}
+	return false
+}
+
+// The main_app captures have isGeoGated=true even after admission.
+// Only the completed, explicitly admitted product state disambiguates it.
+// This is still followed by the normal session and identity checks.
+func admittedProduct(dest string, status map[string]any) bool {
+	return productDestination(dest) && status["waitlistStatus"] == "admitted" &&
+		status["hasHatchAccess"] == true && status["hasCompletedActivation"] == true &&
+		status["isTosAccepted"] == true && status["ccvStatus"] == "not_required" &&
+		status["hasClearedAcquisition"] != false && status["hasProvisionedVm"] != false &&
+		checkpointType(dest, status) == ""
+}
+
 func isGeoBlocked(dest string, status map[string]any) bool {
 	if strings.EqualFold(strings.TrimSpace(dest), "waitlist_joined") {
 		return true
 	}
-	if v, ok := status["isGeoGated"].(bool); ok && v {
-		return true
+	if boolField(status, "isGeoGated") {
+		return !admittedProduct(dest, status)
 	}
 	if v, ok := status["ccvStatus"].(string); ok && strings.EqualFold(strings.TrimSpace(v), "ccv_required") {
 		return true
@@ -179,9 +244,9 @@ func accessOutcome(destination string, status map[string]any) account.MuseOutcom
 		return account.MuseCheckpoint
 	case dest == "waitlist" || dest == "waitlist_joined" || waitlist == "waitlisted" || waitlist == "joined" || waitlist == "pending":
 		return account.MuseWaitlist
-	case boolField(status, "isGeoGated"):
+	case isGeoBlocked(dest, status):
 		return account.MuseFail
-	case dest == "product" || dest == "main_app":
+	case productDestination(dest):
 		if access, present := status["hasHatchAccess"]; present && access != true {
 			return account.MuseFail
 		}

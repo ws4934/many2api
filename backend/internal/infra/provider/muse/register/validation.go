@@ -28,33 +28,31 @@ func (r *Registrar) checkRegistrationAccess(ctx context.Context, reg *Registrati
 	reg.AccessResponse = reply
 	original := dest
 	dest = strings.ToLower(strings.TrimSpace(dest))
-	valid := validAccessSnapshot(dest, status)
-	gated := isGeoBlocked(dest, status)
-	if valid || gated {
-		reply.Verification = accessVerification(original, status)
+	if !validAccessSnapshot(dest, status) {
+		return regErr(http.StatusBadGateway, "muse_access_failed", "无法确认产品访问状态", false).withReceipt(reply)
 	}
+	reply.Verification = accessVerification(original, status)
 	// A verified login can resolve explicitly to the waitlist with CCV
 	// still pending and terms unaccepted. Preserve both facts, without
 	// treating it as activation, an age check, or a reason to retry.
 	if reg.Existing && (dest == "waitlist" || dest == "waitlist_joined") &&
-		status["hasHatchAccess"] == false && valid {
+		status["hasHatchAccess"] == false {
 		check := checkpointType(dest, status)
 		if check == "" || check == "checkpoint" {
 			reg.Outcome, reg.Checkpoint = account.MuseWaitlist, check
 			return nil
 		}
 	}
-	if gated {
-		reg.Outcome, reg.Checkpoint = accessOutcome(dest, status), checkpointType(dest, status)
-		return regErr(http.StatusForbidden, "geo_blocked", "账号访问受限", true).withReceipt(reply)
-	}
-	if !valid {
-		return regErr(http.StatusBadGateway, "muse_access_failed", "无法确认产品访问状态", false).withReceipt(reply)
-	}
+	// A verification step is not a region failure, including when both
+	// flags are present. Surface the verification without retrying access.
 	outcome := accessOutcome(dest, status)
 	if outcome == account.MuseCheckpoint {
 		reg.Outcome, reg.Checkpoint = outcome, checkpointType(dest, status)
 		return nil
+	}
+	if isGeoBlocked(dest, status) {
+		reg.Outcome, reg.Checkpoint = outcome, checkpointType(dest, status)
+		return regErr(http.StatusForbidden, "geo_blocked", "账号访问受限", true).withReceipt(reply)
 	}
 	if !afterTerms {
 		// Activation and waitlist may still change. Neither grants product access.
@@ -74,7 +72,8 @@ func validAccessSnapshot(dest string, status map[string]any) bool {
 	if !validResponse(status) || dest == "" {
 		return false
 	}
-	for _, key := range []string{"hasHatchAccess", "isGeoGated", "isTosAccepted", "isAgeGated", "isFaceVerificationRequired"} {
+	for _, key := range []string{"hasHatchAccess", "isGeoGated", "isTosAccepted", "isAgeGated", "isFaceVerificationRequired",
+		"hasCompletedActivation", "hasProvisionedVm", "hasClearedAcquisition"} {
 		if v, present := status[key]; present {
 			if _, ok := v.(bool); !ok {
 				return false
@@ -90,7 +89,8 @@ func validAccessSnapshot(dest string, status map[string]any) bool {
 	}
 	switch dest {
 	case "product", "main_app":
-		return boolField(status, "hasHatchAccess") || checkpointType(dest, status) != ""
+		return boolField(status, "hasHatchAccess") || checkpointType(dest, status) != "" ||
+			(status["hasHatchAccess"] == false && boolField(status, "isGeoGated"))
 	case "activation", "waitlist", "waitlist_joined":
 		return true
 	default:
