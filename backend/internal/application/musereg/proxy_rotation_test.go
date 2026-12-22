@@ -638,3 +638,63 @@ func TestStickyProxyRotatesSIDOnGeoStates(t *testing.T) {
 		}
 	}
 }
+
+func TestLoginWaitlistRotatesStickySID(t *testing.T) {
+	ctx := t.Context()
+	var loginPhase atomic.Bool
+	var accessReads atomic.Int32
+	s, _ := accountFlowFixture(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
+		if !loginPhase.Load() {
+			return false
+		}
+		switch r.URL.Path {
+		case "/api/auth/native/send-otp":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, loginDispatchWithoutMuse)
+			return true
+		case "/api/auth/native/confirm-otp":
+			_, _ = io.WriteString(w, selectionReply)
+			return true
+		case "/api/auth/native/select-account":
+			w.Header().Add("Set-Cookie", "hatch_sess=fresh; Domain=.muse.ai; Path=/; HttpOnly; Secure")
+			_, _ = io.WriteString(w, `{"auth_meta_session":{"frl_access_token":"fixture","frl_account_id":"id"}}`)
+			return true
+		case "/access":
+			if accessReads.Add(1) == 1 {
+				_, _ = io.WriteString(w, `{"resolvedDestination":"waitlist","status":{"hasHatchAccess":true,"isTosAccepted":true,"waitlistStatus":"waitlisted"}}`)
+				return true
+			}
+		}
+		return false
+	}, false)
+	var mu sync.Mutex
+	var users []string
+	proxy := startStickyForwardProxy(t, &users, &mu)
+	profile := addTestProxy(t, s, "sticky-login", "http://user-{account}:pass@"+proxy.Listener.Addr().String())
+	registered, _ := awaitRegistration(t, s, StartInput{ProxyProfileID: profile.ID, AutoRotateProxy: true})
+	if registered.AccountID == 0 {
+		t.Fatalf("registration failed: %s %s", registered.State, registered.ErrorCode)
+	}
+	loginPhase.Store(true)
+	started, err := s.StartLogin(ctx, 1, LoginInput{AccountID: registered.AccountID, EmailProvider: "manual", AsyncStart: true, RetryProxySID: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started = waitStart(t, s, started.SessionID, func(v SessionView) bool { return v.State == "awaiting_otp" || terminal(v.State) })
+	if started.State != "awaiting_otp" {
+		t.Fatalf("login did not await OTP: %s %s", started.State, started.ErrorCode)
+	}
+	done, err := s.SubmitOTP(ctx, started.SessionID, 1, "123456")
+	if err != nil || done.State != "done" || done.RegistrationResult != "success" {
+		t.Fatalf("login result=%s result=%q code=%s err=%v", done.State, done.RegistrationResult, done.ErrorCode, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	distinct := map[string]bool{}
+	for _, user := range users {
+		distinct[user] = true
+	}
+	if len(distinct) < 2 {
+		t.Fatalf("login waitlist did not rotate SID: %v", users)
+	}
+}

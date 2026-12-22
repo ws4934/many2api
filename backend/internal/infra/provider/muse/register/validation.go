@@ -141,8 +141,20 @@ func validAccessSnapshot(dest string, status map[string]any) bool {
 	}
 	switch dest {
 	case "product", "main_app":
-		return boolField(status, "hasHatchAccess") || checkpointType(dest, status) != "" ||
-			(status["hasHatchAccess"] == false && boolField(status, "isGeoGated"))
+		// Some snapshots omit hasHatchAccess while still providing other
+		// recognized access fields. An explicit false (without a verification
+		// or geo gate) is contradictory; an unrelated status object is not
+		// evidence of a product decision.
+		if access, present := status["hasHatchAccess"]; present {
+			return access == true || boolField(status, "isGeoGated") || checkpointType(dest, status) != ""
+		}
+		for _, key := range []string{"waitlistStatus", "ccvStatus", "checkpointType", "isGeoGated", "isTosAccepted",
+			"isAgeGated", "isFaceVerificationRequired", "hasCompletedActivation", "hasProvisionedVm", "hasClearedAcquisition"} {
+			if _, ok := status[key]; ok {
+				return true
+			}
+		}
+		return false
 	case "activation", "waitlist", "waitlist_joined":
 		return true
 	default:

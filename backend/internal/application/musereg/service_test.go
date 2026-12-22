@@ -400,7 +400,7 @@ func TestGmailOAuthAuthorizationStoresPoolCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := u.Query().Get("state")
-	if state == "" || u.Query().Get("client_id") != "client-id" || u.Query().Get("code_challenge") == "" || u.Query().Get("access_type") != "offline" {
+	if state == "" || u.Query().Get("client_id") != "client-id" || u.Query().Get("code_challenge") == "" || u.Query().Get("access_type") != "offline" || !strings.Contains(u.Query().Get("scope"), "userinfo.email") {
 		t.Fatalf("authorize url = %s", authorizeURL)
 	}
 	entry, err := s.CompleteGmailOAuth(ctx, state, "auth-code", "")
@@ -474,4 +474,19 @@ func TestGmailOAuthAuthorizationStoresPoolCredential(t *testing.T) {
 		t.Fatal("replayed manual callback accepted")
 	}
 
+}
+
+func TestGmailLoginProviderUsesPoolCredentialForAutoOTP(t *testing.T) {
+	ctx := t.Context()
+	s := registrationTestService(t, "http://127.0.0.1:1")
+	if _, err := s.ImportEmailPoolLines(ctx, []string{"existing@gmail.com----ya29.fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, registrar := s.snapshot()
+	reg := registrar.NewLoginState(7, "", cfg.DefaultLang, cfg.DefaultRegion, 0, "login-gmail-auto")
+	provider, err := s.loginProvider(ctx, cfg, "auto", "existing@gmail.com", registrar, reg)
+	if err != nil || provider.Name() != "gmail" {
+		t.Fatalf("provider=%v err=%v", provider, err)
+	}
+	_ = provider.Close()
 }

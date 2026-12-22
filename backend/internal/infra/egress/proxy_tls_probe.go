@@ -26,32 +26,58 @@ func (p ProxyTLSProbe) Check(ctx context.Context, lease *Lease) (egress.ProfileP
 	if lease == nil || lease.ProxyURL == "" {
 		return egress.ProfileProbe{}, errors.New("预检缺少代理")
 	}
-	dial, err := browserProxyDialer(lease.ProxyURL)
-	if err != nil || dial == nil {
-		return egress.ProfileProbe{}, errors.New("预检代理配置无效")
+	host := cmp.Or(p.Host, profileProbeHost)
+	// Production uses the exact browser client built for the task route
+	// (same proxy, TLS fingerprint and connection pool) when no test override
+	// is present. Tests that supply a custom host/root pool keep using the
+	// standalone transport below.
+	var result egress.ProfileProbe
+	var err error
+	useLeaseClient := lease.client != nil
+	if lease.client == nil && lease.newClient != nil && p.Host == "" && p.RootCAs == nil {
+		lease.clientOnce.Do(func() {
+			var client cachedClient
+			client, lease.clientErr = lease.newClient()
+			lease.client, lease.browser = client.client, client.browser
+		})
+		if lease.clientErr != nil {
+			return egress.ProfileProbe{}, lease.clientErr
+		}
+		useLeaseClient = lease.client != nil
 	}
-	transport := &http.Transport{
-		TLSClientConfig:   &tls.Config{RootCAs: p.RootCAs, MinVersion: tls.VersionTLS12},
-		DisableKeepAlives: true,
-		// net/http detaches a dial from its request so it can serve later
-		// requests. This one-shot probe must stop at the task deadline.
-		DialContext: func(dialCtx context.Context, network, address string) (net.Conn, error) {
-			bounded, cancel := context.WithCancel(dialCtx)
-			defer cancel()
-			stop := context.AfterFunc(ctx, cancel)
-			defer stop()
-			return dial(bounded, network, address)
-		},
+	if useLeaseClient && p.Host == "" && p.RootCAs == nil {
+		result, err = probeExit(ctx, lease.client, lease.ProxyURL, host)
+	} else {
+		dial, dialErr := browserProxyDialer(lease.ProxyURL)
+		if dialErr != nil || dial == nil {
+			return egress.ProfileProbe{}, errors.New("预检代理配置无效")
+		}
+		transport := &http.Transport{
+			TLSClientConfig:   &tls.Config{RootCAs: p.RootCAs, MinVersion: tls.VersionTLS12},
+			DisableKeepAlives: true,
+			// net/http detaches a dial from its request so it can serve later
+			// requests. This one-shot probe must stop at the task deadline.
+			DialContext: func(dialCtx context.Context, network, address string) (net.Conn, error) {
+				bounded, cancel := context.WithCancel(dialCtx)
+				defer cancel()
+				stop := context.AfterFunc(ctx, cancel)
+				defer stop()
+				return dial(bounded, network, address)
+			},
+		}
+		client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		defer client.CloseIdleConnections()
+		result, err = probeExit(ctx, client, lease.ProxyURL, host)
 	}
-	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	defer client.CloseIdleConnections()
-	result, err := probeExit(ctx, client, lease.ProxyURL, cmp.Or(p.Host, profileProbeHost))
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
-	if err == nil && result.Country == "" {
-		result.ErrorCode = "invalid_response"
-		err = errors.New("出口检测服务未返回国家代码")
+	// A reachable probe service with an unusual payload (for example an
+	// outage/rate-limit page) still proves the proxy tunnel and TLS path work.
+	// Do not block a valid Muse task solely because the auxiliary exit lookup
+	// returned no usable IP/country.
+	if err != nil && result.HTTPStatus != 0 && (result.ErrorCode == "http" || result.ErrorCode == "invalid_response") {
+		return result, nil
 	}
 	return result, err
 }

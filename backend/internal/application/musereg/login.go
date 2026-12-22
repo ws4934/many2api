@@ -76,6 +76,12 @@ func (s *Service) startAccountLogin(ctx context.Context, adminID uint64, input L
 	if err := s.applyLoginRoute(ctx, reg, state); err != nil {
 		return SessionView{}, err
 	}
+	reg.RetryProxySID = input.RetryProxySID
+	if input.RetryProxySID && reg.TaskProxy != nil && reg.TaskProxy.Sticky {
+		// Explicit opt-in for login; waitlist/geo decisions rotate SID on the
+		// same proxy, while transport/HTTP/verification errors do not.
+		reg.TaskProxy.AllowSIDRotation = true
+	}
 	if input.AsyncStart {
 		if mode != "" && mode != "manual" && mode != "auto" && mode != "omnimail" && mode != "icloud" {
 			return SessionView{}, InputError("不支持的登录验证码渠道")

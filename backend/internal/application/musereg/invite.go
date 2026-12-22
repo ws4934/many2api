@@ -32,6 +32,11 @@ func (s *Service) accountInviteState(ctx context.Context, accountID uint64) (*mu
 	if err := s.applyLoginRoute(ctx, reg, state); err != nil {
 		return nil, "", err
 	}
+	if reg.HasProxy() {
+		if err := registrar.CheckAccountProxy(ctx, reg, nil); err != nil {
+			return nil, "", classifyProviderFailure(err, "muse_proxy_failed")
+		}
+	}
 	return reg, email, nil
 }
 

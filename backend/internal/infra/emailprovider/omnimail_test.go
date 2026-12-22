@@ -499,3 +499,14 @@ func TestOmniMailForwardedAliasUsesExactRecipientAndDestination(t *testing.T) {
 		t.Fatal("did not select the matching forwarded message", err)
 	}
 }
+
+func TestMailRouteSupportsICloudRelay(t *testing.T) {
+	route := MailRoute("icloud_relay")
+	if route.Delivery != "icloud_relay" || route.Source != "icloud_relay" {
+		t.Fatalf("route = %#v", route)
+	}
+	provider, err := New(Config{Provider: "icloud_relay", EmailCredential: "https://relay.example/token/user@icloud.com"})
+	if err != nil || provider.Name() != "icloud_relay" {
+		t.Fatalf("provider = %#v err=%v", provider, err)
+	}
+}

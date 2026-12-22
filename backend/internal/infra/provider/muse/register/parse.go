@@ -2,6 +2,7 @@ package register
 
 import (
 	"encoding/json"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -165,7 +166,7 @@ func accessObject(text string) (string, map[string]any, string) {
 			continue
 		}
 		object := extractJSONObject(text, start)
-		if object == "" || (raw != "" && raw != object) {
+		if object == "" || (raw != "" && !sameJSONObject(raw, object)) {
 			return "", nil, ""
 		}
 		raw = object
@@ -180,6 +181,19 @@ func accessObject(text string) (string, map[string]any, string) {
 		return "", nil, raw
 	}
 	return dest, asMap(snapshot["status"]), raw
+}
+
+// Compare decisions semantically so harmless whitespace/key-order differences
+// between two renders of the same object do not look like conflicting data.
+func sameJSONObject(left, right string) bool {
+	if left == right {
+		return true
+	}
+	var a, b any
+	if json.Unmarshal([]byte(left), &a) != nil || json.Unmarshal([]byte(right), &b) != nil {
+		return false
+	}
+	return reflect.DeepEqual(a, b)
 }
 
 // Walk backwards across complete nested siblings (including status itself

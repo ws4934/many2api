@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import { TaskPrompt } from "./task-prompt";
 import { useTaskCommand } from "./use-task-command";
 import { cacheSession, useTaskSession } from "./use-task-tracking";
@@ -29,6 +30,7 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck, nodeId }: 
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [mode, setMode] = useState<"auto" | "manual" | "saved">("auto");
+  const [retryProxySid, setRetryProxySid] = useState(true);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const { query: sessionQuery, session, active, expired } = useTaskSession("login", sessionId);
   const command = useTaskCommand(session, { source: "dialog", accountId });
@@ -40,6 +42,7 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck, nodeId }: 
     mutationFn: () => startMuseLogin({
       accountId: Number(accountId), emailProvider: mode === "saved" ? "manual" : mode,
       savedAccount: mode === "saved" || undefined, egressNodeId: nodeId ? Number(nodeId) : undefined,
+      retryProxySid: retryProxySid || undefined,
     }),
     onSuccess: (data) => {
       setSessionId(data.sessionId);
@@ -70,6 +73,13 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck, nodeId }: 
               </SelectContent>
             </Select>
             {mode !== "manual" && <p className="text-xs text-muted-foreground">{t(mode === "saved" ? "accounts.muse.savedLoginHelp" : "accounts.muse.otpAutoHelp")}</p>}
+          </div>
+          <div className="flex items-start gap-2 rounded-md bg-secondary/30 px-2.5 py-2 text-xs">
+            <Switch id="muse-login-dialog-retry-sid" checked={retryProxySid} onCheckedChange={setRetryProxySid} className="mt-0.5" />
+            <div className="min-w-0">
+              <Label htmlFor="muse-login-dialog-retry-sid" className="text-xs">{t("museRegister.retryLoginSid")}</Label>
+              <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">{t("museRegister.loginSidHint")}</p>
+            </div>
           </div>
           {startMutation.isError && startFailure ? (
             <div role="alert" className="space-y-2 rounded-lg border border-destructive/25 bg-destructive/5 p-3 text-sm text-destructive">

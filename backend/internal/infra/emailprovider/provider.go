@@ -79,6 +79,8 @@ func MailRoute(selection string) Route {
 	switch strings.ToLower(strings.TrimSpace(selection)) {
 	case "gmail":
 		return Route{Source: emailpool.KindGmail, Delivery: "gmail"}
+	case "icloud_relay", "icloud_token":
+		return Route{Source: emailpool.KindICloudRelay, Delivery: "icloud_relay"}
 	case "omnimail":
 		return Route{Source: emailpool.KindDomain, Delivery: "omnimail"}
 	case "icloud", "private":
@@ -95,6 +97,8 @@ func New(cfg Config) (Provider, error) {
 	switch route.Delivery {
 	case "gmail":
 		return NewGmailProvider(cfg)
+	case "icloud_relay":
+		return NewICloudRelayProvider(cfg)
 	case "manual":
 		return &ManualProvider{}, nil
 	case "omnimail":
@@ -154,7 +158,16 @@ func museMail(sender, subject, preview string, forwarded bool) bool {
 		branded := strings.ToLower(subject + " " + from.Name)
 		trusted = strings.Contains(branded, "meta") || strings.Contains(branded, "muse")
 	}
-	return trusted && otpIntent.MatchString(subject+" "+preview)
+	if !trusted {
+		return false
+	}
+	if otpIntent.MatchString(subject + " " + preview) {
+		return true
+	}
+	// Some Meta/Muse mails have an empty preview or a localized subject
+	// without one of the keywords. A trusted sender plus an actual 6-digit
+	// code is still safe to treat as an OTP candidate.
+	return extractOTP(subject, preview) != ""
 }
 
 var ErrAuthorization = errors.New("邮箱授权失效")

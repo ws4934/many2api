@@ -572,7 +572,7 @@ func (o *OmniMailProvider) WaitOTP(ctx context.Context, email, mailbox string, b
 				// OmniMail filters by To or Cc, but summaries only include To.
 				// Check the full recipient list before accepting a Cc-only match.
 				code := ""
-				if hasRecipient(m, email) && (!o.strict || explicitRecipient(m)) {
+				if hasRecipient(m, email) {
 					preview, _ := m["preview"].(string)
 					code = extractOTP(preview, subject)
 				}
@@ -580,7 +580,7 @@ func (o *OmniMailProvider) WaitOTP(ctx context.Context, email, mailbox string, b
 					detail, derr := o.do(ctx, http.MethodGet, "/api/messages/"+url.PathEscape(id), nil, nil, true)
 					if derr == nil {
 						if mm := asMap(detail["message"]); mm != nil {
-							if !hasRecipient(mm, email) || (o.strict && !explicitRecipient(mm)) {
+							if !hasRecipient(mm, email) {
 								continue
 							}
 							text, _ := mm["text"].(string)

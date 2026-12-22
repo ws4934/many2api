@@ -104,6 +104,31 @@ func (r *Registrar) setupPage(ctx context.Context, reg *RegistrationState) (acce
 	return accessDocument{}, regErr(http.StatusBadGateway, "muse_disclosure_missing", "未能确认当前条款内容和版本", false).withReceipt(page.receipt)
 }
 
+// stabilizeAccess applies the same SID policy to login as registration:
+// only waitlist and geo-blocked decisions rotate the sticky SID; verification
+// cards and transport errors never do. Re-reading /access is read-only.
+func (r *Registrar) stabilizeAccess(ctx context.Context, reg *RegistrationState, afterTerms bool, cause error) error {
+	if cause != nil {
+		if err := r.retryAccessWithSID(ctx, reg, afterTerms, cause, "geo_blocked"); err != nil {
+			return err
+		}
+	}
+	for reg.Outcome == account.MuseWaitlist {
+		if !r.rotateSID(reg, "waitlist") {
+			break
+		}
+		if !waitForProxyRotation(ctx) {
+			return ctx.Err()
+		}
+		if err := r.checkRegistrationAccess(ctx, reg, afterTerms); err != nil {
+			if err := r.retryAccessWithSID(ctx, reg, afterTerms, err, "geo_blocked"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (r *Registrar) resolveLogin(ctx context.Context, reg *RegistrationState, page accessDocument, log func(string)) error {
 	// A missing access snapshot permits a read-only workspace check.
 	// None, unavailable and retryable say nothing about acceptance.
@@ -129,8 +154,17 @@ func (r *Registrar) resolveLogin(ctx context.Context, reg *RegistrationState, pa
 	if page.needsTerms() || page.pendingWorkspace() {
 		return r.initializeLogin(ctx, reg, page, log)
 	}
-	if err := page.apply(reg, true); err != nil || reg.Outcome != account.MuseProduct {
+	if err := page.apply(reg, true); err != nil {
+		if err := r.stabilizeAccess(ctx, reg, true, err); err != nil {
+			return err
+		}
+	} else if err := r.stabilizeAccess(ctx, reg, true, nil); err != nil {
 		return err
+	}
+	if reg.Outcome != account.MuseProduct {
+		// FinishLogin turns waitlist/checkpoint into a saved pending result;
+		// only a real provider error is returned here.
+		return nil
 	}
 	if readTerms {
 		reg.step("access_rechecked")
@@ -160,8 +194,17 @@ func (r *Registrar) initializeLogin(ctx context.Context, reg *RegistrationState,
 			return err
 		}
 		verifyWorkspace, err := r.accessAfterTerms(ctx, reg)
-		if err != nil || (!verifyWorkspace && reg.Outcome != account.MuseProduct) {
-			return err
+		if err != nil {
+			if err := r.stabilizeAccess(ctx, reg, true, err); err != nil {
+				return err
+			}
+		} else if reg.Outcome == account.MuseWaitlist {
+			if err := r.stabilizeAccess(ctx, reg, true, nil); err != nil {
+				return err
+			}
+		}
+		if !verifyWorkspace && reg.Outcome != account.MuseProduct {
+			return nil
 		}
 	}
 	return r.initializeWorkspace(ctx, reg, log)

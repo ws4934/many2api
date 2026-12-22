@@ -140,7 +140,7 @@ func (a *Adapter) acquireAccount(ctx context.Context, credential account.Credent
 		if err != nil {
 			return nil, err
 		}
-		if encrypted != "" {
+		if encrypted != "" || affinity == "direct" {
 			return a.egress.AcquireStandalone(ctx, scope, affinity, encrypted)
 		}
 	}

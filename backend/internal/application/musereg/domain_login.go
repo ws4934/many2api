@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
 	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
 )
@@ -40,6 +41,11 @@ func (s *Service) loginProvider(ctx context.Context, cfg Config, mode, email str
 	if mode != "auto" && mode != "omnimail" && mode != "icloud" {
 		return nil, InputError("不支持的登录验证码渠道")
 	}
+	if mode == "auto" {
+		if prov, found, err := s.gmailLoginProvider(ctx, cfg, email, registrar, reg); found || err != nil {
+			return prov, err
+		}
+	}
 	kind := "domain"
 	if mode == "icloud" || (mode == "auto" && strings.HasSuffix(strings.ToLower(email), "@icloud.com")) {
 		kind = "icloud"
@@ -57,4 +63,35 @@ func (s *Service) loginProvider(ctx context.Context, cfg Config, mode, email str
 		return &emailprovider.ManualProvider{}, nil
 	}
 	return nil, InputError("该邮箱不在已配置的 OmniMail 自建邮箱域名内，无法自动收码")
+}
+
+// gmailLoginProvider reuses a Gmail OAuth pool credential for existing-account
+// login so the auto mode can retrieve OTP mail without a manual paste. A pool
+// entry is used only for the exact bound Gmail address.
+func (s *Service) gmailLoginProvider(ctx context.Context, cfg Config, email string, registrar *museregister.Registrar, reg *museregister.RegistrationState) (emailprovider.Provider, bool, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if s.pool == nil || (!strings.HasSuffix(email, "@gmail.com") && !strings.HasSuffix(email, "@googlemail.com")) {
+		return nil, false, nil
+	}
+	entries, err := s.pool.ListEmailPool(ctx, emailpool.KindGmail)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, entry := range entries {
+		if !strings.EqualFold(entry.Email, email) || entry.Disabled {
+			continue
+		}
+		if entry.Provider != "gmail_oauth" && entry.Provider != "gmail" {
+			continue
+		}
+		credential, err := s.mailboxCredential(entry, cfg)
+		if err != nil {
+			return nil, true, err
+		}
+		mail := s.providerConfig(cfg, "gmail", credential)
+		mail.DialContext = registrar.MailboxDialer(reg)
+		provider, err := s.newMailbox(mail)
+		return provider, true, err
+	}
+	return nil, false, nil
 }

@@ -216,6 +216,9 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 	// An explicit backup list also covers dynamic backups after a fixed
 	// primary. Neither this nor the login-only opt-in extends beyond the probe.
 	reg.RetryProxySID = len(backups) > 0 || (input.ReviewLogin && input.RetryProxySID)
+	if reg.RetryProxySID && reg.TaskProxy != nil && reg.TaskProxy.Sticky {
+		reg.TaskProxy.AllowSIDRotation = true
+	}
 	reg.Email, reg.Mailbox = entry.Email, entry.Email
 	payload := &sessionPayload{
 		RecordID: sessionID, Reservation: usedFor, PoolID: entry.ID, FollowUp: input.AutoRebind,

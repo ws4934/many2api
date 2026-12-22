@@ -199,6 +199,7 @@ export type MuseLoginInput = {
   lang?: string;
   region?: string;
   egressNodeId?: number;
+  retryProxySid?: boolean;
 };
 
 export type MuseInviteOwnDTO = { code: string; maxUses: number; useCount: number; remaining: number };

@@ -91,7 +91,7 @@ func (s *Service) StartGmailOAuth(ctx context.Context, adminID uint64, input Gma
 	}
 	query := url.Values{
 		"client_id": {clientID}, "redirect_uri": {redirectURI}, "response_type": {"code"},
-		"scope":       {"openid email https://www.googleapis.com/auth/gmail.readonly"},
+		"scope":       {"openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/userinfo.email"},
 		"access_type": {"offline"}, "prompt": {"consent"}, "include_granted_scopes": {"true"},
 		"state": {state}, "code_challenge": {challenge}, "code_challenge_method": {"S256"},
 	}

@@ -276,6 +276,11 @@ func (s *Service) readBinding(ctx context.Context, c accountdomain.Credential, s
 	} else if err := s.applyLoginRoute(ctx, reg, state); err != nil {
 		return nil, nil, err
 	}
+	if reg.HasProxy() {
+		if err := registrar.CheckAccountProxy(ctx, reg, nil); err != nil {
+			return nil, nil, classifyProviderFailure(err, "muse_proxy_failed")
+		}
+	}
 	emails, err := registrar.CheckBindings(ctx, reg)
 	if err != nil {
 		return nil, nil, classifyProviderFailure(err, "muse_rebind_failed")

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -149,5 +150,26 @@ func TestProxyTLSProbeRejectsDirectAndStopsOnDeadline(t *testing.T) {
 	phases := result.Phases
 	if !errors.Is(err, context.DeadlineExceeded) || len(phases) == 0 || phases[len(phases)-1].Stage != "tunnel" || time.Since(start) > 750*time.Millisecond {
 		t.Fatal("unbounded CONNECT", phases, ConnectionErrorCode(err))
+	}
+}
+
+type probeStubClient struct {
+	called bool
+	body   string
+}
+
+func (c *probeStubClient) Do(req *http.Request) (*http.Response, error) {
+	c.called = true
+	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(c.body)), Request: req}, nil
+}
+func (c *probeStubClient) CloseIdleConnections() {}
+
+func TestProxyTLSProbeUsesLeaseClientAndToleratesMissingCountry(t *testing.T) {
+	for _, body := range []string{`{"ip":"203.0.113.9","country":"SG"}`, `{"ip":"203.0.113.9"}`} {
+		client := &probeStubClient{body: body}
+		result, err := (ProxyTLSProbe{}).Check(t.Context(), &Lease{ProxyURL: "http://proxy.example:8080", client: client})
+		if err != nil || !client.called || result.ExitIP != "203.0.113.9" {
+			t.Fatalf("body=%s result=%#v err=%v called=%v", body, result, err, client.called)
+		}
 	}
 }

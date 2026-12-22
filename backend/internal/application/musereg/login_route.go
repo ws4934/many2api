@@ -99,8 +99,13 @@ func (s *Service) AccountProxy(ctx context.Context, c account.Credential) (encry
 		}
 	}
 	route, affinity, err := s.savedLoginProxy(ctx, c.ID, state)
-	if err != nil || route == nil || route.GroupID == "direct" {
+	if err != nil || route == nil {
 		return "", "", err
+	}
+	if route.GroupID == "direct" {
+		// An explicit direct route must stay direct; returning an empty
+		// affinity would make the account adapter fall back to a global node.
+		return "", "direct", nil
 	}
 	return route.EncryptedProxyURL, affinity, nil
 }
