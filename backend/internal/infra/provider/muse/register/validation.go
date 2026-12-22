@@ -32,20 +32,18 @@ func (r *Registrar) checkRegistrationAccess(ctx context.Context, reg *Registrati
 		return regErr(http.StatusBadGateway, "muse_access_failed", "无法确认产品访问状态", false).withReceipt(reply)
 	}
 	reply.Verification = accessVerification(original, status)
-	// A verified login can resolve explicitly to the waitlist with CCV
-	// still pending and terms unaccepted. Preserve both facts, without
-	// treating it as activation, an age check, or a reason to retry.
-	if reg.Existing && (dest == "waitlist" || dest == "waitlist_joined") &&
-		status["hasHatchAccess"] == false {
-		check := checkpointType(dest, status)
-		if check == "" || check == "checkpoint" {
-			reg.Outcome, reg.Checkpoint = account.MuseWaitlist, check
-			return nil
-		}
-	}
-	// A verification step is not a region failure, including when both
-	// flags are present. Surface the verification without retrying access.
 	outcome := accessOutcome(dest, status)
+	// Login never submits the terms. A returned waiting state can therefore
+	// coexist with isTosAccepted=false and even hasHatchAccess=true. In the
+	// captured account-selection flow CCV was secondary to that waitlist.
+	waitingWithCCV := (dest == "waitlist" || dest == "waitlist_joined") &&
+		status["hasHatchAccess"] == false && reply.Verification.Kind == "ccv"
+	if reg.Existing && (outcome == account.MuseWaitlist || waitingWithCCV) {
+		reg.Outcome, reg.Checkpoint = account.MuseWaitlist, checkpointType(dest, status)
+		return nil
+	}
+	// Other verification steps are not region failures. Report the actual
+	// verification instead of guessing CCV from a generic checkpoint.
 	if outcome == account.MuseCheckpoint {
 		reg.Outcome, reg.Checkpoint = outcome, checkpointType(dest, status)
 		return nil

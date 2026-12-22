@@ -17,6 +17,8 @@ func TestAccessEvidence(t *testing.T) {
 	}{
 		{"admitted", admittedSnapshot, "PRODUCT", "", ""},
 		{"waitlist plus CCV", `{"result":"success","resolvedDestination":"waitlist","status":{"hasHatchAccess":false,"ccvStatus":"ccv_required","isGeoGated":true,"isTosAccepted":false,"waitlistStatus":null}}`, "WAITLIST", "ccv", ""},
+		{"login waitlist before terms", `{"resolvedDestination":"waitlist","status":{"waitlistStatus":"waitlisted","hasHatchAccess":true,"ccvStatus":"not_required","isTosAccepted":false}}`, "WAITLIST", "", ""},
+		{"waitlist phone verification", `{"resolvedDestination":"waitlist","status":{"hasHatchAccess":false,"checkpointType":"phone_verification","isTosAccepted":false}}`, "AGE_CHECKPOINT", "phone", ""},
 		{"not cleared", strings.Replace(admittedSnapshot, `"hasHatchAccess":true`, `"hasHatchAccess":false`, 1), "FAIL", "", "geo_blocked"},
 		{"not admitted", strings.Replace(admittedSnapshot, "admitted", "unknown", 1), "FAIL", "", "geo_blocked"},
 		{"pending activation", strings.Replace(admittedSnapshot, `"hasCompletedActivation":true`, `"hasCompletedActivation":false`, 1), "FAIL", "", "geo_blocked"},

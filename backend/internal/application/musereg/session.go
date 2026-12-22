@@ -109,7 +109,7 @@ func (s *Service) finishSession(ctx context.Context, session accountdomain.AuthS
 	if payload.Status == "done" && (payload.Kind == "login" || payload.Kind == "register") && reg != nil && reg.AccessResponse != nil {
 		payload.Upstream = reg.AccessResponse
 	}
-	if payload.RegistrationResult == "waitlist" && reg.Checkpoint == "checkpoint" {
+	if payload.RegistrationResult == "waitlist" && payload.Upstream != nil && payload.Upstream.Verification.Kind == "ccv" {
 		payload.Events = append(payload.Events, sessionEvent{State: "waitlist_verification", At: s.now()})
 	}
 	if err := s.saveSession(saveCtx, session, payload); err != nil {

@@ -13,7 +13,7 @@ import (
 const selectionReply = `{"accounts":[{"account_id":"0","account_status":"active","profiles":[{"display_name":"Demo User","platform":"abra"}]},{"account_id":"1","account_status":"disabled","profiles":[]}],"registration_state":"account_selection_required","show_muse_transparency":true,"muse_link_transparency":true}`
 
 func TestMetaAccountSelection(t *testing.T) {
-	for _, scenario := range []string{"waitlist", "checkpoint", "active", "cancel", "late", "rejected"} {
+	for _, scenario := range []string{"waitlist", "checkpoint", "phone", "active", "cancel", "late", "rejected"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			dest := "main_app"
@@ -53,6 +53,10 @@ func TestMetaAccountSelection(t *testing.T) {
 				case "/bootstrap":
 					boots.Add(1)
 				case "/access":
+					if scenario == "phone" {
+						io.WriteString(w, `{"resolvedDestination":"waitlist","status":{"hasHatchAccess":false,"checkpointType":"phone_verification","isTosAccepted":false}}`)
+						return true
+					}
 					if scenario == "checkpoint" {
 						w.Header().Set("Content-Type", "text/html")
 						w.Header().Set("X-Request-Id", "access-request")
@@ -150,6 +154,10 @@ func TestMetaAccountSelection(t *testing.T) {
 				raw, _ := json.Marshal(stored)
 				if err != nil || stored.EncryptedUpstream == "" || strings.Contains(string(raw), "ccv_required") || strings.Contains(string(raw), "access-request") {
 					t.Fatal("receipt not isolated from list fields", err)
+				}
+			case "phone":
+				if v.State != "done" || row.Status != "checkpoint" || row.VerificationKind != "phone" || v.AccountID != 0 || v.Result != nil || strings.Contains(strings.Join(v.Logs, " "), "CCV") {
+					t.Fatal("misclassified phone verification", v.State, row.Status, row.VerificationKind)
 				}
 			case "waitlist":
 				if row.VerificationKind != "ccv" || row.Upstream.Verification.Kind != "ccv" {
