@@ -956,7 +956,7 @@ func (r *Registrar) ConfirmAndComplete(ctx context.Context, reg *RegistrationSta
 	}
 	if !reg.termsAccepted {
 		if !reg.hasDisclosure() {
-			if err := r.loadDisclosure(ctx, reg); err != nil {
+			if _, err := r.setupPage(ctx, reg); err != nil {
 				return nil, err
 			}
 		}
@@ -1116,7 +1116,12 @@ func (r *Registrar) bootstrapLanding(ctx context.Context, reg *RegistrationState
 	if resp.StatusCode != http.StatusOK {
 		return nil, nil, regErr(resp.StatusCode, "muse_bootstrap_failed", "上游请求未成功", false).withResponse(resp, body)
 	}
-	reg.DisclosureText, reg.DisclosureVersion = parseDisclosure(string(body))
+	// An authentication relay can finish on a different host. Only the
+	// product's own document may supply the offer for first-time setup.
+	reg.DisclosureText, reg.DisclosureVersion = "", ""
+	if site, err := url.Parse(r.siteURL); err == nil && samePageOrigin(site, resp.Request.URL) {
+		reg.DisclosureText, reg.DisclosureVersion = parseDisclosure(string(body))
+	}
 	if log != nil {
 		log("bootstrap OK")
 	}

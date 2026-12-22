@@ -63,57 +63,66 @@ func (page accessDocument) pendingWorkspace() bool {
 		!isGeoBlocked(dest, status) && checkpointType(dest, status) == "" && accessOutcome(dest, status) != account.MuseWaitlist
 }
 
-// The disclosure is tied to this session. Never invent a version, combine
-// two partial pages or submit a landing from a different site.
-func (r *Registrar) loadDisclosure(ctx context.Context, reg *RegistrationState) error {
+// The disclosure endpoint can redirect an authenticated user to an
+// access decision instead of presenting a form. Keep that exact document.
+func (r *Registrar) setupPage(ctx context.Context, reg *RegistrationState) (accessDocument, error) {
 	reg.DisclosureText, reg.DisclosureVersion = "", ""
 	reg.step("loading_terms")
 	resp, body, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/access/disclosure", "html_same", nil, nil)
 	if err != nil {
-		return err
+		return accessDocument{}, err
 	}
 	missing := regErr(http.StatusBadGateway, "muse_disclosure_missing", "未能确认当前条款内容和版本", false)
-	if resp.StatusCode != http.StatusOK || !r.isDisclosurePage(resp.Request) {
-		return missing.withResponse(resp, body)
+	if resp.StatusCode != http.StatusOK || !(r.isDisclosurePage(resp.Request) || r.isAccessPage(resp.Request)) {
+		return accessDocument{}, missing.withResponse(resp, body)
 	}
 	page := r.accessDocument(reg, resp, body)
-	if !reg.hasDisclosure() || !page.needsTerms() {
-		return missing.withReceipt(page.receipt)
+	if page.needsTerms() && reg.hasDisclosure() {
+		return page, nil
 	}
-	return nil
+	if reg.Existing && !page.needsTerms() && validAccessSnapshot(strings.ToLower(strings.TrimSpace(page.destination)), page.status) {
+		return page, nil
+	}
+	return accessDocument{}, missing.withReceipt(page.receipt)
 }
 
 func (r *Registrar) resolveLogin(ctx context.Context, reg *RegistrationState, page accessDocument, log func(string)) error {
-	if page.pendingWorkspace() {
-		if err := reg.verifySetupIdentity(); err != nil {
-			return err
-		}
-		return r.initializeWorkspace(ctx, reg, log)
-	}
-	if page.needsTerms() {
-		return r.initializeLogin(ctx, reg, log, nil)
-	}
 	// An authenticated workspace is sufficient when the page is only a
 	// shell. A transient lookup alone is not evidence of unaccepted terms.
-	if page.emptyPage() {
+	var unresolved *RegistrationError
+	if !page.disclosure && page.emptyPage() {
 		reg.step("access_unavailable")
-	} else if err := page.apply(reg, true); err != nil || reg.Outcome != account.MuseProduct {
-		return err
-	}
-	receipt, err := r.verifiedWorkspace(ctx, reg, "")
-	if err != nil {
-		var problem *RegistrationError
-		if page.emptyPage() && errors.As(err, &problem) &&
-			(problem.Code == "muse_workspace_retryable" || problem.Code == "muse_workspace_missing") {
-			return r.initializeLogin(ctx, reg, log, problem)
+		receipt, err := r.verifiedWorkspace(ctx, reg, "")
+		if err == nil {
+			reg.Outcome, reg.AccessResponse = account.MuseProduct, receipt
+			reg.step("session_ready")
+			return nil
 		}
+		if !errors.As(err, &unresolved) || (unresolved.Code != "muse_workspace_retryable" && unresolved.Code != "muse_workspace_missing") {
+			return err
+		}
+	}
+
+	if unresolved != nil || (page.needsTerms() && !reg.hasDisclosure()) {
+		var err error
+		page, err = r.setupPage(ctx, reg)
+		if err != nil {
+			// Preserve the workspace diagnosis if there is no onboarding form.
+			var cause *RegistrationError
+			if unresolved != nil && errors.As(err, &cause) && cause.Code == "muse_disclosure_missing" {
+				return unresolved
+			}
+			return err
+		}
+	}
+	if page.needsTerms() || page.pendingWorkspace() {
+		return r.initializeLogin(ctx, reg, page, log)
+	}
+	if err := page.apply(reg, true); err != nil || reg.Outcome != account.MuseProduct {
 		return err
 	}
-	if page.emptyPage() {
-		reg.Outcome, reg.AccessResponse = account.MuseProduct, receipt
-		reg.step("session_ready")
-	}
-	return nil
+	_, err := r.verifiedWorkspace(ctx, reg, "")
+	return err
 }
 
 func (reg *RegistrationState) verifySetupIdentity() error {
@@ -128,27 +137,18 @@ func (reg *RegistrationState) verifySetupIdentity() error {
 
 // Called only by a confirmed login. The caller's in-flight checkpoint covers
 // acceptance too: a failed or ambiguous POST is never replayed.
-func (r *Registrar) initializeLogin(ctx context.Context, reg *RegistrationState, log func(string), unresolved *RegistrationError) error {
+func (r *Registrar) initializeLogin(ctx context.Context, reg *RegistrationState, page accessDocument, log func(string)) error {
 	if err := reg.verifySetupIdentity(); err != nil {
 		return err
 	}
-	if unresolved != nil || !reg.hasDisclosure() {
-		if err := r.loadDisclosure(ctx, reg); err != nil {
-			// A workspace recovery may discover no pending onboarding at all.
-			// Preserve the workspace diagnosis if there is no terms form.
-			var cause *RegistrationError
-			if unresolved != nil && errors.As(err, &cause) && cause.Code == "muse_disclosure_missing" {
-				return unresolved
-			}
+	if page.needsTerms() {
+		if err := r.acceptTOS(ctx, reg, log); err != nil {
 			return err
 		}
-	}
-	if err := r.acceptTOS(ctx, reg, log); err != nil {
-		return err
-	}
-	verifyWorkspace, err := r.accessAfterTerms(ctx, reg)
-	if err != nil || (!verifyWorkspace && reg.Outcome != account.MuseProduct) {
-		return err
+		verifyWorkspace, err := r.accessAfterTerms(ctx, reg)
+		if err != nil || (!verifyWorkspace && reg.Outcome != account.MuseProduct) {
+			return err
+		}
 	}
 	return r.initializeWorkspace(ctx, reg, log)
 }

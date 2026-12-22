@@ -238,8 +238,8 @@ func (reg *RegistrationState) captureLogin(confirmData map[string]any) *Registra
 	return nil
 }
 
-// Only a Muse GET landing on the home or access page can supply the
-// login decision. Callback pages and incomplete shells still need /access.
+// Use a first-party access or disclosure landing before fetching /access.
+// A callback or an incomplete shell alone cannot establish a decision.
 func (r *Registrar) loginAccessPage(ctx context.Context, reg *RegistrationState, log func(string)) (accessDocument, error) {
 	if reg.SavedLoginID == "" {
 		resp, body, err := r.bootstrapLanding(ctx, reg, log)

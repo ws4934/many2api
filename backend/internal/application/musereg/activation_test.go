@@ -26,6 +26,11 @@ func TestLoginInitialization(t *testing.T) {
 		{"empty access then retryable", "success", "", 1, 1},
 		{"empty before and after", "success", "", 1, 1},
 		{"retry recovered", "success", "", 0, 0},
+		{"disclosure shows waitlist", "waitlist", "", 0, 0},
+		{"disclosure shows verification", "checkpoint", "", 0, 0},
+		{"disclosure redirects to active", "success", "", 0, 0},
+		{"disclosure redirects to setup", "success", "", 0, 1},
+		{"disclosure redirects to terms", "success", "", 1, 1},
 		{"explicit unavailable", "failed", "muse_workspace_unavailable", 0, 0},
 		{"already active", "success", "", 0, 0},
 		{"accepted needs setup", "success", "", 0, 1},
@@ -63,12 +68,31 @@ func TestLoginInitialization(t *testing.T) {
 					}
 				case "/access/disclosure":
 					disclosures.Add(1)
-					if tc.name == "incomplete disclosure" {
+					if strings.HasPrefix(tc.name, "disclosure ") {
+						http.Redirect(w, r, "/access", http.StatusFound)
+					} else if tc.name == "incomplete disclosure" {
 						io.WriteString(w, `{"disclosureVersion":"current_v2"}`)
 					} else {
 						io.WriteString(w, disclosure)
 					}
 				case "/access":
+					if strings.HasPrefix(tc.name, "disclosure ") {
+						switch {
+						case disclosures.Load() == 0:
+							io.WriteString(w, "<html>loading</html>")
+						case tc.name == "disclosure shows waitlist":
+							io.WriteString(w, `{"resolvedDestination":"waitlist","status":{"hasHatchAccess":false,"isTosAccepted":false}}`)
+						case tc.name == "disclosure shows verification":
+							io.WriteString(w, `{"resolvedDestination":"checkpoint","status":{"checkpointType":"phone_verification"}}`)
+						case tc.name == "disclosure redirects to terms" && terms.Load() == 0:
+							io.WriteString(w, `{"resolvedDestination":"activation","status":{"hasHatchAccess":true,"isTosAccepted":false},"disclosureVersion":"current_v2","disclosureText":"fixture terms"}`)
+						case tc.name == "disclosure redirects to setup":
+							io.WriteString(w, `{"resolvedDestination":"activation","status":{"hasHatchAccess":true,"isTosAccepted":true,"hasCompletedActivation":false}}`)
+						default:
+							io.WriteString(w, granted)
+						}
+						return true
+					}
 					if terms.Load() > 0 {
 						switch tc.name {
 						case "setup after terms":
@@ -114,7 +138,7 @@ func TestLoginInitialization(t *testing.T) {
 						io.WriteString(w, `{"success":true}`)
 					}
 				case "/api/hatch/stateful-sharing":
-					if terms.Load() != 1 && tc.name != "accepted needs setup" {
+					if terms.Load() != 1 && tc.name != "accepted needs setup" && tc.name != "disclosure redirects to setup" {
 						t.Error("initialized before acceptance")
 					}
 					shares.Add(1)
@@ -129,7 +153,7 @@ func TestLoginInitialization(t *testing.T) {
 						io.WriteString(w, unavailable)
 						return true
 					}
-					if tc.name == "empty before and after" && terms.Load() == 0 {
+					if (tc.name == "empty before and after" && terms.Load() == 0) || (strings.HasPrefix(tc.name, "disclosure ") && disclosures.Load() == 0) {
 						io.WriteString(w, `{"status":"none"}`)
 						return true
 					}
