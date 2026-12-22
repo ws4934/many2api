@@ -42,7 +42,7 @@ type BatchInput struct {
 }
 
 type BatchItemView struct {
-	Actions            []string                       `json:"actions,omitempty"`
+	Actions            []string                       `json:"actions"`
 	MetaAccounts       []museregister.MetaAccount     `json:"metaAccounts,omitempty"`
 	Upstream           *museregister.UpstreamResponse `json:"upstream,omitempty"`
 	ManualReason       string                         `json:"manualReason,omitempty"`
@@ -330,27 +330,64 @@ func (s *Service) batchResults(ctx context.Context, adminID uint64, ids []string
 	return rows, nil
 }
 
+// A parent owns the queue and terminal summaries. While a child exists,
+// only its session describes the current phase, prompt and allowed actions.
+func (t *batchTask) currentIndex() int {
+	return slices.IndexFunc(t.Items, func(item *batchItem) bool { return !terminal(item.State) })
+}
+
+func (item *batchItem) capture(child SessionView) {
+	item.State, item.Result, item.RegistrationResult = child.State, child.Result, child.RegistrationResult
+	item.ErrorCode, item.ErrorMessage = child.ErrorCode, child.ErrorMessage
+	item.Upstream, item.ManualReason = child.Upstream, child.ManualReason
+}
+
+func (s *Service) batchChild(ctx context.Context, task *batchTask, item *batchItem, cancel bool) (SessionView, error) {
+	child, err := s.Get(ctx, item.SessionID, task.AdminID)
+	if errors.Is(err, ErrSessionNotFound) && (item.State != "starting" || task.State == "cancelling" || s.now().Sub(task.UpdatedAt) >= registrationStartBudget) {
+		return s.recoverBatchChild(ctx, task.AdminID, item)
+	}
+	if err != nil {
+		return SessionView{}, err
+	}
+	if child.Kind != "register" {
+		return SessionView{}, ErrSessionStorage
+	}
+	// Never wait on an in-flight confirmation or report it as cancelled.
+	if cancel && slices.Contains(child.Actions, "cancel") {
+		return s.Cancel(ctx, item.SessionID, task.AdminID)
+	}
+	return child, nil
+}
+
 func (s *Service) GetBatch(ctx context.Context, adminID uint64, id string) (BatchView, error) {
 	_, task, err := s.loadBatch(ctx, adminID, id)
 	if err != nil {
 		return BatchView{}, err
 	}
+	return s.snapshotBatch(ctx, task, false)
+}
+
+// Overlay the live child before computing totals, even when the parent worker
+// is asleep. Never persist an interactive challenge in the batch checkpoint.
+func (s *Service) snapshotBatch(ctx context.Context, task *batchTask, cancel bool) (BatchView, error) {
+	i := task.currentIndex()
+	if i < 0 || task.Items[i].State == "pending" || terminal(task.State) {
+		return s.batchView(task), nil
+	}
+	child, err := s.batchChild(ctx, task, task.Items[i], cancel)
+	if errors.Is(err, ErrSessionNotFound) || (cancel && errors.Is(err, ErrSessionDone)) {
+		// A preflight might not yet have created its child. Only the runner
+		// settles an expired or concurrently completed session.
+		return s.batchView(task), nil
+	}
+	if err != nil {
+		return BatchView{}, err
+	}
+	task.Items[i].capture(child)
 	view := s.batchView(task)
-	// Decisions belong to the live child. Never store a second copy of a
-	// challenge in the parent or present expired actions during cancellation.
-	if task.State == "running" {
-		for i := range view.Items {
-			item := &view.Items[i]
-			if terminal(item.State) || item.State == "pending" || item.SessionID == "" {
-				continue
-			}
-			child, err := s.Get(ctx, item.SessionID, adminID)
-			if err == nil && child.Kind == "register" && !terminal(child.State) {
-				item.State, item.Actions, item.MetaAccounts = child.State, child.Actions, child.MetaAccounts
-				item.Upstream, item.ManualReason = child.Upstream, child.ManualReason
-			}
-			break
-		}
+	if task.State == "running" && !terminal(child.State) {
+		view.Items[i].Actions, view.Items[i].MetaAccounts = child.Actions, child.MetaAccounts
 	}
 	return view, nil
 }
@@ -361,14 +398,16 @@ func (s *Service) CancelBatch(ctx context.Context, adminID uint64, id string) (B
 		if err != nil {
 			return BatchView{}, err
 		}
-		if terminal(task.State) || task.State == "cancelling" {
+		if terminal(task.State) {
 			return s.batchView(task), nil
 		}
-		task.State = "cancelling"
-		if err = s.storeBatch(ctx, session, task, false); errors.Is(err, repository.ErrConflict) {
-			continue
-		} else if err != nil {
-			return BatchView{}, err
+		if task.State != "cancelling" {
+			task.State = "cancelling"
+			if err = s.storeBatch(ctx, session, task, false); errors.Is(err, repository.ErrConflict) {
+				continue
+			} else if err != nil {
+				return BatchView{}, err
+			}
 		}
 		s.mu.Lock()
 		cancel := s.batchCancels[id]
@@ -378,7 +417,9 @@ func (s *Service) CancelBatch(ctx context.Context, adminID uint64, id string) (B
 		} else {
 			s.runBatch(id, adminID)
 		}
-		return s.batchView(task), nil
+		// Close any outstanding human decision before acknowledging cancellation.
+		// The worker handles preflight, queued items and non-interruptible work.
+		return s.snapshotBatch(ctx, task, true)
 	}
 }
 
@@ -407,9 +448,14 @@ func (s *Service) runBatch(id string, adminID uint64) {
 				return
 			}
 			if wait {
+				var interrupt <-chan struct{}
+				if task.State == "running" {
+					interrupt = ctx.Done()
+				}
 				select {
 				case <-parent.Done():
 					return
+				case <-interrupt:
 				case <-time.After(time.Second):
 				}
 			}
@@ -419,25 +465,26 @@ func (s *Service) runBatch(id string, adminID uint64) {
 
 func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomain.AuthSession, task *batchTask) (bool, error) {
 	cancelling := task.State == "cancelling"
-	var current *batchItem
-	for _, item := range task.Items {
-		if terminal(item.State) {
-			continue
-		}
-		if cancelling && item.State == "pending" {
-			item.State = "cancelled"
+	if cancelling {
+		changed := false
+		for _, item := range task.Items {
+			if item.State != "pending" {
+				continue
+			}
+			item.State, item.RegistrationResult = "cancelled", "cancelled"
 			s.trace(task.AdminID, item.SessionID, "cancelled", accountdomain.MuseRecordUpdate{Result: "cancelled", Finish: true})
-			continue
+			changed = true
 		}
-		if current == nil {
-			current = item
+		if changed {
+			return false, s.storeBatch(parent, session, task, false)
 		}
 	}
-	if current == nil {
+	i := task.currentIndex()
+	if i < 0 {
 		// Batch execution and product access are separate. A waitlist
 		// is a completed access decision, not an execution failure.
 		switch {
-		case cancelling:
+		case cancelling && slices.ContainsFunc(task.Items, func(item *batchItem) bool { return item.State == "cancelled" }):
 			task.State = "cancelled"
 		case !slices.ContainsFunc(task.Items, func(item *batchItem) bool { return item.State == "done" || item.State == "cancelled" }):
 			task.State = "failed"
@@ -446,6 +493,7 @@ func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomai
 		}
 		return false, s.storeBatch(parent, session, task, false)
 	}
+	current := task.Items[i]
 	if current.State == "pending" {
 		legacy := current.SessionID == ""
 		if legacy {
@@ -466,7 +514,7 @@ func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomai
 		if len(task.InviteCodes) == 0 {
 			mode = "none"
 		}
-		view, err := s.startRegistration(ctx, task.AdminID, StartInput{EmailPoolID: current.PoolID, InviteMode: mode, InviteCodes: task.InviteCodes}, task.Proxy, task.Backups, current.SessionID)
+		_, err := s.startRegistration(ctx, task.AdminID, StartInput{EmailPoolID: current.PoolID, InviteMode: mode, InviteCodes: task.InviteCodes}, task.Proxy, task.Backups, current.SessionID)
 		if err != nil {
 			current.State, current.ErrorCode, current.ErrorMessage = "failed", "start_failed", "未能启动该邮箱的注册会话"
 			var inputErr InputError
@@ -483,61 +531,76 @@ func (s *Service) advanceBatch(parent, ctx context.Context, session accountdomai
 			case errors.Is(err, ErrNewSessionStorage):
 				current.ErrorMessage = ErrNewSessionStorage.Error()
 			}
+			current.RegistrationResult = current.State
 			s.trace(task.AdminID, current.SessionID, current.State, accountdomain.MuseRecordUpdate{Result: current.State, Finish: true, ErrorCode: current.ErrorCode})
 		} else {
-			current.State = view.State
+			current.State = "running"
 		}
 		return false, s.storeBatch(parent, session, task, false)
 	}
-	view, err := s.Get(parent, current.SessionID, task.AdminID)
+	view, err := s.batchChild(parent, task, current, cancelling)
 	if errors.Is(err, ErrSessionNotFound) {
 		// A remote starter may still be waiting for the Gmail preflight.
 		if current.State == "starting" && ctx.Err() == nil && s.now().Sub(task.UpdatedAt) < registrationStartBudget {
 			return true, nil
-		}
-		results, err := s.batchResults(parent, task.AdminID, []string{current.SessionID})
-		if err != nil {
-			return false, err
-		}
-		// A batch outlives its interactive children. Do not turn a committed
-		// result into a timeout (or a later cancellation) on recovery.
-		if result := results[current.SessionID]; result != "" {
-			current.RegistrationResult = result
-			switch result {
-			case "success", "waitlist", "age", "face", "checkpoint":
-				current.State = "done"
-			case "cancelled":
-				current.State = "cancelled"
-			case "failed":
-				current.State = "failed"
-			default:
-				current.State = "blocked"
-			}
-			return false, s.storeBatch(parent, session, task, false)
 		}
 		if cancelling {
 			current.State = "cancelled"
 		} else {
 			current.State, current.ErrorCode, current.ErrorMessage = "failed", "session_expired", "注册会话不存在或已过期，请核对邮箱状态"
 		}
+		current.RegistrationResult = current.State
 		s.trace(task.AdminID, current.SessionID, current.State, accountdomain.MuseRecordUpdate{Result: current.State, Finish: true, ErrorCode: "interrupted"})
 	} else if err != nil {
 		return true, nil
 	} else {
-		if cancelling && !terminal(view.State) {
-			view, err = s.Cancel(parent, current.SessionID, task.AdminID)
-			if err != nil {
-				return true, nil
-			}
-		}
-		if view.State == current.State {
+		if !terminal(view.State) {
 			return true, nil
 		}
-		current.Upstream, current.ManualReason = view.Upstream, view.ManualReason
-		current.RegistrationResult = view.RegistrationResult
-		current.State, current.Result, current.ErrorCode, current.ErrorMessage = view.State, view.Result, view.ErrorCode, view.ErrorMessage
+		current.capture(view)
 	}
 	return false, s.storeBatch(parent, session, task, false)
+}
+
+// A batch outlives its interactive children. Prefer the owner's durable
+// record, including its diagnostic; statistics survive a cleared timeline.
+func (s *Service) recoverBatchChild(ctx context.Context, admin uint64, item *batchItem) (SessionView, error) {
+	store, ok := s.sessions.(recordStore)
+	if !ok {
+		return SessionView{}, ErrSessionNotFound
+	}
+	row, err := store.GetRecord(ctx, admin, item.SessionID)
+	if errors.Is(err, repository.ErrNotFound) {
+		results, err := s.batchResults(ctx, admin, []string{item.SessionID})
+		if err != nil {
+			return SessionView{}, err
+		}
+		row.Result = results[item.SessionID]
+	} else if err != nil {
+		return SessionView{}, ErrSessionStorage
+	}
+	if row.Result == "" {
+		return SessionView{}, ErrSessionNotFound
+	}
+	child := SessionView{RegistrationResult: row.Result}
+	switch row.Result {
+	case "success", "waitlist", "age", "face", "checkpoint":
+		child.State = "done"
+		if row.Result == "success" && row.AccountID != 0 {
+			child.Result = &ResultView{AccountID: row.AccountID, Email: item.Email, Existing: row.LoginOnly}
+		}
+	case "cancelled":
+		child.State = "cancelled"
+	case "failed":
+		child.State = "failed"
+		// A corrupt or legacy diagnostic cannot invalidate a committed result.
+		if record, err := s.recordView(row); err == nil {
+			child.ErrorCode, child.ErrorMessage, child.Upstream = record.ErrorCode, record.ErrorMessage, record.Upstream
+		}
+	default:
+		child.State = "blocked"
+	}
+	return child, nil
 }
 
 func (s *Service) batchView(task *batchTask) BatchView {
@@ -548,7 +611,7 @@ func (s *Service) batchView(task *batchTask) BatchView {
 	}
 	for index, item := range task.Items {
 		iv := BatchItemView{
-			Index: index + 1, Email: item.Email, Provider: item.Provider, State: item.State, RegistrationResult: item.RegistrationResult,
+			Actions: []string{}, Index: index + 1, Email: item.Email, Provider: item.Provider, State: item.State, RegistrationResult: item.RegistrationResult,
 			SessionID: item.SessionID, Result: item.Result, ErrorCode: item.ErrorCode, ErrorMessage: item.ErrorMessage, Upstream: item.Upstream.Safe(), ManualReason: item.ManualReason,
 		}
 		if terminal(item.State) {
