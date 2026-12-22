@@ -176,10 +176,12 @@ func (p *sessionPayload) stripPrivateData() {
 		p.ManualReason = ""
 	}
 	known := knownFailure(p.ErrorCode)
-	if p.Status == "done" || p.Status == "cancelled" || (!known && p.Status != "awaiting_account_selection") {
+	accessReceipt := p.Status == "done" && (p.Kind == "login" || p.Kind == "register") && p.Upstream != nil && p.Upstream.Source == "GET /access" && p.Upstream.Status == 200
+	if p.Status == "cancelled" || (!accessReceipt && (p.Status == "done" || (!known && p.Status != "awaiting_account_selection"))) {
 		p.Upstream = nil
 	} else {
 		p.Upstream = p.Upstream.Safe()
+		p.Upstream.RecoverVerification(p.ErrorCode)
 	}
 	if p.Status == "cancelled" || p.Status == "done" {
 		p.ErrorCode = ""
@@ -295,6 +297,9 @@ func (s *Service) view(session accountdomain.AuthSession, p *sessionPayload) Ses
 			state = "account_not_found"
 		}
 		if label := eventLabels[state]; label != "" {
+			if state == "checkpoint" && p.Upstream != nil && p.Upstream.Verification.Kind == "ccv" {
+				label = "需要 CCV 验证，未更新登录凭据"
+			}
 			if reason := manualReasons[event.Reason]; reason != "" {
 				label += "：" + reason
 			}

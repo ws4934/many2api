@@ -161,7 +161,9 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 			code, upstream = "", nil
 			event.Phases = nil
 		}
-		s.trace(adminID, sessionID, step, accountdomain.MuseRecordUpdate{Event: event, Result: result, LoginOnly: input.ReviewLogin, Finish: true, ErrorCode: code, UpstreamStatus: upstream.HTTPStatus(), EncryptedUpstream: s.sealUpstream(upstream), Attempted: attempted, GroupID: proxy.GroupID, GroupName: proxy.GroupName})
+		change := accountdomain.MuseRecordUpdate{Event: event, Result: result, LoginOnly: input.ReviewLogin, Finish: true, ErrorCode: code, Attempted: attempted, GroupID: proxy.GroupID, GroupName: proxy.GroupName}
+		s.attachReceipt(&change, upstream)
+		s.trace(adminID, sessionID, step, change)
 	}()
 	var expected *credentialSnapshot
 	if entry.AccountID != 0 {
@@ -360,6 +362,7 @@ func (s *Service) saveNewAccount(ctx context.Context, session accountdomain.Auth
 		ExpiresAt: result.ExpiresAt, State: state,
 	}
 	commit := accountdomain.MuseRegistrationCommit{
+		UpstreamStatus: payload.Reg.AccessResponse.HTTPStatus(), EncryptedUpstream: s.sealUpstream(payload.Reg.AccessResponse),
 		AdminID: session.AdminID, TaskID: payload.RecordID, LoginOnly: payload.LoginApproved, At: s.now(), Result: recordResult(payload.Reg, true),
 	}
 	if proxy := payload.Reg.TaskProxy; proxy != nil {

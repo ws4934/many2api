@@ -13,7 +13,7 @@ import (
 const selectionReply = `{"accounts":[{"account_id":"0","account_status":"active","profiles":[{"display_name":"Demo User","platform":"abra"}]},{"account_id":"1","account_status":"disabled","profiles":[]}],"registration_state":"account_selection_required","show_muse_transparency":true,"muse_link_transparency":true}`
 
 func TestMetaAccountSelection(t *testing.T) {
-	for _, scenario := range []string{"waitlist", "active", "cancel", "late", "rejected"} {
+	for _, scenario := range []string{"waitlist", "checkpoint", "active", "cancel", "late", "rejected"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			dest := "main_app"
@@ -53,6 +53,12 @@ func TestMetaAccountSelection(t *testing.T) {
 				case "/bootstrap":
 					boots.Add(1)
 				case "/access":
+					if scenario == "checkpoint" {
+						w.Header().Set("Content-Type", "text/html")
+						w.Header().Set("X-Request-Id", "access-request")
+						io.WriteString(w, `<!doctype html><html><p>not-saved</p><script>self.__next_f.push([1,"q:{\"resolvedDestination\":\"checkpoint\",\"status\":{\"hasHatchAccess\":false,\"ccvStatus\":\"ccv_required\"}}"])</script></html>`)
+						return true
+					}
 					if scenario == "waitlist" {
 						io.WriteString(w, `{"resolvedDestination":"waitlist","status":{"hasHatchAccess":false,"isGeoGated":true,"ccvStatus":"ccv_required","isTosAccepted":false,"waitlistStatus":null}}`)
 						return true
@@ -118,8 +124,37 @@ func TestMetaAccountSelection(t *testing.T) {
 			if err != nil || !row.LoginOnly {
 				t.Fatal("lost login record", err)
 			}
+			if scenario != "rejected" && (v.Upstream == nil || row.Upstream == nil || *v.Upstream != *row.Upstream || row.Upstream.Source != "GET /access" || row.ErrorCode != "" || row.ErrorMessage != "") {
+				t.Fatal("access response missing or reported as an error", v.State, row.Status, row.ErrorCode)
+			}
 			switch scenario {
+			case "checkpoint":
+				if row.Status != "checkpoint" || row.VerificationKind != "ccv" || v.State != "done" || v.AccountID != 0 || v.Result != nil || !row.Upstream.Extracted || row.Upstream.Verification.Field != "status.ccvStatus" || row.Upstream.Verification.Value != "ccv_required" {
+					t.Fatal("lost checkpoint after selecting the Meta account", v.State, row.Status, row.VerificationKind)
+				}
+				if !strings.Contains(strings.Join(v.Logs, " "), "CCV") || !strings.Contains(row.Upstream.Headers, "access-request") || !strings.Contains(row.Upstream.Body, "ccv_required") || strings.Contains(row.Upstream.Body, "not-saved") {
+					t.Fatal("wrong access response")
+				}
+				page, err := s.Records(ctx, 1, "checkpoint", 1, 20)
+				if err != nil || len(page.Items) != 1 || page.Items[0].VerificationKind != "ccv" || page.Items[0].Upstream != nil {
+					t.Fatal("list must carry the subtype but no raw response", err)
+				}
+				again, err := s.Get(ctx, id, 1)
+				if err != nil || again.Upstream == nil || *again.Upstream != *row.Upstream {
+					t.Fatal("lost receipt on reload", err)
+				}
+				if _, err := s.Record(ctx, 2, id); err == nil {
+					t.Fatal("another admin read the receipt")
+				}
+				stored, err := s.sessions.(recordStore).GetRecord(ctx, 1, id)
+				raw, _ := json.Marshal(stored)
+				if err != nil || stored.EncryptedUpstream == "" || strings.Contains(string(raw), "ccv_required") || strings.Contains(string(raw), "access-request") {
+					t.Fatal("receipt not isolated from list fields", err)
+				}
 			case "waitlist":
+				if row.VerificationKind != "ccv" || row.Upstream.Verification.Kind != "ccv" {
+					t.Fatal("lost CCV on waitlist")
+				}
 				if v.State != "done" || v.RegistrationResult != "waitlist" || v.Result != nil || v.AccountID != 0 || row.Status != "waitlist" || boots.Load() != 1 {
 					t.Fatal(v.State, v.RegistrationResult, row.Status, v.ErrorCode)
 				}

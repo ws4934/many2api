@@ -165,3 +165,17 @@ func TestBatchLegacyReceiptDistinguishesLogin(t *testing.T) {
 		t.Fatal("lost login receipt", v, err)
 	}
 }
+
+func TestBatchRecoversNonErrorVerificationReceipt(t *testing.T) {
+	ctx := t.Context()
+	s, id := pausedBatch(t, nil)
+	reply := &reg.UpstreamResponse{Source: "GET /access", Status: 200, Format: "json", Body: `{"resolvedDestination":"checkpoint","status":{"ccvStatus":"required"}}`,
+		Verification: reg.Verification{Kind: "ccv", Field: "status.ccvStatus", Value: "required"}}
+	patch := account.MuseRecordUpdate{Finish: true, Result: "checkpoint", LoginOnly: true}
+	s.attachReceipt(&patch, reply)
+	s.trace(1, "child", "checkpoint", patch)
+	v, err := s.GetBatch(ctx, 1, id)
+	if err != nil || v.VerificationRequired != 1 || v.Failed != 0 || v.Items[0].Upstream == nil || *v.Items[0].Upstream != *reply || v.Items[0].ErrorMessage != "" {
+		t.Fatal("lost verification receipt when child expired", err)
+	}
+}

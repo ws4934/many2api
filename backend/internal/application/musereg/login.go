@@ -148,7 +148,10 @@ func sameLoginIdentity(vm, frl string, result *museregister.RegistrationResult) 
 func (s *Service) refreshAccount(ctx context.Context, session accountdomain.AuthSession, payload *sessionPayload, expected accountdomain.Credential, loginResult *museregister.RegistrationResult, state map[string]string, jar string) (SessionView, error) {
 	var review *accountdomain.MuseLoginReview
 	if payload.LoginApproved {
-		review = &accountdomain.MuseLoginReview{TaskID: payload.RecordID, AdminID: session.AdminID, VMID: loginResult.VMID}
+		review = &accountdomain.MuseLoginReview{
+			TaskID: payload.RecordID, AdminID: session.AdminID, VMID: loginResult.VMID,
+			UpstreamStatus: payload.Reg.AccessResponse.HTTPStatus(), EncryptedUpstream: s.sealUpstream(payload.Reg.AccessResponse),
+		}
 	} else {
 		// Standalone re-login has no registration record. Store a receipt with
 		// the credential so recovery never repeats OTP confirmation.

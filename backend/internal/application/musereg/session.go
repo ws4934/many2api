@@ -104,6 +104,11 @@ func (s *Service) finishSession(ctx context.Context, session accountdomain.AuthS
 	if payload.Status == "blocked" && payload.Registered == nil && payload.Kind != "rebind" {
 		_, payload.RegistrationResult = failureDecision(payload.ErrorCode)
 	}
+	// A verification requirement is a completed access check, not an
+	// error. Its own receipt remains useful even when no account is saved.
+	if payload.Status == "done" && (payload.Kind == "login" || payload.Kind == "register") && reg != nil && reg.AccessResponse != nil {
+		payload.Upstream = reg.AccessResponse
+	}
 	if payload.RegistrationResult == "waitlist" && reg.Checkpoint == "checkpoint" {
 		payload.Events = append(payload.Events, sessionEvent{State: "waitlist_verification", At: s.now()})
 	}

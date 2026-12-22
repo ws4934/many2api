@@ -26,22 +26,23 @@ type recordStore interface {
 }
 
 type RecordView struct {
-	Upstream     *museregister.UpstreamResponse `json:"upstream,omitempty"`
-	ID           string                         `json:"id"`
-	Email        string                         `json:"email"`
-	Target       string                         `json:"target,omitempty"`
-	Proxy        string                         `json:"proxy"`
-	LoginOnly    bool                           `json:"loginOnly,omitempty"`
-	Batch        bool                           `json:"batch"`
-	Status       string                         `json:"status"`
-	Result       string                         `json:"result,omitempty"`
-	AccountID    uint64                         `json:"accountId,string,omitempty"`
-	LastStep     string                         `json:"lastStep"`
-	ErrorCode    string                         `json:"errorCode,omitempty"`
-	ErrorMessage string                         `json:"errorMessage,omitempty"`
-	CreatedAt    time.Time                      `json:"createdAt"`
-	FinishedAt   *time.Time                     `json:"finishedAt,omitempty"`
-	Timeline     []account.MuseRecordEvent      `json:"timeline,omitempty"`
+	VerificationKind string                         `json:"verificationKind,omitempty"`
+	Upstream         *museregister.UpstreamResponse `json:"upstream,omitempty"`
+	ID               string                         `json:"id"`
+	Email            string                         `json:"email"`
+	Target           string                         `json:"target,omitempty"`
+	Proxy            string                         `json:"proxy"`
+	LoginOnly        bool                           `json:"loginOnly,omitempty"`
+	Batch            bool                           `json:"batch"`
+	Status           string                         `json:"status"`
+	Result           string                         `json:"result,omitempty"`
+	AccountID        uint64                         `json:"accountId,string,omitempty"`
+	LastStep         string                         `json:"lastStep"`
+	ErrorCode        string                         `json:"errorCode,omitempty"`
+	ErrorMessage     string                         `json:"errorMessage,omitempty"`
+	CreatedAt        time.Time                      `json:"createdAt"`
+	FinishedAt       *time.Time                     `json:"finishedAt,omitempty"`
+	Timeline         []account.MuseRecordEvent      `json:"timeline,omitempty"`
 }
 
 type RecordPage struct {
@@ -81,6 +82,15 @@ func (s *Service) trace(admin uint64, id, step string, change account.MuseRecord
 	s.writeTrace(admin, id, change)
 }
 
+func (s *Service) attachReceipt(change *account.MuseRecordUpdate, u *museregister.UpstreamResponse) {
+	if u == nil {
+		return
+	}
+	change.VerificationKind = u.Verification.Kind
+	change.UpstreamStatus = u.HTTPStatus()
+	change.EncryptedUpstream = s.sealUpstream(u)
+}
+
 func (s *Service) writeTrace(admin uint64, id string, change account.MuseRecordUpdate) {
 	if id == "" {
 		return
@@ -89,7 +99,8 @@ func (s *Service) writeTrace(admin uint64, id string, change account.MuseRecordU
 	if !ok {
 		return
 	}
-	if !knownFailure(change.ErrorCode) {
+	if change.ErrorCode != "" && !knownFailure(change.ErrorCode) {
+		change.VerificationKind = ""
 		change.ErrorCode = ""
 		change.UpstreamStatus = 0
 		change.EncryptedUpstream = ""
@@ -236,7 +247,7 @@ func (s *Service) recordView(row account.MuseRegistrationRecord) (RecordView, er
 	if err != nil {
 		return RecordView{}, err
 	}
-	v := RecordView{ID: row.ID, Email: email, Batch: row.Batch, LoginOnly: row.LoginOnly, Proxy: row.GroupName, Status: row.Status, Result: row.Result, AccountID: row.AccountID,
+	v := RecordView{ID: row.ID, VerificationKind: row.VerificationKind, Email: email, Batch: row.Batch, LoginOnly: row.LoginOnly, Proxy: row.GroupName, Status: row.Status, Result: row.Result, AccountID: row.AccountID,
 		CreatedAt: row.CreatedAt, FinishedAt: row.FinishedAt, LastStep: row.LastStep, ErrorMessage: failureMessage(row.ErrorCode, row.UpstreamStatus)}
 	if v.ErrorMessage != "" {
 		v.ErrorCode = row.ErrorCode
@@ -249,13 +260,21 @@ func (s *Service) recordView(row account.MuseRegistrationRecord) (RecordView, er
 			return RecordView{}, err
 		}
 	}
-	if row.Timeline != "" {
-		if v.ErrorCode != "" {
-			v.Upstream = s.openUpstream(row.EncryptedUpstream)
-			if code := confirmationCode(v.ErrorCode, v.Upstream); code != v.ErrorCode {
-				v.ErrorCode, v.ErrorMessage = code, failureMessage(code, row.UpstreamStatus)
+	// ListRecords omits the encrypted response; only the owner's detail
+	// carries the full receipt, whether or not the task reported an error.
+	if row.EncryptedUpstream != "" {
+		v.Upstream = s.openUpstream(row.EncryptedUpstream)
+		if v.Upstream != nil {
+			v.Upstream.RecoverVerification(v.ErrorCode)
+			if v.Upstream.Verification.Kind != "" {
+				v.VerificationKind = v.Upstream.Verification.Kind
 			}
 		}
+		if code := confirmationCode(v.ErrorCode, v.Upstream); code != v.ErrorCode {
+			v.ErrorCode, v.ErrorMessage = code, failureMessage(code, row.UpstreamStatus)
+		}
+	}
+	if row.Timeline != "" {
 		if err = json.Unmarshal([]byte(row.Timeline), &v.Timeline); err != nil {
 			return RecordView{}, err
 		}

@@ -167,6 +167,7 @@ func (s *Service) finishInterrupted(ctx context.Context, session account.AuthSes
 			if p.FollowUp != nil && !result.Existing {
 				p.Registered, p.ErrorCode = result, "followup_failed"
 			} else {
+				p.Upstream = s.openUpstream(row.EncryptedUpstream)
 				p.Result, p.Status, p.ErrorCode = result, "done", ""
 			}
 		}

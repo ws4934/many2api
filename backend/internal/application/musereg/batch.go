@@ -624,7 +624,7 @@ func (s *Service) recoverBatchChild(ctx context.Context, admin uint64, item *bat
 	default:
 		child.State = "failed"
 	}
-	if row.ErrorCode != "" || child.State == "failed" || child.State == "blocked" {
+	if row.EncryptedUpstream != "" || row.ErrorCode != "" || child.State == "failed" || child.State == "blocked" {
 		if row.ErrorCode == "muse_confirm_challenge" {
 			child.State = "blocked"
 		}

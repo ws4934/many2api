@@ -93,6 +93,7 @@ type MuseRegistrationRecord struct {
 	AccountID         uint64
 	LastStep          string
 	ErrorCode         string
+	VerificationKind  string
 	UpstreamStatus    int
 	EncryptedUpstream string
 	CreatedAt         time.Time
@@ -121,13 +122,15 @@ type MuseRecordEvent struct {
 
 // MuseRegistrationCommit identifies the record that must be saved with the account.
 type MuseRegistrationCommit struct {
-	LoginOnly bool
-	AdminID   uint64
-	TaskID    string
-	GroupID   string
-	GroupName string
-	Result    string
-	At        time.Time
+	UpstreamStatus    int
+	EncryptedUpstream string
+	LoginOnly         bool
+	AdminID           uint64
+	TaskID            string
+	GroupID           string
+	GroupName         string
+	Result            string
+	At                time.Time
 }
 
 // MuseAccessDecision restricts a pending/denied product decision to the
@@ -154,6 +157,7 @@ type MuseRecordUpdate struct {
 	AccountID         uint64
 	EncryptedTarget   string
 	ErrorCode         string
+	VerificationKind  string
 	UpstreamStatus    int
 	EncryptedUpstream string
 	ExpiresAt         time.Time
@@ -162,9 +166,11 @@ type MuseRecordUpdate struct {
 
 // MuseLoginReview binds the credential refresh to its reserved Gmail and task.
 type MuseLoginReview struct {
-	AdminID uint64
-	TaskID  string
-	VMID    string
+	UpstreamStatus    int
+	EncryptedUpstream string
+	AdminID           uint64
+	TaskID            string
+	VMID              string
 }
 
 // MuseBindingCommit is the atomic account and mailbox update following a

@@ -151,9 +151,10 @@ func (s *Service) saveSession(ctx context.Context, session accountdomain.AuthSes
 		if change.ErrorCode == "geo_blocked" && (change.Result == "waitlist" || accountdomain.MuseOutcomeForResult(change.Result) == accountdomain.MuseCheckpoint) {
 			change.ErrorCode = ""
 		}
-		if change.ErrorCode != "" {
-			change.UpstreamStatus = payload.Upstream.HTTPStatus()
-			change.EncryptedUpstream = s.sealUpstream(payload.Upstream)
+		// Granted access is already coupled to the account commit. Here
+		// persist non-grant receipts, including HTTP 200 without an error.
+		if change.ErrorCode != "" || change.Result != "" {
+			s.attachReceipt(&change, payload.Upstream)
 		}
 	}
 	if hasRecords && change.Finish && change.MailboxID != 0 {

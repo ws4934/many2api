@@ -238,6 +238,7 @@ func (r *AccountRepository) CommitMuseLogin(ctx context.Context, expected accoun
 			return err
 		}
 		return updateMuseRecord(tx, review.AdminID, review.TaskID, account.MuseRecordUpdate{
+			UpstreamStatus: review.UpstreamStatus, EncryptedUpstream: review.EncryptedUpstream,
 			Event: account.MuseRecordEvent{Step: "login_refreshed", At: now}, LoginOnly: true, Result: "success", AccountID: id,
 		})
 	})
@@ -298,6 +299,7 @@ func (r *AccountRepository) CommitMuseRegistration(ctx context.Context, value ac
 			return err
 		}
 		return updateMuseRecord(tx, commit.AdminID, commit.TaskID, account.MuseRecordUpdate{
+			UpstreamStatus: commit.UpstreamStatus, EncryptedUpstream: commit.EncryptedUpstream,
 			Event: account.MuseRecordEvent{Step: "saved", At: commit.At}, LoginOnly: commit.LoginOnly, AccountID: id, Result: commit.Result, GroupID: commit.GroupID, GroupName: commit.GroupName, Attempted: true,
 		})
 	})

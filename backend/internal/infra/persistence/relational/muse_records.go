@@ -132,12 +132,17 @@ func updateMuseRecord(tx *gorm.DB, admin uint64, id string, patch account.MuseRe
 			row.Status = "failed"
 		}
 		row.ErrorCode = patch.ErrorCode
-		if patch.ErrorCode != "" {
-			row.UpstreamStatus = patch.UpstreamStatus
-			row.EncryptedUpstream = patch.EncryptedUpstream
-		}
 	}
-	return tx.Model(&museRegistrationRecordModel{}).Where("admin_id=? AND id=? AND finished_at IS NULL", admin, id).Updates(&row).Error
+	update := tx.Model(&museRegistrationRecordModel{}).Where("admin_id=? AND id=? AND finished_at IS NULL", admin, id)
+	if patch.EncryptedUpstream != "" || patch.VerificationKind != "" || (patch.Finish && patch.ErrorCode != "") {
+		row.VerificationKind = patch.VerificationKind
+		row.UpstreamStatus = patch.UpstreamStatus
+		row.EncryptedUpstream = patch.EncryptedUpstream
+		// A later local failure must clear, not inherit, a saved grant.
+		// GORM normally skips empty fields in struct updates.
+		update = update.Select("*").Omit("id", "admin_id", "created_at")
+	}
+	return update.Updates(&row).Error
 }
 
 // Do not release an address associated with another local Muse account,

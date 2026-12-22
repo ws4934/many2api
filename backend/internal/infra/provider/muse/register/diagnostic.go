@@ -19,13 +19,16 @@ import (
 // Body and Headers are for the owning administrator's response viewer.
 // Code and Message are the legacy summary, not the source for the viewer.
 type UpstreamResponse struct {
-	Body     string `json:"body,omitempty"`
-	Headers  string `json:"headers,omitempty"`
-	Status   int    `json:"status"`
-	Format   string `json:"format"`
-	Location string `json:"location,omitempty"`
-	Code     string `json:"code,omitempty"`
-	Message  string `json:"message,omitempty"`
+	Source       string       `json:"source,omitempty"`
+	Extracted    bool         `json:"extracted,omitempty"`
+	Verification Verification `json:"verification,omitzero"`
+	Body         string       `json:"body,omitempty"`
+	Headers      string       `json:"headers,omitempty"`
+	Status       int          `json:"status"`
+	Format       string       `json:"format"`
+	Location     string       `json:"location,omitempty"`
+	Code         string       `json:"code,omitempty"`
+	Message      string       `json:"message,omitempty"`
 }
 
 var (
@@ -40,7 +43,11 @@ func (u *UpstreamResponse) Safe() *UpstreamResponse {
 	if u == nil || u.Status < 100 || u.Status > 599 {
 		return nil
 	}
-	out := &UpstreamResponse{Status: u.Status, Format: u.Format, Headers: u.Headers}
+	out := &UpstreamResponse{Status: u.Status, Format: u.Format, Headers: u.Headers, Source: u.Source}
+	if u.Format == "json" {
+		out.Extracted = u.Extracted
+		out.Verification = u.Verification
+	}
 	if pageRedirect(u.Status) {
 		out.Location = diagnosticLocation(u.Location)
 	}
@@ -133,20 +140,66 @@ func upstreamResponse(status int, body []byte) *UpstreamResponse {
 	return u.Safe()
 }
 
-// Attach only at the point that rejects a response. A later transport or
-// local storage failure must not inherit the last successful response.
+// A receipt belongs to the request that made the decision, never the
+// last arbitrary HTTP exchange or a later local storage failure.
 func (e RegistrationError) withResponse(resp *http.Response, body []byte) *RegistrationError {
-	contentType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
-	if len(body) > 0 && htmlMediaType(contentType) {
-		e.Upstream = &UpstreamResponse{Status: resp.StatusCode, Format: "html"}
-	} else {
-		e.Upstream = upstreamResponse(resp.StatusCode, body)
-	}
-	e.Upstream.Headers = responseHeaders(resp.Header)
-	if pageRedirect(resp.StatusCode) && len(resp.Header.Values("Location")) == 1 {
-		e.Upstream.Location = diagnosticLocation(resp.Header.Get("Location"))
-	}
+	return e.withReceipt(responseReceipt(resp, body))
+}
+
+func (e RegistrationError) withReceipt(u *UpstreamResponse) *RegistrationError {
+	e.Upstream = u
+	u.RecoverVerification(e.Code)
 	return &e
+}
+
+func responseReceipt(resp *http.Response, body []byte) *UpstreamResponse {
+	contentType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+	var u *UpstreamResponse
+	if len(body) > 0 && htmlMediaType(contentType) {
+		u = &UpstreamResponse{Status: resp.StatusCode, Format: "html"}
+	} else {
+		u = upstreamResponse(resp.StatusCode, body)
+	}
+	if u == nil {
+		return nil
+	}
+	u.Headers = responseHeaders(resp.Header)
+	if pageRedirect(resp.StatusCode) && len(resp.Header.Values("Location")) == 1 {
+		u.Location = diagnosticLocation(resp.Header.Get("Location"))
+	}
+	if req := resp.Request; req != nil && req.URL != nil {
+		switch req.URL.Path {
+		case "/api/auth/native/send-otp", "/api/auth/native/saved-account-otp", "/api/auth/native/confirm-otp", "/api/auth/native/select-account", "/api/auth/native/register-completion", "/access":
+			u.Source = req.Method + " " + req.URL.Path
+		}
+	}
+	return u
+}
+
+// /access may be a direct JSON response or an HTML page containing an RSC
+// object. Keep the matching object (including unknown fields) but not the page.
+func accessReceipt(resp *http.Response, body []byte, raw string) *UpstreamResponse {
+	var u *UpstreamResponse
+	if raw == "" {
+		u = responseReceipt(resp, body)
+	} else {
+		extracted := !json.Valid(unframeJSON(body))
+		if extracted {
+			body = []byte(raw)
+		}
+		u = upstreamResponse(resp.StatusCode, body)
+		u.Headers = responseHeaders(resp.Header)
+		u.Extracted = extracted
+	}
+	u.Source = "GET /access"
+	return u
+}
+
+// Older saved native challenges may still have a body without a subtype.
+func (u *UpstreamResponse) RecoverVerification(code string) {
+	if u != nil && u.Verification.Kind == "" && code == "muse_confirm_challenge" && u.Format == "json" {
+		u.Verification = nativeVerification(u.Body)
+	}
 }
 
 var (

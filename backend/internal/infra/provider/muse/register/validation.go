@@ -15,7 +15,7 @@ import (
 // A failed refresh must not leave an earlier PRODUCT or waitlist decision
 // available to the terminal record.
 func (r *Registrar) checkRegistrationAccess(ctx context.Context, reg *RegistrationState, afterTerms bool) error {
-	reg.Outcome, reg.Checkpoint = account.MuseFail, ""
+	reg.Outcome, reg.Checkpoint, reg.AccessResponse = account.MuseFail, "", nil
 	resp, body, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/access", "html_same", nil, nil)
 	if err != nil {
 		return err
@@ -23,25 +23,33 @@ func (r *Registrar) checkRegistrationAccess(ctx context.Context, reg *Registrati
 	if resp.StatusCode != http.StatusOK {
 		return regErr(http.StatusBadGateway, "muse_access_failed", "无法读取产品访问状态", false).withResponse(resp, body)
 	}
-	dest, status := parseAccessStatus(string(body))
+	dest, status, raw := parseAccessSnapshot(string(body))
+	reply := accessReceipt(resp, body, raw)
+	reg.AccessResponse = reply
+	original := dest
 	dest = strings.ToLower(strings.TrimSpace(dest))
+	valid := validAccessSnapshot(dest, status)
+	gated := isGeoBlocked(dest, status)
+	if valid || gated {
+		reply.Verification = accessVerification(original, status)
+	}
 	// A verified login can resolve explicitly to the waitlist with CCV
 	// still pending and terms unaccepted. Preserve both facts, without
 	// treating it as activation, an age check, or a reason to retry.
 	if reg.Existing && (dest == "waitlist" || dest == "waitlist_joined") &&
-		status["hasHatchAccess"] == false && validAccessSnapshot(dest, status) {
+		status["hasHatchAccess"] == false && valid {
 		check := checkpointType(dest, status)
 		if check == "" || check == "checkpoint" {
 			reg.Outcome, reg.Checkpoint = account.MuseWaitlist, check
 			return nil
 		}
 	}
-	if isGeoBlocked(dest, status) {
+	if gated {
 		reg.Outcome, reg.Checkpoint = accessOutcome(dest, status), checkpointType(dest, status)
-		return regErr(http.StatusForbidden, "geo_blocked", "账号访问受限", true).withResponse(resp, body)
+		return regErr(http.StatusForbidden, "geo_blocked", "账号访问受限", true).withReceipt(reply)
 	}
-	if !validAccessSnapshot(dest, status) {
-		return regErr(http.StatusBadGateway, "muse_access_failed", "无法确认产品访问状态", false).withResponse(resp, body)
+	if !valid {
+		return regErr(http.StatusBadGateway, "muse_access_failed", "无法确认产品访问状态", false).withReceipt(reply)
 	}
 	outcome := accessOutcome(dest, status)
 	if outcome == account.MuseCheckpoint {
@@ -53,10 +61,10 @@ func (r *Registrar) checkRegistrationAccess(ctx context.Context, reg *Registrati
 		return nil
 	}
 	if accepted, present := status["isTosAccepted"]; present && accepted != true {
-		return regErr(http.StatusBadGateway, "muse_accept_tos_failed", "服务条款状态未确认", false).withResponse(resp, body)
+		return regErr(http.StatusBadGateway, "muse_accept_tos_failed", "服务条款状态未确认", false).withReceipt(reply)
 	}
 	if outcome == account.MuseFail {
-		return regErr(http.StatusBadGateway, "muse_access_failed", "未能确认最终产品访问状态", false).withResponse(resp, body)
+		return regErr(http.StatusBadGateway, "muse_access_failed", "未能确认最终产品访问状态", false).withReceipt(reply)
 	}
 	reg.Outcome = outcome
 	return nil

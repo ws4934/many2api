@@ -7,16 +7,17 @@ import (
 )
 
 func TestNativeDecisionProjection(t *testing.T) {
-	for _, tc := range []struct{ step, body, result string }{
-		{"send-otp", `{"checkpoint":{"type":"verify"}}`, "checkpoint"},
-		{"send-otp", `{"registration_state":"blocked"}`, "blocked"},
-		{"confirm-otp", `{"challenge":"verify"}`, "checkpoint"},
-		{"confirm-otp", `{"error":{"code":"DENIED"}}`, "blocked"},
-		{"register-completion", `{"challenge":{"type":"verify"}}`, "checkpoint"},
-		{"register-completion", `{"registration_state":"rejected"}`, "blocked"},
-		{"confirm-otp", `not-json`, "failed"},
+	for _, tc := range []struct{ step, body, result, kind string }{
+		{"send-otp", `{"checkpoint":{"type":"verify"}}`, "checkpoint", "unknown"},
+		{"send-otp", `{"registration_state":"blocked"}`, "blocked", ""},
+		{"confirm-otp", `{"challenge":"verify"}`, "checkpoint", "unknown"},
+		{"confirm-otp", `{"challenge":{"type":"sms_verification"}}`, "checkpoint", "sms"},
+		{"confirm-otp", `{"error":{"code":"DENIED"}}`, "blocked", ""},
+		{"register-completion", `{"challenge":{"type":"verify"}}`, "checkpoint", "unknown"},
+		{"register-completion", `{"registration_state":"rejected"}`, "blocked", ""},
+		{"confirm-otp", `not-json`, "failed", ""},
 	} {
-		t.Run(tc.step+"/"+tc.result, func(t *testing.T) {
+		t.Run(tc.step+"/"+tc.result+"/"+tc.kind, func(t *testing.T) {
 			s, changes := registrationFixtureWithOverride(t, "main_app", func(w http.ResponseWriter, r *http.Request) bool {
 				if r.URL.Path != "/api/auth/native/"+tc.step {
 					return false
@@ -49,6 +50,12 @@ func TestNativeDecisionProjection(t *testing.T) {
 			}
 			switch tc.result {
 			case "checkpoint":
+				if rec.Upstream == nil || rec.VerificationKind != tc.kind || item.Upstream == nil || rec.VerificationKind != item.Upstream.Verification.Kind {
+					t.Fatal("native verification details missing", rec.ErrorCode, rec.VerificationKind)
+				}
+				if rec.Upstream.Source != "POST /api/auth/native/"+tc.step {
+					t.Fatal("missing verification source", rec.Upstream.Source)
+				}
 				if stats.Totals.Checkpoints != 1 || batch.WaitingAccess != 1 || rows[0].LastError != "checkpoint" {
 					t.Fatal(stats.Totals, batch, rows)
 				}

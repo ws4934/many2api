@@ -175,6 +175,8 @@ type RegistrationState struct {
 
 	Progress   func(string) `json:"-"`
 	Checkpoint string       `json:"-"`
+	// Only the final /access decision may be attached to a completed task.
+	AccessResponse *UpstreamResponse `json:"-"`
 	// Captured during confirmation, never inferred from a later login or rebind.
 	Outcome            accountdomain.MuseOutcome `json:"-"`
 	OTPSendAttempted   bool                      `json:"-"`

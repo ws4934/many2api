@@ -50,6 +50,13 @@ func extractJSONObject(text string, start int) string {
 // parseAccessStatus parses resolvedDestination and the nested status object
 // from the /access RSC HTML.
 func parseAccessStatus(html string) (string, map[string]any) {
+	dest, status, _ := parseAccessSnapshot(html)
+	return dest, status
+}
+
+// Keep the exact object that supplied the decision. A second status object
+// on a different component of the page is not evidence for this account.
+func parseAccessSnapshot(html string) (string, map[string]any, string) {
 	text := html
 	m := resolvedDestRe.FindStringSubmatchIndex(text)
 	if m == nil {
@@ -57,22 +64,23 @@ func parseAccessStatus(html string) (string, map[string]any) {
 		m = resolvedDestRe.FindStringSubmatchIndex(text)
 	}
 	if len(m) < 4 {
-		return "", nil
+		return "", nil, ""
 	}
 	// Only pair a destination with the status of the same object. A later
 	// component in the HTML can have an unrelated "status" object.
 	start := enclosingObjectStart(text, m[0])
 	if start < 0 {
-		return "", nil
+		return "", nil, ""
 	}
 	var snapshot struct {
 		Destination string         `json:"resolvedDestination"`
 		Status      map[string]any `json:"status"`
 	}
-	if json.Unmarshal([]byte(extractJSONObject(text, start)), &snapshot) != nil || snapshot.Destination != text[m[2]:m[3]] {
-		return "", nil
+	raw := extractJSONObject(text, start)
+	if json.Unmarshal([]byte(raw), &snapshot) != nil || snapshot.Destination != text[m[2]:m[3]] {
+		return "", nil, ""
 	}
-	return snapshot.Destination, snapshot.Status
+	return snapshot.Destination, snapshot.Status, raw
 }
 
 // Walk backwards across complete nested siblings (including status itself
@@ -150,19 +158,14 @@ func boolField(m map[string]any, key string) bool {
 	return v
 }
 
-// Do not label an unspecified checkpoint as a face check.
+// Keep the established result buckets independent of diagnostic subtypes.
 func checkpointType(destination string, status map[string]any) string {
-	dest := strings.ToLower(strings.TrimSpace(destination))
-	challenge := strings.ToLower(strings.TrimSpace(strField(status, "checkpointType")))
-	switch {
-	case dest == "face_verification" || dest == "face_check" || challenge == "face" || challenge == "face_verification" || boolField(status, "isFaceVerificationRequired"):
-		return "face"
-	case dest == "age" || dest == "age_gate" || dest == "age_verification" || challenge == "age" || boolField(status, "isAgeGated"):
-		return "age"
-	case dest == "checkpoint" || dest == "ccv" || strings.EqualFold(strings.TrimSpace(strField(status, "ccvStatus")), "ccv_required") || strings.EqualFold(strings.TrimSpace(strField(status, "ccvStatus")), "required"):
+	switch kind := accessVerification(destination, status).Kind; kind {
+	case "age", "face", "":
+		return kind
+	default:
 		return "checkpoint"
 	}
-	return ""
 }
 
 // A cookie or a local account alone is not evidence of product access.
