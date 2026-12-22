@@ -282,6 +282,10 @@ func (r *Registrar) FinishLogin(ctx context.Context, reg *RegistrationState, log
 	reply, err := r.verifiedWorkspace(ctx, reg, "")
 	if err != nil {
 		reg.Outcome = accountdomain.MuseFail
+		var problem *RegistrationError
+		if errors.As(err, &problem) && strings.HasPrefix(problem.Code, "muse_workspace_") {
+			return nil, err
+		}
 		return nil, regErr(http.StatusBadGateway, "muse_login_session_failed", "无法验证登录会话，保留原凭据", false).withCause(err)
 	}
 	if useWorkspace {

@@ -99,7 +99,7 @@ func (s *Service) checkAccess(ctx context.Context, session account.AuthSession, 
 	progress := s.batchProgress(session.AdminID, p.RecordID)
 	defer progress.flush()
 	p.Reg.Progress = func(step string) {
-		if login && eventLabels[step] != "" {
+		if (login || step == "workspace_rechecking") && eventLabels[step] != "" {
 			p.Events = append(p.Events, sessionEvent{State: step, At: s.now()})
 		}
 		progress.step(step)

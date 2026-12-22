@@ -138,31 +138,6 @@ func validAccessSnapshot(dest string, status map[string]any) bool {
 	}
 }
 
-type workspaceSnapshot struct {
-	id, name, endpoint string
-	receipt            *UpstreamResponse
-}
-
-func (r *Registrar) readWorkspace(ctx context.Context, reg *RegistrationState) (workspaceSnapshot, error) {
-	resp, data, err := r.do(ctx, reg, http.MethodGet, r.siteURL+"/api/session?vm_state=live", "get_json", nil, nil)
-	if err != nil {
-		return workspaceSnapshot{}, err
-	}
-	info := r.jsonBody(data)
-	id := strField(info, "vm_id")
-	if resp.StatusCode != http.StatusOK || !validResponse(info) || strField(info, "status") != "assigned" ||
-		strings.TrimSpace(id) == "" || strings.EqualFold(strings.TrimSpace(strField(info, "vm_state")), "disabled") ||
-		info["hasHatchAccess"] == false || nativeDecision(info) != nil {
-		return workspaceSnapshot{}, regErr(http.StatusBadGateway, "muse_session_failed", "未能确认工作区会话", false).withResponse(resp, data)
-	}
-	return workspaceSnapshot{
-		id:       id,
-		name:     strings.TrimSpace(strField(info, "vm_name")),
-		endpoint: strings.TrimSpace(strField(info, "endpoint_url")),
-		receipt:  responseReceipt(resp, data),
-	}, nil
-}
-
 func (r *Registrar) verifiedWorkspace(ctx context.Context, reg *RegistrationState, expectedID string) (*UpstreamResponse, error) {
 	w, err := r.readWorkspace(ctx, reg)
 	if err != nil {
