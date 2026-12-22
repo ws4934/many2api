@@ -21,13 +21,14 @@ const responseFormats = ["json", "html", "text", "empty", "large", "other"] as c
 export type MuseDiagnostic = {
   phases?: ConnectionPhase[];
   errorCode?: string;
-  upstream?: { status: number; format: typeof responseFormats[number]; code?: string; message?: string; location?: string };
+  upstream?: { status: number; format: typeof responseFormats[number]; body?: string; headers?: string; code?: string; message?: string; location?: string };
 };
 const diagnosticFields = {
   phases: isOptional(isConnectionPhases),
   errorCode: isOptional(isString),
   upstream: isOptional(hasShape({
     status: (v) => typeof v === "number" && Number.isInteger(v) && v >= 100 && v < 600,
+    body: isOptional(isString), headers: isOptional(isString),
     format: isOneOf(...responseFormats), code: isOptional(isString), message: isOptional(isString), location: isOptional(isString),
   })),
 };
