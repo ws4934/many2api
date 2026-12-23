@@ -129,3 +129,39 @@ func TestProtocolScopedVideoLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestEngineDiscoversNewSubscriptionActionID(t *testing.T) {
+	const newAction = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	var usageCalls, settingsCalls, scriptCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			usageCalls.Add(1)
+			if r.Header.Get("Next-Action") != newAction {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			w.Header().Set("Content-Type", "text/x-component")
+			fmt.Fprintln(w, `1:{"success":true,"subscription":{"usage":{"percentUsed":25,"resetsAt":1798404600}}}`)
+		case "/settings":
+			settingsCalls.Add(1)
+			fmt.Fprint(w, `<html><script src="/chunk.js"></script></html>`)
+		case "/chunk.js":
+			scriptCalls.Add(1)
+			fmt.Fprintf(w, `createServerReference("%s",b.callServer,void 0,b.findSourceMapURL,"fetchSubscriptionAction")`, newAction)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	a, c, _ := newTestAdapter(t, &fakeEngine{})
+	a.UpdateConfig(Config{})
+	a.sessionURL = server.URL + "/api/session"
+	got, err := a.SyncQuota(t.Context(), c)
+	if err != nil || len(got.Windows) != 1 || got.Windows[0].UsagePercent != 25 || usageCalls.Load() != 2 || settingsCalls.Load() != 1 || scriptCalls.Load() != 1 {
+		t.Fatalf("discovery result=%+v err=%v usage=%d settings=%d scripts=%d", got, err, usageCalls.Load(), settingsCalls.Load(), scriptCalls.Load())
+	}
+	if _, err := a.SyncQuota(t.Context(), c); err != nil || usageCalls.Load() != 3 || settingsCalls.Load() != 1 {
+		t.Fatalf("cached action was not reused: err=%v usage=%d settings=%d", err, usageCalls.Load(), settingsCalls.Load())
+	}
+}

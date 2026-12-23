@@ -50,6 +50,20 @@ type RequestScopedError interface {
 	RequestScopedFailure() bool
 }
 
+// ReauthRequiredError marks a credential that cannot be recovered by an
+// automatic refresh and needs an explicit user reauthorization/verification.
+type ReauthRequiredError interface {
+	error
+	ReauthRequired() bool
+}
+
+// IsReauthRequired reports whether a provider explicitly requires user
+// reauthorization or verification.
+func IsReauthRequired(err error) bool {
+	var reauth ReauthRequiredError
+	return errors.As(err, &reauth) && reauth.ReauthRequired()
+}
+
 // PublicMessageError exposes a deliberately sanitized message that may cross
 // the public API boundary. Provider errors must opt in; arbitrary Error()
 // strings can contain upstream response bodies, tokens, cookies, or request

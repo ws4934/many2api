@@ -35,6 +35,7 @@ func (e *museError) Unwrap() error              { return e.cause }
 func (e *museError) HTTPStatusCode() int        { return e.status }
 func (e *museError) RequestScopedFailure() bool { return e.requestScoped }
 func (e *museError) PublicErrorMessage() string { return e.message }
+func (e *museError) ReauthRequired() bool       { return e.code == "muse_checkpoint_required" }
 
 // Is lets a rejected session match provider.ErrUnauthorized.
 func (e *museError) Is(target error) bool {

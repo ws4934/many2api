@@ -19,16 +19,37 @@ type quotaHTTPError int
 func (e quotaHTTPError) HTTPStatusCode() int { return int(e) }
 func (e quotaHTTPError) Error() string       { return http.StatusText(int(e)) }
 
+type reauthQuotaError struct{}
+
+func (reauthQuotaError) Error() string { return "Muse 账号需要完成网页安全验证" }
+func (reauthQuotaError) PublicErrorMessage() string {
+	return "Muse 账号需要完成网页安全验证"
+}
+func (reauthQuotaError) ReauthRequired() bool { return true }
+
 type rejectedQuotaAdapter struct {
 	snapshotQuotaAdapter
-	refresh credentialRefreshAdapter
-	status  int
-	reads   int
-	onRead  func()
+	refresh  credentialRefreshAdapter
+	provider account.Provider
+	reauth   bool
+	status   int
+	reads    int
+	onRead   func()
+}
+
+func (a *rejectedQuotaAdapter) Provider() account.Provider {
+	if a.provider != "" {
+		return a.provider
+	}
+	return account.ProviderChatGPT
 }
 
 func (a *rejectedQuotaAdapter) Definition() provider.Definition {
 	d := a.snapshotQuotaAdapter.Definition()
+	if a.provider != "" {
+		d.Provider = a.provider
+		d.ModelNamespace = a.provider.ModelNamespace()
+	}
 	d.Credential.Refresh = true
 	return d
 }
@@ -39,6 +60,9 @@ func (a *rejectedQuotaAdapter) SyncQuota(ctx context.Context, c account.Credenti
 	a.reads++
 	if a.onRead != nil {
 		a.onRead()
+	}
+	if a.reauth {
+		return provider.QuotaSnapshot{}, reauthQuotaError{}
 	}
 	if c.EncryptedAccessToken == "old" {
 		return provider.QuotaSnapshot{}, quotaHTTPError(a.status)
@@ -105,6 +129,27 @@ func TestChatGPTQuotaRejectsOnlyConfirmedCredentialPair(t *testing.T) {
 				t.Fatal("renewed read not stored", syncErr)
 			}
 		})
+	}
+}
+
+func TestMuseCheckpointQuotaMarksAccountReauthRequired(t *testing.T) {
+	ctx := t.Context()
+	base, _, _ := newCredentialRefreshTestService(t, time.Now())
+	c, _, err := base.accounts.UpsertByIdentity(ctx, account.Credential{Provider: account.ProviderMuse, AuthType: account.AuthTypeOAuth, Enabled: true, AuthStatus: account.AuthStatusActive, Name: "muse-quota", SourceKey: "muse-quota", EncryptedAccessToken: "cookie", EncryptedRefreshToken: "cookie"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &rejectedQuotaAdapter{provider: account.ProviderMuse, reauth: true}
+	s := NewService(base.accounts, nil, nil, nil, provider.NewRegistry(a), nil, nil)
+	if _, err := s.RefreshQuota(ctx, c.ID); err == nil {
+		t.Fatal("checkpoint quota error was ignored")
+	}
+	stored, err := s.accounts.Get(ctx, c.ID)
+	if err != nil || stored.AuthStatus != account.AuthStatusReauthRequired || stored.LastError != "Muse 账号需要完成网页安全验证" {
+		t.Fatalf("account not marked reauth: %#v err=%v", stored, err)
+	}
+	if _, err := s.RefreshQuota(ctx, c.ID); !errors.Is(err, account.ErrReauthRequired) || a.reads != 1 {
+		t.Fatalf("checkpoint account retried upstream: reads=%d err=%v", a.reads, err)
 	}
 }
 

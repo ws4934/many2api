@@ -139,7 +139,13 @@ func protocolStatus(status int, kind mediaKind, body []byte) error {
 		return &museError{status: 503, code: "rate_limited", message: "Muse 请求过于频繁，请稍后重试"}
 	}
 	// A VM or gateway rejection is not a rejection of the login cookie.
-	return fmt.Errorf("Muse 协议请求失败 (HTTP %d)", status)
+	return &protocolHTTPError{status: status}
+}
+
+type protocolHTTPError struct{ status int }
+
+func (e *protocolHTTPError) Error() string {
+	return fmt.Sprintf("Muse 协议请求失败 (HTTP %d)", e.status)
 }
 
 // siteSession is scoped to one HTTPS operation. Only the VM bootstrap

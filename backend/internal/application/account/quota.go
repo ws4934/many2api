@@ -200,6 +200,26 @@ func (s *Service) syncQuotaSnapshot(ctx context.Context, adapter provider.QuotaA
 	return adapter.SyncQuota(ctx, current)
 }
 
+func (s *Service) markQuotaCredentialRejected(ctx context.Context, value accountdomain.Credential, err error) error {
+	if provider.IsReauthRequired(err) {
+		reason := "账号需要重新授权或完成验证"
+		if message, ok := provider.ErrorPublicMessage(err); ok {
+			reason = message
+		}
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialStateWriteTimeout)
+		defer cancel()
+		if markErr := s.MarkReauthRequired(writeCtx, value.ID, reason); markErr != nil {
+			s.logger.Error("account_reauth_required_write_failed", "account_id", value.ID, "provider", value.Provider, "error", markErr)
+			return markErr
+		}
+		return nil
+	}
+	if errors.Is(err, provider.ErrUnauthorized) {
+		return s.markSSOCredentialRejected(ctx, value, ssoRejectedReason(value, err))
+	}
+	return nil
+}
+
 func (s *Service) refreshQuota(ctx context.Context, id uint64) (result quotaRefreshResult, err error) {
 	startedAt := time.Now()
 	stage := "load_account"
@@ -226,8 +246,8 @@ func (s *Service) refreshQuota(ctx context.Context, id uint64) (result quotaRefr
 	stage = "upstream"
 	snapshot, err := s.syncQuotaSnapshot(ctx, adapter, value)
 	if err != nil {
-		if errors.Is(err, provider.ErrUnauthorized) {
-			err = errors.Join(err, s.markSSOCredentialRejected(ctx, value, ssoRejectedReason(value, err)))
+		if errors.Is(err, provider.ErrUnauthorized) || provider.IsReauthRequired(err) {
+			err = errors.Join(err, s.markQuotaCredentialRejected(ctx, value, err))
 		}
 		return quotaRefreshResult{}, err
 	}
@@ -453,8 +473,8 @@ func (s *Service) refreshQuotaGroup(ctx context.Context, id uint64, group string
 	}
 	snapshot, err := adapter.SyncQuotaGroup(ctx, value, group)
 	if err != nil {
-		if errors.Is(err, provider.ErrUnauthorized) {
-			err = errors.Join(err, s.markSSOCredentialRejected(ctx, value, ssoRejectedReason(value, err)))
+		if errors.Is(err, provider.ErrUnauthorized) || provider.IsReauthRequired(err) {
+			err = errors.Join(err, s.markQuotaCredentialRejected(ctx, value, err))
 		}
 		return quotaRefreshResult{}, err
 	}
@@ -513,8 +533,8 @@ func (s *Service) refreshQuotaMode(ctx context.Context, id uint64, mode string) 
 		syncedAt = s.now()
 	}
 	if err != nil {
-		if errors.Is(err, provider.ErrUnauthorized) {
-			err = errors.Join(err, s.markSSOCredentialRejected(ctx, value, ssoRejectedReason(value, err)))
+		if errors.Is(err, provider.ErrUnauthorized) || provider.IsReauthRequired(err) {
+			err = errors.Join(err, s.markQuotaCredentialRejected(ctx, value, err))
 		}
 		return quotaRefreshResult{}, err
 	}
