@@ -156,7 +156,7 @@ func (e protocolEngine) openSite(ctx context.Context, s session) (*siteSession, 
 			return nil, err
 		}
 	}
-	return &siteSession{session: s, base: e.siteURL, ua: cmp.Or(s.lease.UserAgent, s.Identity.userAgent(defaultChromeVersion)), jar: s.Cookies}, nil
+	return &siteSession{session: s, base: e.siteURL, ua: cmp.Or(s.lease.UserAgent, s.Identity.userAgent(s.Identity.versionFor(defaultChromeVersion))), jar: s.Cookies}, nil
 }
 
 func (s *siteSession) commit(ctx context.Context) error {

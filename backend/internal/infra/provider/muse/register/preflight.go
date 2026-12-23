@@ -88,7 +88,8 @@ func (r *Registrar) checkProxy(ctx context.Context, reg *RegistrationState, step
 	check, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	// Resolve the actual task lease, not the proxy library's test identity.
-	ua := r.identity(reg).userAgent(r.chromeVersion())
+	identity := r.identity(reg)
+	ua := identity.userAgent(identity.versionFor(r.chromeVersion()))
 	lease, err := r.acquire(infraegress.WithUserAgent(check, ua), reg)
 	var result egress.ProfileProbe
 	if err == nil {

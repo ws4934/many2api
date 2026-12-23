@@ -135,7 +135,7 @@ func (s *Service) startRegistration(ctx context.Context, adminID uint64, input S
 		}
 		snapshot := snapshotCredential(account)
 		expected = &snapshot
-		input.IdentityKey = state["browser"]
+		input.IdentityKey = museregister.AccountBrowserIdentity(entry.AccountID, state["browser"])
 		// Resolve the account default before creating the record so that
 		// the initial label, the worker and all later steps agree.
 		if input.ReviewLogin && proxy.GroupID == "direct" {

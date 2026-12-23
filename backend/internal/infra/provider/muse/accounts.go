@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"math/rand/v2"
 	"net/http"
 	"slices"
 	"strings"
@@ -279,11 +278,17 @@ func (a *Adapter) PrepareImportedCredential(ctx context.Context, seed provider.C
 	pending := a.pendingCredential(ctx, seed.SourceKey)
 	identity, ok := identityByKey(seed.State[stateBrowser])
 	switch {
+	case ok && isLegacyIdentityKey(identity.Key):
+		key := fmt.Sprintf("muse-import:%s:%s", seed.SourceKey, seed.Email)
+		if pending.ID != 0 {
+			key = fmt.Sprintf("muse-account:%d:%s", pending.ID, identity.Key)
+		}
+		identity = derivedBrowserIdentity(key)
 	case ok:
 	case pending.ID != 0:
 		identity = a.identityOf(pending)
 	default:
-		identity = browserIdentities[rand.IntN(len(browserIdentities))]
+		identity = newBrowserIdentity()
 	}
 	if seed.State == nil {
 		seed.State = map[string]string{}
@@ -524,7 +529,8 @@ func (a *Adapter) keepRotation(ctx context.Context, credential *account.Credenti
 // gone: the cookies must be imported again. A cloud VM that is not running is
 // woken, so the next request does not wait for it.
 func (a *Adapter) renewSession(ctx context.Context, credential account.Credential, identity browserIdentity, jar []cookie) (sessionInfo, []cookie, time.Time, error) {
-	userAgent := identity.userAgent(defaultChromeVersion)
+	version := identity.versionFor(defaultChromeVersion)
+	userAgent := identity.userAgent(version)
 	lease, err := a.acquireAccount(infraegress.WithUserAgent(ctx, userAgent), credential)
 	if err != nil {
 		return sessionInfo{}, nil, time.Time{}, err
@@ -670,7 +676,7 @@ func siteRequest(ctx context.Context, identity browserIdentity, userAgent, metho
 	request.Header.Set("Sec-Fetch-Site", "same-origin")
 	request.Header.Set("Sec-Fetch-Mode", "cors")
 	request.Header.Set("Sec-Fetch-Dest", "empty")
-	for name, value := range identity.clientHints(defaultChromeVersion) {
+	for name, value := range identity.clientHints(identity.versionFor(defaultChromeVersion)) {
 		request.Header.Set(name, value)
 	}
 	request.Header.Set("Cookie", cookieHeader(jar))

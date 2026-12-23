@@ -370,9 +370,9 @@ func (r *Registrar) NewRegistration(sessionID, identityKey, lang, region string,
 
 func (r *Registrar) newState(sessionID, identityKey, lang, region string, egressNodeID uint64) *RegistrationState {
 	if identityKey == "" {
-		identityKey = browserIdentities[rand.IntN(len(browserIdentities))].Key
+		identityKey = newBrowserIdentity().Key
 	} else if _, ok := identityByKey(identityKey); !ok {
-		identityKey = browserIdentities[rand.IntN(len(browserIdentities))].Key
+		identityKey = newBrowserIdentity().Key
 	}
 	if sessionID == "" {
 		sessionID = uuid.NewString()
@@ -445,7 +445,7 @@ func (r *Registrar) acquire(ctx context.Context, reg *RegistrationState) (*infra
 func (r *Registrar) do(ctx context.Context, reg *RegistrationState, method, target, kind string, body []byte, extra map[string]string) (*http.Response, []byte, error) {
 	telemetry := kind == "caa" || kind == "falco"
 	identity := r.identity(reg)
-	version := r.chromeVersion()
+	version := identity.versionFor(r.chromeVersion())
 	ua := identity.userAgent(version)
 	lease, err := r.acquire(infraegress.WithUserAgent(ctx, ua), reg)
 	if err != nil {

@@ -207,12 +207,18 @@ func (a *Adapter) identityOf(credential account.Credential) browserIdentity {
 			var state map[string]string
 			if json.Unmarshal([]byte(raw), &state) == nil {
 				if identity, ok := identityByKey(state[stateBrowser]); ok {
+					if isLegacyIdentityKey(identity.Key) && credential.ID != 0 {
+						return derivedBrowserIdentity(fmt.Sprintf("muse-account:%d:%s", credential.ID, identity.Key))
+					}
 					return identity
 				}
 			}
 		}
 	}
-	return browserIdentities[credential.ID%uint64(len(browserIdentities))]
+	if credential.ID != 0 {
+		return derivedBrowserIdentity(fmt.Sprintf("muse-account:%d", credential.ID))
+	}
+	return derivedBrowserIdentity("muse-account:0")
 }
 
 // jar decrypts a stored cookie jar.

@@ -40,7 +40,7 @@ func (r *Registrar) NewRebindState(credential accountdomain.Credential, cipher *
 	if sessionID == "" {
 		sessionID = fmt.Sprintf("rebind-%d", credential.ID)
 	}
-	state := r.newState(sessionID, identityKey, lang, region, egressNodeID)
+	state := r.newState(sessionID, AccountBrowserIdentity(credential.ID, identityKey), lang, region, egressNodeID)
 	if egressNodeID == 0 && credential.EgressNodeID != 0 {
 		state.EgressNodeID = credential.EgressNodeID
 	}

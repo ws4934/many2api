@@ -217,7 +217,7 @@ func TestAccountKeepsItsBrowserIdentity(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("imported identity = %q, err = %v", seed.State[stateBrowser], err)
 	}
-	if gotAgent != identity.userAgent(defaultChromeVersion) || gotPlatform != `"`+identity.uaPlatform+`"` {
+	if gotAgent != identity.userAgent(identity.versionFor(defaultChromeVersion)) || gotPlatform != `"`+identity.uaPlatform+`"` {
 		t.Fatalf("renewal sent %q / %s for %s", gotAgent, gotPlatform, identity.Key)
 	}
 	exported, err := adapter.MarshalCredentials([]provider.CredentialSeed{seed})
@@ -238,19 +238,20 @@ func TestAccountKeepsItsBrowserIdentity(t *testing.T) {
 	}
 	credential.EncryptedState, _ = adapter.cipher.Encrypt(`{"browser":"` + other.Key + `"}`)
 	reimported := mustPrepare(t, adapter, infraegress.WithExistingAccount(ctx, credential), provider.CredentialSeed{SourceKey: "muse:x", RefreshToken: jarJSON(testJar)})
-	if reimported.State[stateBrowser] != other.Key {
-		t.Fatalf("re-import identity = %q, want the stored %q", reimported.State[stateBrowser], other.Key)
+	wantIdentity := derivedBrowserIdentity(fmt.Sprintf("muse-account:%d:%s", credential.ID, other.Key))
+	if reimported.State[stateBrowser] != wantIdentity.Key {
+		t.Fatalf("re-import identity = %q, want %q", reimported.State[stateBrowser], wantIdentity.Key)
 	}
 	if _, err := adapter.ForwardResponse(ctx, provider.ResponseResourceRequest{Credential: credential, Method: http.MethodPost, Path: "/responses", Model: modelChat, Operation: conversation.OperationResponses, Body: []byte(`{"input":"hi"}`)}); err != nil {
 		t.Fatal(err)
 	}
-	if got := fake.sessions[len(fake.sessions)-1]; got.Identity.Key != other.Key || got.Timezone != usTimezones[credential.ID%uint64(len(usTimezones))] {
+	if got := fake.sessions[len(fake.sessions)-1]; got.Identity.Key != wantIdentity.Key || got.Timezone != usTimezones[credential.ID%uint64(len(usTimezones))] {
 		t.Fatalf("browser session identity = %q, timezone = %q", got.Identity.Key, got.Timezone)
 	}
-	// An account stored without an identity still keeps a stable one.
+	// An account stored without an identity gets a stable account-derived one.
 	credential.EncryptedState = ""
 	fallback := adapter.identityOf(credential)
-	if fallback != browserIdentities[credential.ID%uint64(len(browserIdentities))] || fallback.Key == "" {
+	if fallback.Key != derivedBrowserIdentity(fmt.Sprintf("muse-account:%d", credential.ID)).Key || fallback.Key == "" {
 		t.Fatal("account without stored identity got none")
 	}
 }

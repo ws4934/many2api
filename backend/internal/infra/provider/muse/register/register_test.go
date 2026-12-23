@@ -337,3 +337,18 @@ func TestActivationWithStaleWaitlistNeedsTerms(t *testing.T) {
 		t.Fatal("accepted activation with stale waitlistStatus was not pending workspace")
 	}
 }
+
+func TestNewRegistrationUsesUniqueBrowserIdentity(t *testing.T) {
+	r := &Registrar{}
+	first := r.NewRegistration("one", "", "", "", TaskProxy{})
+	second := r.NewRegistration("two", "", "", "", TaskProxy{})
+	if first.IdentityKey == "" || second.IdentityKey == "" || first.IdentityKey == second.IdentityKey {
+		t.Fatalf("identities are not unique: %q %q", first.IdentityKey, second.IdentityKey)
+	}
+	if _, ok := identityByKey(first.IdentityKey); !ok {
+		t.Fatalf("generated identity is not parseable: %q", first.IdentityKey)
+	}
+	if first.IdentityKey == "windows-10" || first.IdentityKey == "macos-arm" {
+		t.Fatalf("new registration got a legacy shared identity: %q", first.IdentityKey)
+	}
+}

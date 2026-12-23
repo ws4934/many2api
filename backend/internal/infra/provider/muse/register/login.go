@@ -16,7 +16,7 @@ import (
 // NewLoginState prepares a fresh email-OTP login session for an existing local
 // account, reusing its browser identity and egress affinity.
 func (r *Registrar) NewLoginState(accountID uint64, identityKey, lang, region string, egressNodeID uint64, sessionID string) *RegistrationState {
-	state := r.newState(sessionID, identityKey, lang, region, egressNodeID)
+	state := r.newState(sessionID, AccountBrowserIdentity(accountID, identityKey), lang, region, egressNodeID)
 	state.RebindAccountID = accountID
 	return state
 }
@@ -316,7 +316,7 @@ func (r *Registrar) NewAccountState(credential accountdomain.Credential, cipher 
 	if sessionID == "" {
 		sessionID = fmt.Sprintf("account-%d", credential.ID)
 	}
-	state := r.newState(sessionID, identityKey, lang, region, egressNodeID)
+	state := r.newState(sessionID, AccountBrowserIdentity(credential.ID, identityKey), lang, region, egressNodeID)
 	if egressNodeID == 0 && credential.EgressNodeID != 0 {
 		state.EgressNodeID = credential.EgressNodeID
 	}

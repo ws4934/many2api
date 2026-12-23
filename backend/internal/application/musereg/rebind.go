@@ -372,6 +372,9 @@ func (s *Service) saveBinding(ctx context.Context, expected accountdomain.Creden
 		state = map[string]string{}
 	}
 	rememberLoginRoute(state, reg)
+	if reg != nil && strings.TrimSpace(reg.IdentityKey) != "" {
+		state["browser"] = reg.IdentityKey
+	}
 	state["bound_email"] = commit.NewEmail
 	if state["frl_access_token"] == "" {
 		state["frl_access_token"] = reg.FrlAccessToken
