@@ -37,7 +37,7 @@ jobs:
 
       - name: Test backend
         working-directory: backend
-        run: go test ./...
+        run: go test -p 1 ./...
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
