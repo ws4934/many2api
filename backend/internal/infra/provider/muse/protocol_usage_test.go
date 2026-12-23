@@ -69,6 +69,17 @@ func TestEngineSwitchAndQuotaSync(t *testing.T) {
 	}
 }
 
+func TestDecodeSubscriptionSessionRecovery(t *testing.T) {
+	auth := []byte(`1:{"success":false,"subscription":null,"sessionRecovery":{"scope":"hatch","reason":"authentication"},"error":"expired"}`)
+	if _, err := decodeSubscription(auth); !errors.Is(err, errLoggedOut) {
+		t.Fatalf("authentication recovery = %v", err)
+	}
+	checkpoint := []byte(`1:{"success":false,"subscription":null,"sessionRecovery":{"scope":"hatch","reason":"checkpoint"},"error":"checkpoint"}`)
+	if _, err := decodeSubscription(checkpoint); err == nil || !strings.Contains(err.Error(), "网页安全验证") {
+		t.Fatalf("checkpoint recovery = %v", err)
+	}
+}
+
 func TestDecodeSubscription(t *testing.T) {
 	for _, invalid := range []string{
 		"<html>fallback</html>",

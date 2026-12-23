@@ -118,7 +118,11 @@ func (h *Handler) writeServiceError(c *gin.Context, code string, err error, fall
 	case errors.Is(err, accountapp.ErrWebAccountScriptBusy):
 		response.Error(c, http.StatusConflict, "webAccountScriptBusy", err.Error())
 	default:
-		response.Error(c, fallbackStatus, code, fallbackMessage)
+		message := fallbackMessage
+		if public, ok := provider.ErrorPublicMessage(err); ok {
+			message = public
+		}
+		response.Error(c, fallbackStatus, code, message)
 	}
 }
 

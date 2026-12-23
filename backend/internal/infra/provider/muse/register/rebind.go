@@ -1,6 +1,7 @@
 package register
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,6 +50,31 @@ func (r *Registrar) NewRebindState(credential accountdomain.Credential, cipher *
 	state.Email = credential.Email
 	state.RebindAccountID = credential.ID
 	return state, nil
+}
+
+// RefreshMuseSession re-bootstraps the first-party Muse login session from
+// the saved frl_access_token after an Accounts Center mutation. Some Muse
+// deployments invalidate the old hatch_sess when the account email changes.
+func (r *Registrar) RefreshMuseSession(ctx context.Context, reg *RegistrationState, log func(string)) error {
+	if reg == nil || strings.TrimSpace(reg.FrlAccessToken) == "" {
+		return errors.New("缺少 frl_access_token，无法刷新 Muse 会话")
+	}
+	saved := reg.Cookies
+	// Match the reference client: bootstrap from a clean jar so an expired
+	// hatch_sess cannot shadow the newly minted first-party session.
+	reg.Cookies = nil
+	if err := r.bootstrapSession(ctx, reg, log); err != nil {
+		reg.Cookies = saved
+		return err
+	}
+	if strings.TrimSpace(cookieValue(museCookies(reg.Cookies), cookieSession)) == "" {
+		// Some bootstrap responses only refresh non-session cookies. Keep
+		// the old jar rather than dropping a still-valid hatch_sess.
+		for _, c := range saved {
+			reg.Cookies = upsertRegistrationCookie(reg.Cookies, c)
+		}
+	}
+	return nil
 }
 
 // MuseSession returns only the Muse-domain jar. Never mix Accounts Center

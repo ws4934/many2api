@@ -50,12 +50,12 @@ type Adapter struct {
 	accountProxy func(context.Context, account.Credential) (string, string, error)
 	// sessionURL renews the session cookie and wakeURL starts the cloud VM;
 	// fields for tests.
-	sessionURL, wakeURL, gatewayURL string
+	sessionURL, wakeURL, gatewayURL, bootstrapURL string
 }
 
 // NewAdapter builds the Muse adapter. fetchRemote nil accepts only data URI inputs.
 func NewAdapter(cfg Config, egress *infraegress.Manager, cipher *security.Cipher, assets AssetStore, fetchRemote RemoteFetcher) *Adapter {
-	a := &Adapter{cfg: cfg, egress: egress, cipher: cipher, assets: assets, fetchRemote: fetchRemote, sessionURL: "https://muse.ai/api/session", wakeURL: "https://muse.ai/api/hatch/vm/wake"}
+	a := &Adapter{cfg: cfg, egress: egress, cipher: cipher, assets: assets, fetchRemote: fetchRemote, sessionURL: "https://muse.ai/api/session", wakeURL: "https://muse.ai/api/hatch/vm/wake", bootstrapURL: "https://auth.meta.com/hatch/session/bootstrap/"}
 	a.browser = newBrowserEngine(a.config, a.log)
 	a.public = netguard.NewPublicClient()
 	check := a.public.CheckRedirect

@@ -240,6 +240,14 @@ func (s *Service) confirmRebind(ctx context.Context, session accountdomain.AuthS
 		}
 		return s.finishSession(ctx, session, payload)
 	}
+	// Re-bootstrap the Muse session after the email mutation. The old
+	// hatch_sess can be invalidated server-side even when the Accounts Center
+	// rebind itself succeeded.
+	if strings.TrimSpace(payload.Reg.FrlAccessToken) != "" {
+		if refreshErr := registrar.RefreshMuseSession(ctx, payload.Reg, discardProviderLog); refreshErr != nil {
+			s.logger.Warn("muse_rebind_session_refresh_failed", "task_id", session.ID, "error", refreshErr.Error())
+		}
+	}
 	commit := accountdomain.MuseBindingCommit{OldEmail: rebindResult.OldEmail, NewEmail: rebindResult.BoundEmail, Owner: payload.Reservation, KeepOld: payload.Reg.ACS.KeepOld}
 	// Persist a receipt in the same transaction as account and pool changes.
 	state[rebindReceipt] = session.ID

@@ -20,6 +20,7 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
 	infraegress "github.com/chenyme/grok2api/backend/internal/infra/egress"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
+	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
 	"github.com/chenyme/grok2api/backend/internal/infra/security"
 )
 
@@ -373,14 +374,71 @@ func (a *Adapter) SyncAccountIdentity(ctx context.Context, credential account.Cr
 func (a *Adapter) QuotaSyncConcurrency() int { return a.client().quotaConcurrency }
 
 // A failed read leaves the previous snapshot intact.
+func (a *Adapter) refreshMuseSession(ctx context.Context, credential account.Credential) (account.Credential, error) {
+	if a.cipher == nil || a.egress == nil || strings.TrimSpace(credential.EncryptedState) == "" {
+		return credential, errLoggedOut
+	}
+	plain, err := a.cipher.Decrypt(credential.EncryptedState)
+	if err != nil {
+		return credential, errLoggedOut
+	}
+	var state map[string]string
+	if json.Unmarshal([]byte(plain), &state) != nil {
+		return credential, errLoggedOut
+	}
+	frl := strings.TrimSpace(state["frl_access_token"])
+	if frl == "" {
+		return credential, errLoggedOut
+	}
+	site := strings.TrimSuffix(a.sessionURL, "/api/session")
+	registrar := museregister.NewRegistrar(a.egress, museregister.RegisterConfig{SiteURL: site, BootstrapURL: a.bootstrapURL})
+	reg, err := registrar.NewAccountState(
+		credential, a.cipher, state["browser"], cmp.Or(state["muse_login_lang"], "en-US"), state["muse_login_region"], credential.EgressNodeID, fmt.Sprintf("quota-refresh-%d", credential.ID))
+	if err != nil {
+		return credential, err
+	}
+	// Use the same clean first-party bootstrap as a fresh reference client;
+	// an expired hatch_sess must not be carried into the refresh attempt.
+	reg.Cookies = nil
+	reg.FrlAccessToken = frl
+	if err := registrar.RefreshMuseSession(ctx, reg, nil); err != nil {
+		return credential, err
+	}
+	jar, _, err := reg.MuseSession()
+	if err != nil {
+		return credential, err
+	}
+	encrypted, err := a.cipher.Encrypt(jar)
+	if err != nil {
+		return credential, err
+	}
+	updated := credential
+	updated.EncryptedAccessToken, updated.EncryptedRefreshToken = encrypted, encrypted
+	if a.cookieStore != nil && credential.ID != 0 {
+		if err := a.cookieStore.CommitMuseCookieRotation(ctx, credential, encrypted); err != nil {
+			return credential, err
+		}
+	}
+	return updated, nil
+}
+
 func (a *Adapter) SyncQuota(ctx context.Context, credential account.Credential) (provider.QuotaSnapshot, error) {
 	client := a.client()
 	var read usage
-	err := a.withSession(ctx, credential, func(ctx context.Context, s session) error {
-		var err error
-		read, err = client.Usage(ctx, s)
-		return err
-	})
+	readOnce := func(c account.Credential) error {
+		return a.withSession(ctx, c, func(ctx context.Context, s session) error {
+			var err error
+			read, err = client.Usage(ctx, s)
+			return err
+		})
+	}
+	err := readOnce(credential)
+	if errors.Is(err, errLoggedOut) {
+		if refreshed, refreshErr := a.refreshMuseSession(ctx, credential); refreshErr == nil {
+			credential = refreshed
+			err = readOnce(credential)
+		}
+	}
 	if err != nil {
 		return provider.QuotaSnapshot{}, classify(err)
 	}

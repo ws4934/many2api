@@ -11,9 +11,9 @@ import (
 	"strings"
 )
 
-// Public Next.js action identifier from the Muse settings page. Deployments
-// can override it independently of the browser's runtime discovery.
-const subscriptionActionID = "40b8543b16fd341fb0eabb78dda06647b09e0e8472"
+// Public Next.js action identifier from the current Muse settings page.
+// Deployments can override it independently of the browser's runtime discovery.
+const subscriptionActionID = "40c985ea28ddf1a46e03882544f090568fddef8571"
 
 func (e protocolEngine) Usage(parent context.Context, s session) (result usage, err error) {
 	ctx, cancel := context.WithTimeout(parent, usageTimeout)
@@ -51,21 +51,37 @@ func (e protocolEngine) Usage(parent context.Context, s session) (result usage, 
 // Each RSC row has an ID and a payload. Ignore unrelated rows; an HTML
 // fallback or absent percentage must never produce a fresh 100% balance.
 func decodeSubscription(raw []byte) (usage, error) {
+	recovery := ""
 	for line := range bytes.SplitSeq(raw, []byte("\n")) {
 		id, body, ok := bytes.Cut(line, []byte(":"))
 		if !ok || len(id) == 0 {
 			continue
 		}
 		var row struct {
-			Success      bool          `json:"success"`
-			Subscription *subscription `json:"subscription"`
+			Success         bool          `json:"success"`
+			Subscription    *subscription `json:"subscription"`
+			SessionRecovery *struct {
+				Reason string `json:"reason"`
+			} `json:"sessionRecovery"`
 		}
-		if json.Unmarshal(body, &row) != nil || !row.Success || row.Subscription == nil {
+		if json.Unmarshal(body, &row) != nil {
+			continue
+		}
+		if row.SessionRecovery != nil && row.SessionRecovery.Reason != "" {
+			recovery = row.SessionRecovery.Reason
+		}
+		if !row.Success || row.Subscription == nil {
 			continue
 		}
 		if u, ok := row.Subscription.read(); ok {
 			return u, nil
 		}
+	}
+	switch recovery {
+	case "authentication":
+		return usage{}, errLoggedOut
+	case "checkpoint":
+		return usage{}, &museError{status: http.StatusForbidden, code: "muse_checkpoint_required", message: "Muse 账号需要完成网页安全验证"}
 	}
 	return usage{}, errors.New("Muse 未返回有效的周用量，请检查订阅接口配置")
 }

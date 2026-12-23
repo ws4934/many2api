@@ -13,6 +13,13 @@ import (
 
 type blockedQuotaError struct{}
 
+type publicQuotaError struct{}
+
+func (publicQuotaError) Error() string { return "private Cookie: sso=secret-value" }
+func (publicQuotaError) PublicErrorMessage() string {
+	return "Muse 账号需要完成网页安全验证"
+}
+
 func (blockedQuotaError) Error() string                     { return "private Cookie: sso=secret-value" }
 func (blockedQuotaError) Unwrap() error                     { return provider.ErrEgressBlocked }
 func (blockedQuotaError) RetryAfterDuration() time.Duration { return 1500 * time.Millisecond }
@@ -30,6 +37,12 @@ func TestQuotaEgressErrorPreservesProtocolAndSafeRetry(t *testing.T) {
 	ctx, _ = gin.CreateTestContext(recorder)
 	new(Handler).writeServiceError(ctx, "quotaRefreshFailed", errors.New("Bearer private-token"), 502, "同步账号额度失败")
 	if recorder.Code != 502 || strings.Contains(recorder.Body.String(), "private-token") {
+		t.Fatal(recorder.Body.String())
+	}
+	recorder = httptest.NewRecorder()
+	ctx, _ = gin.CreateTestContext(recorder)
+	new(Handler).writeServiceError(ctx, "quotaRefreshFailed", publicQuotaError{}, 502, "同步账号额度失败")
+	if recorder.Code != 502 || !strings.Contains(recorder.Body.String(), "Muse 账号需要完成网页安全验证") || strings.Contains(recorder.Body.String(), "secret-value") {
 		t.Fatal(recorder.Body.String())
 	}
 }
