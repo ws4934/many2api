@@ -632,6 +632,23 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 	sess.accountID = stored.ID
 	sess.userID = result.UserID
 	sess.plan = result.Plan
+	sess.mu.Unlock()
+	if !result.LoggedInExisting {
+		// New accounts sync their quota once right after creation. Later image
+		// usage decrements the stored window directly, so auto-replenish checks
+		// do not need to hit every account's quota endpoint.
+		sess.setStep("同步账号额度")
+		syncCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		_, syncErr := s.accounts.RefreshQuota(syncCtx, stored.ID)
+		cancel()
+		if syncErr != nil {
+			s.logger.Warn("chatgpt_registration_quota_sync_failed", "task_id", sess.id, "account_id", stored.ID, "error", syncErr)
+			sess.appendLog("账号额度同步失败: " + syncErr.Error())
+		} else {
+			sess.appendLog("账号额度已同步")
+		}
+	}
+	sess.mu.Lock()
 	sess.state = "done"
 	if result.LoggedInExisting {
 		sess.step = "登录完成"
@@ -642,7 +659,7 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 	}
 	sess.updatedAt = time.Now().UTC()
 	sess.mu.Unlock()
-	sess.notifyChange()
+	sess.notifyCheckpoint()
 }
 
 func recordFromView(view View) repository.ChatGPTTaskRecord {

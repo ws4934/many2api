@@ -495,7 +495,7 @@ export function ChatGPTRegisterPage() {
             <Repeat className="size-4 text-primary" />
             <h2 className="text-sm font-medium">{t("chatgptRegister.autoTitle")}</h2>
             {autoStatus ? <Badge variant="outline">{t("chatgptRegister.autoStatus", { available: autoStatus.available, total: autoStatus.total, active: autoStatus.active })}</Badge> : null}
-            {autoStatus && autoForm.basis === "image_quota" ? <Badge variant="outline">{t("chatgptRegister.autoImageQuotaStatus", { remaining: autoStatus.imageQuotaRemaining ?? 0, withQuota: autoStatus.imageQuotaWithQuota ?? 0, accounts: autoStatus.imageQuotaAccounts ?? 0 })}</Badge> : null}
+            {autoStatus && autoForm.basis === "image_quota" ? <Badge variant="outline">{t("chatgptRegister.autoImageQuotaStatus", { remaining: autoStatus.imageQuotaRemaining ?? 0, accounts: autoStatus.imageQuotaAccounts ?? 0 })}</Badge> : null}
           </div>
           <p className="text-sm text-muted-foreground">{t("chatgptRegister.autoDescription")}</p>
           <fieldset disabled={autoBusy} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">

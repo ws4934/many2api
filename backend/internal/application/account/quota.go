@@ -44,9 +44,10 @@ type quotaModeSnapshotAdapter interface {
 	QuotaModeSyncReadsSnapshot()
 }
 
-// ChatGPTImageQuotaSummary sums the remaining image_gen quota across enabled
-// active ChatGPT accounts. It reads already-synced windows; callers decide
-// whether to sync quotas first.
+// ChatGPTImageQuotaSummary mirrors the dashboard's ChatGPT image media-quota
+// aggregation: enabled + active accounts, image_gen windows, and reset windows
+// count as total when the provider reports a total. This reads existing
+// windows only; callers are responsible for syncing when appropriate.
 func (s *Service) ChatGPTImageQuotaSummary(ctx context.Context) (remaining int64, accounts int64, withQuota int64, err error) {
 	values, err := s.accounts.ListEnabled(ctx, accountdomain.ProviderChatGPT)
 	if err != nil {
@@ -65,13 +66,25 @@ func (s *Service) ChatGPTImageQuotaSummary(ctx context.Context) (remaining int64
 	if err != nil {
 		return 0, 0, 0, err
 	}
+	now := s.now()
 	for _, id := range ids {
-		accounts++
+		hasWindow := false
 		var accountRemaining int64
 		for _, window := range windows[id] {
-			if window.Mode == provider.ChatGPTWebImageMode && window.Remaining > 0 {
-				accountRemaining += int64(window.Remaining)
+			if window.Mode != provider.ChatGPTWebImageMode {
+				continue
 			}
+			hasWindow = true
+			value := int64(window.Remaining)
+			if window.ResetAt != nil && !window.ResetAt.After(now) && window.Total > 0 {
+				value = int64(window.Total)
+			}
+			if value > 0 {
+				accountRemaining += value
+			}
+		}
+		if hasWindow {
+			accounts++
 		}
 		if accountRemaining > 0 {
 			withQuota++

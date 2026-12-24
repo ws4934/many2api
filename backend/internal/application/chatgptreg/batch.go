@@ -292,16 +292,9 @@ func (s *Service) checkAutoReplenish(ctx context.Context) {
 }
 
 func (s *Service) checkAutoReplenishImageQuota(ctx context.Context, settings AutoReplenishSettings) {
-	syncCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	done, failed, skipped, syncErr := s.accounts.SyncAllQuotasWithProgress(syncCtx, accountdomain.ProviderChatGPT, nil)
-	cancel()
-	if syncErr != nil {
-		s.setAutoError(fmt.Errorf("同步 ChatGPT 生图额度失败: %w", syncErr))
-		return
-	}
-	if failed > 0 {
-		s.logger.Warn("chatgpt_image_quota_sync_partial", "done", done, "failed", failed, "skipped", skipped)
-	}
+	// Quota is synced once after a new account is registered, and usage
+	// decrements it automatically. The periodic check only reads the same
+	// aggregated windows the dashboard displays.
 	remaining, accounts, withQuota, err := s.accounts.ChatGPTImageQuotaSummary(ctx)
 	if err != nil {
 		s.setAutoError(fmt.Errorf("计算 ChatGPT 生图额度失败: %w", err))
