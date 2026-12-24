@@ -49,23 +49,23 @@ func sentinelRequestHeaders(deviceID string) map[string]string {
 	}
 }
 
-func buildAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow string, onStep func(string)) (sentinelTokenResult, error) {
+func buildAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow, sid string, onStep func(string)) (sentinelTokenResult, error) {
 	hw := hardwareIdentityForSeed(deviceID)
 	profile := sentinelProfileFor(hw, registerUserAgent, registerSentinelVersion)
-	p := buildLegacyRequirementsToken(hw, registerUserAgent)
-	return fetchAuthSentinel(ctx, client, deviceID, flow, p, hw, profile)
+	p := buildLegacyRequirementsTokenWithSID(hw, registerUserAgent, sid)
+	return fetchAuthSentinel(ctx, client, deviceID, flow, p, sid, hw, profile)
 }
 
 // buildPasswordSentinelBundle reproduces the password page's three capability
 // probes. They share one requirements token, matching the current web client;
 // only the username_password_create result is consumed by user/register.
-func buildPasswordSentinelBundle(ctx context.Context, client *http.Client, deviceID string) (sentinelTokenResult, error) {
+func buildPasswordSentinelBundle(ctx context.Context, client *http.Client, deviceID, iframeSID string) (sentinelTokenResult, error) {
 	hw := hardwareIdentityForSeed(deviceID)
 	profile := sentinelProfileFor(hw, registerUserAgent, registerSentinelVersion)
-	p := buildLegacyRequirementsToken(hw, registerUserAgent)
+	p := buildLegacyRequirementsTokenWithSID(hw, registerUserAgent, iframeSID)
 	var result sentinelTokenResult
 	for _, flow := range []string{"email_otp_validate", "username_password_create", "authorize_continue"} {
-		next, err := fetchAuthSentinel(ctx, client, deviceID, flow, p, hw, profile)
+		next, err := fetchAuthSentinel(ctx, client, deviceID, flow, p, iframeSID, hw, profile)
 		if err != nil {
 			return sentinelTokenResult{}, err
 		}
@@ -76,7 +76,7 @@ func buildPasswordSentinelBundle(ctx context.Context, client *http.Client, devic
 	return result, nil
 }
 
-func fetchAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow, p string, hw hardwareIdentity, profile sentinelProfile) (sentinelTokenResult, error) {
+func fetchAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow, p, sid string, hw hardwareIdentity, profile sentinelProfile) (sentinelTokenResult, error) {
 	body, _ := json.Marshal(map[string]string{"p": p, "id": deviceID, "flow": flow})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, registerSentinelURL, bytes.NewReader(body))
 	if err != nil {
@@ -119,7 +119,7 @@ func fetchAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow,
 	}
 	proof := p
 	if challenge.Proof.Required {
-		proof, err = buildProofToken(hw, challenge.Proof.Seed, challenge.Proof.Difficulty, registerUserAgent)
+		proof, err = buildProofTokenWithSID(hw, challenge.Proof.Seed, challenge.Proof.Difficulty, registerUserAgent, sid)
 		if err != nil {
 			return sentinelTokenResult{}, err
 		}

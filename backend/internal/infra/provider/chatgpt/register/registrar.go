@@ -56,6 +56,8 @@ type worker struct {
 	opts        Options
 	client      *http.Client
 	device      string
+	iframeSID   string
+	topSID      string
 	frameLoaded bool
 }
 
@@ -113,7 +115,7 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 	if opts.DeviceID == "" {
 		opts.DeviceID = newRegisterUUID()
 	}
-	w := &worker{opts: opts, client: opts.Client, device: opts.DeviceID}
+	w := &worker{opts: opts, client: opts.Client, device: opts.DeviceID, iframeSID: newRegisterUUID(), topSID: newRegisterUUID()}
 	// Seed the device cookie on both auth hosts before the first navigation.
 	for _, host := range []string{"https://auth.openai.com", "https://chatgpt.com"} {
 		if u, err := url.Parse(host); err == nil {
@@ -301,7 +303,7 @@ func (w *worker) registerUser(ctx context.Context) (map[string]any, error) {
 	w.ensureSentinelFrame(ctx)
 	headers := w.jsonHeaders(registerAuthBase + "/create-account/password")
 	delete(headers, "Origin")
-	sentinel, err := buildPasswordSentinelBundle(ctx, w.client, w.device)
+	sentinel, err := buildPasswordSentinelBundle(ctx, w.client, w.device, w.iframeSID)
 	if err != nil {
 		return nil, err
 	}
@@ -341,7 +343,7 @@ func (w *worker) validateOTP(ctx context.Context, code string) (map[string]any, 
 	w.ensureSentinelFrame(ctx)
 	headers := w.jsonHeaders(registerAuthBase + "/email-verification")
 	delete(headers, "Origin")
-	sentinel, err := buildAuthSentinel(ctx, w.client, w.device, "email_otp_validate", w.opts.OnStep)
+	sentinel, err := buildAuthSentinel(ctx, w.client, w.device, "email_otp_validate", w.topSID, w.opts.OnStep)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +381,7 @@ func (w *worker) createAccount(ctx context.Context) (map[string]any, error) {
 	w.ensureSentinelFrame(ctx)
 	headers := w.jsonHeaders(registerAuthBase + "/about-you")
 	delete(headers, "Origin")
-	sentinel, err := buildAuthSentinel(ctx, w.client, w.device, "oauth_create_account", w.opts.OnStep)
+	sentinel, err := buildAuthSentinel(ctx, w.client, w.device, "oauth_create_account", w.topSID, w.opts.OnStep)
 	if err != nil {
 		return nil, err
 	}

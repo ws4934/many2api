@@ -64,12 +64,20 @@ func parseWebBuildNumber(html string) string {
 }
 
 func buildLegacyRequirementsToken(hw hardwareIdentity, userAgent string) string {
-	config := buildPOWConfig(hw, userAgent)
+	return buildLegacyRequirementsTokenWithSID(hw, userAgent, newRegisterUUID())
+}
+
+func buildLegacyRequirementsTokenWithSID(hw hardwareIdentity, userAgent, sid string) string {
+	config := buildPOWConfigWithSID(hw, userAgent, sid)
 	return "gAAAAAC" + base64.StdEncoding.EncodeToString(mustMarshal(config))
 }
 
 func buildProofToken(hw hardwareIdentity, seed, difficulty, userAgent string) (string, error) {
-	config := buildPOWConfig(hw, userAgent)
+	return buildProofTokenWithSID(hw, seed, difficulty, userAgent, newRegisterUUID())
+}
+
+func buildProofTokenWithSID(hw hardwareIdentity, seed, difficulty, userAgent, sid string) (string, error) {
+	config := buildPOWConfigWithSID(hw, userAgent, sid)
 	answer, solved := powGenerate(seed, difficulty, config, powMaxAttempts)
 	if !solved {
 		return "", fmt.Errorf("failed to solve proof token: difficulty=%s", difficulty)
@@ -84,26 +92,26 @@ func buildProofToken(hw hardwareIdentity, seed, difficulty, userAgent string) (s
 // sentinel fingerprint and client_contextual_info are built from, so the screen
 // sum (index 0) and core count (index 16) cannot disagree with them.
 func buildPOWConfig(hw hardwareIdentity, userAgent string) []any {
+	return buildPOWConfigWithSID(hw, userAgent, newRegisterUUID())
+}
+
+// buildPOWConfigWithSID renders the fingerprint probe array consumed by the
+// Sentinel SDK. Indices 5..17 follow the current Python protocol reference:
+// the versioned sentinel.openai.com SDK URL, a null build id, language list,
+// iframe/top-level SID and browser feature flags. The same SID must be reused
+// for every flow served by one Sentinel SDK instance.
+func buildPOWConfigWithSID(hw hardwareIdentity, userAgent, sid string) []any {
 	windowKeys := powWindowKeys()
-	// document 探针池：react 内部 key 按身份稳定派生。真实浏览器里这些后缀是页面
-	// 加载时生成一次、整页复用的，不是每个请求重掷；每次重掷会让同一份身份在
-	// 相邻两次握手里报出不同的 document key。
 	documentKeys := []string{
 		"location",
 		powReactContainerKey(hw.Seed),
 		powReactListeningKey(hw.Seed),
+		powReactResourcesKey(hw.Seed),
 	}
-	// 核数取自共享身份，navigator 探针再据它构造，避免「探针报 32、核数字段是 8」。
 	core := hw.Core
 	navigatorKeys := powNavigatorKeys(core)
 	now := time.Now()
-	// index 13 对应浏览器 performance.now()：页面加载以来的单调毫秒数。
-	// 这里用进程启动以来的毫秒数近似，避免填入绝对 Unix 毫秒（量级差 7 个数量级）。
 	pageUptimeMillis := float64(time.Since(powProcessStart).Nanoseconds()) / 1e6
-	// index 17 对应 performance.timeOrigin，是**页面加载时刻**的绝对毫秒时间戳。
-	// 不能直接填 now：真实浏览器里 timeOrigin + performance.now() 恒等于当前时刻，
-	// 两个字段各自乱填就会构成一条自相矛盾的时间线（此前这里填的是 Unix 秒，
-	// 与 index 13 的毫秒量级相差 1000 倍）。
 	timeOriginMillis := float64(now.UnixNano())/1e6 - pageUptimeMillis
 	return []any{
 		hw.Resolution[0] + hw.Resolution[1],
@@ -111,22 +119,20 @@ func buildPOWConfig(hw hardwareIdentity, userAgent string) []any {
 		4294705152,
 		1,
 		userAgent,
-		// [5]/[6] 是 CF JSD 脚本地址与它的哈希，成对固定。
-		powJSDURL,
-		powJSDDigest,
+		"https://sentinel.openai.com/sentinel/" + registerSentinelVersion + "/sdk.js",
+		nil,
 		powLocaleTag,
 		powLocaleList,
-		rand.Float64(),
+		1 + rand.Intn(100),
 		randomChoice(navigatorKeys),
 		randomChoice(documentKeys),
 		randomChoice(windowKeys),
 		pageUptimeMillis,
-		newRegisterUUID(),
+		sid,
 		"",
 		core,
 		timeOriginMillis,
-		0, 0, 0, 0, 0, 0,
-		0, // 0 = edge/chrome, 1 = firefox
+		0, 0, 0, 0, 0, 0, 0,
 	}
 }
 
@@ -167,6 +173,10 @@ func powReactContainerKey(seed string) string {
 // 这里同样按身份派生（两个种子不同，派生结果自然不同）。
 func powReactListeningKey(seed string) string {
 	return "_reactListening" + powReactSuffix(seed, "react-listening")
+}
+
+func powReactResourcesKey(seed string) string {
+	return "__reactResources$" + powReactSuffix(seed, "react-resources")
 }
 
 // powReactSuffix 按种子派生一个 base36 后缀，长度落在真实分布的主区间内。
