@@ -12,6 +12,7 @@ import (
 	"net/http/cookiejar"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -124,6 +125,12 @@ type Service struct {
 	autoStatus   AutoReplenishStatus
 	settingsRepo repository.ChatGPTRegistrationSettingsRepository
 	tasks        repository.ChatGPTTaskStore
+
+	taskMu            sync.Mutex
+	taskFlushMu       sync.Mutex
+	taskPending       map[string]View
+	taskWake          chan struct{}
+	taskWriterRunning atomic.Bool
 }
 
 func NewService(registrar *chatgptregister.Registrar, pool repository.EmailPoolRepository, profiles repository.EgressProxyProfileRepository, accounts *accountapp.Service, egress *infraegress.Manager, cfg Config) *Service {
@@ -131,6 +138,7 @@ func NewService(registrar *chatgptregister.Registrar, pool repository.EmailPoolR
 	svc := &Service{
 		registrar: registrar, pool: pool, profiles: profiles, accounts: accounts, egress: egress, cfg: cfg,
 		logger: slog.Default(), sessions: map[string]*session{}, batches: map[string]*batch{},
+		taskPending: map[string]View{}, taskWake: make(chan struct{}, 1),
 	}
 	svc.auto = normalizeAutoReplenish(AutoReplenishSettings{
 		Enabled: cfg.AutoReplenish, TargetAvailable: cfg.AutoReplenishTarget,
@@ -646,17 +654,86 @@ func viewFromTaskRecord(record repository.ChatGPTTaskRecord) View {
 	}
 }
 
+func (s *Service) writeTaskRecord(store repository.ChatGPTTaskStore, view View) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := store.Upsert(ctx, recordFromView(view)); err != nil {
+		s.logger.Warn("chatgpt_registration_record_save_failed", "task_id", view.ID, "error", err)
+	}
+}
+
 func (s *Service) persistSession(sess *session) {
+	view := sess.view()
 	s.mu.Lock()
 	store := s.tasks
 	s.mu.Unlock()
 	if store == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := store.Upsert(ctx, recordFromView(sess.view())); err != nil {
-		s.logger.Warn("chatgpt_registration_record_save_failed", "task_id", sess.id, "error", err)
+	// When the background writer is not running (unit tests or early startup),
+	// fall back to a direct write so no record is lost.
+	if !s.taskWriterRunning.Load() {
+		s.writeTaskRecord(store, view)
+		return
+	}
+	s.taskMu.Lock()
+	s.taskPending[view.ID] = view
+	s.taskMu.Unlock()
+	select {
+	case s.taskWake <- struct{}{}:
+	default:
+	}
+}
+
+// flushTaskPendingLocked coalesces pending task snapshots and writes the latest
+// state per task. Caller must hold taskFlushMu.
+func (s *Service) flushTaskPendingLocked(ctx context.Context) {
+	for {
+		s.taskMu.Lock()
+		if len(s.taskPending) == 0 {
+			s.taskMu.Unlock()
+			return
+		}
+		pending := s.taskPending
+		s.taskPending = map[string]View{}
+		s.taskMu.Unlock()
+		s.mu.Lock()
+		store := s.tasks
+		s.mu.Unlock()
+		if store == nil {
+			return
+		}
+		for id, view := range pending {
+			writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			err := store.Upsert(writeCtx, recordFromView(view))
+			cancel()
+			if err != nil {
+				s.logger.Warn("chatgpt_registration_record_save_failed", "task_id", id, "error", err)
+			}
+		}
+	}
+}
+
+func (s *Service) flushTaskPending(ctx context.Context) {
+	s.taskFlushMu.Lock()
+	defer s.taskFlushMu.Unlock()
+	s.flushTaskPendingLocked(ctx)
+}
+
+func (s *Service) runTaskWriter(ctx context.Context) {
+	defer s.taskWriterRunning.Store(false)
+	for {
+		select {
+		case <-ctx.Done():
+			flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			s.flushTaskPending(flushCtx)
+			cancel()
+			return
+		case <-s.taskWake:
+			flushCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			s.flushTaskPending(flushCtx)
+			cancel()
+		}
 	}
 }
 
@@ -706,6 +783,11 @@ func (s *Service) AttachTaskStore(ctx context.Context, store repository.ChatGPTT
 // ClearFinished deletes finished task records from memory and durable storage.
 // Running tasks are kept untouched.
 func (s *Service) ClearFinished(ctx context.Context) (int64, error) {
+	s.taskFlushMu.Lock()
+	defer s.taskFlushMu.Unlock()
+	// Flush queued snapshots before deleting so an in-flight terminal write
+	// cannot reinsert a cleared record.
+	s.flushTaskPendingLocked(ctx)
 	s.mu.Lock()
 	for id, sess := range s.sessions {
 		sess.mu.Lock()
@@ -718,7 +800,18 @@ func (s *Service) ClearFinished(ctx context.Context) (int64, error) {
 	store := s.tasks
 	s.mu.Unlock()
 	if store != nil {
-		return store.DeleteFinished(ctx)
+		deleted, err := store.DeleteFinished(ctx)
+		if err != nil {
+			return 0, err
+		}
+		s.taskMu.Lock()
+		for id, view := range s.taskPending {
+			if view.State == "done" || view.State == "failed" || view.State == "cancelled" {
+				delete(s.taskPending, id)
+			}
+		}
+		s.taskMu.Unlock()
+		return deleted, nil
 	}
 	return 0, nil
 }

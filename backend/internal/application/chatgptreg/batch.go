@@ -172,6 +172,9 @@ func (s *Service) AutoReplenishState(ctx context.Context) (AutoReplenishStatus, 
 // Run is the background auto-replenish loop. It is intentionally independent
 // from any HTTP request context so a closed admin page cannot stop refill work.
 func (s *Service) Run(ctx context.Context) {
+	if s.taskWriterRunning.CompareAndSwap(false, true) {
+		go s.runTaskWriter(ctx)
+	}
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
