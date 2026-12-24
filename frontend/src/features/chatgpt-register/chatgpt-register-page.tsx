@@ -1,5 +1,5 @@
 import { RefreshCw, Repeat, UserPlus, XCircle } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
@@ -53,6 +53,7 @@ export function ChatGPTRegisterPage() {
   const [autoForm, setAutoForm] = useState<ChatGPTAutoReplenishSettings>(defaultAutoForm);
   const [autoBusy, setAutoBusy] = useState(false);
   const [autoError, setAutoError] = useState("");
+  const logsRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     void getChatGPTRegistrationOptions().then((value) => {
@@ -88,6 +89,10 @@ export function ChatGPTRegisterPage() {
     const timer = window.setInterval(() => {
       void getChatGPTBatch(batch.id).then((value) => {
         setBatch(value);
+        setTask((prev) => {
+          if (prev && value.items.some((item) => item.id === prev.id)) return prev;
+          return value.items.find((item) => !terminalStates.has(item.state)) ?? value.items[0] ?? prev;
+        });
         if (value.state !== "running") {
           void listChatGPTRegistrations().then((list) => setRecent(list.items)).catch(() => undefined);
         }
@@ -95,6 +100,11 @@ export function ChatGPTRegisterPage() {
     }, 1500);
     return () => window.clearInterval(timer);
   }, [batch?.id, batch?.state]);
+
+  useEffect(() => {
+    const el = logsRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [task?.id, task?.logs.length]);
 
   async function start() {
     setError("");
@@ -219,6 +229,7 @@ export function ChatGPTRegisterPage() {
             </div>
             <ProxyProfilePicker id="chatgpt-reg-proxy" usage="task" emptyLabel={t("chatgptRegister.direct")} value={proxyProfileId}
               onChange={setProxyProfileId} onCreate={() => setProxyLibrary({ target: "main", create: true })} />
+            <p className="text-xs text-muted-foreground">{t("chatgptRegister.proxyPrecheckHint")}</p>
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="chatgpt-reg-count">{t("chatgptRegister.count")}</Label>
@@ -260,6 +271,20 @@ export function ChatGPTRegisterPage() {
           {batchActive ? <Button variant="outline" size="sm" onClick={() => void cancelCurrentBatch()} disabled={busy}><XCircle />{t("common.cancel")}</Button> : null}
         </div>
         <div className="space-y-4 p-6 pt-0">
+          {(() => {
+            const finished = batch.succeeded + batch.failed + batch.cancelled;
+            const progress = batch.total > 0 ? Math.min(100, Math.round(finished / batch.total * 100)) : 0;
+            const successRate = batch.total > 0 ? Math.round(batch.succeeded / batch.total * 100) : 0;
+            return <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>{t("chatgptRegister.batchProgress")}</span>
+                <span>{progress}% · {t("chatgptRegister.batchSuccessRate")} {successRate}%</span>
+              </div>
+              <div className="h-2 overflow-hidden rounded-full bg-muted">
+                <div className="h-full bg-primary transition-all" style={{ width: `${progress}%` }} />
+              </div>
+            </div>;
+          })()}
           <div className="grid grid-cols-3 gap-2 text-sm md:grid-cols-6">
             {[
               [t("chatgptRegister.batchTotal"), batch.total],
@@ -299,14 +324,18 @@ export function ChatGPTRegisterPage() {
             <span className="text-muted-foreground">{task.step}</span>
             {task.accountId ? <span>{t("chatgptRegister.accountId")}: {task.accountId}</span> : null}
             {task.plan ? <span>{t("chatgptRegister.plan")}: {task.plan}</span> : null}
+            <span>{t("chatgptRegister.taskDuration")}: {Math.max(0, Math.round((new Date(task.updatedAt).getTime() - new Date(task.createdAt).getTime()) / 1000))}s</span>
           </div>
           {task.error ? <p className="rounded-md bg-destructive/10 p-2 text-sm text-destructive">{task.error}</p> : null}
           {task.state === "waiting_otp" && task.emailProvider === "manual" ? <div className="flex gap-2">
             <Input value={otp} onChange={(e) => setOtp(e.target.value)} placeholder={t("chatgptRegister.otpPlaceholder")} />
             <Button onClick={() => void submitOTP()} disabled={busy || !otp.trim()}>{t("chatgptRegister.submitOtp")}</Button>
           </div> : null}
-          <div className="max-h-64 overflow-auto rounded-md bg-muted/40 p-3 font-mono text-xs leading-5">
-            {task.logs.length ? task.logs.map((line, index) => <div key={`${index}-${line}`}>{line}</div>) : <span className="text-muted-foreground">{t("common.loading")}</span>}
+          <div className="space-y-1.5">
+            <div className="text-xs font-medium text-muted-foreground">{t("chatgptRegister.taskLogs")} ({task.logs.length})</div>
+            <div ref={logsRef} className="max-h-64 overflow-auto rounded-md bg-muted/40 p-3 font-mono text-xs leading-5">
+              {task.logs.length ? task.logs.map((line, index) => <div key={`${index}-${line}`}>{line}</div>) : <span className="text-muted-foreground">{t("common.loading")}</span>}
+            </div>
           </div>
         </div>
       </section> : null}

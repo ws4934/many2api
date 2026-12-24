@@ -327,14 +327,25 @@ func (s *Service) SubmitOTP(id, code string) error {
 	}
 }
 
+func (sess *session) appendLogLocked(line string) {
+	sess.logs = append(sess.logs, fmt.Sprintf("%s %s", time.Now().UTC().Format("15:04:05"), line))
+	if len(sess.logs) > 200 {
+		sess.logs = sess.logs[len(sess.logs)-200:]
+	}
+}
+
+func (sess *session) appendLog(line string) {
+	sess.mu.Lock()
+	sess.appendLogLocked(line)
+	sess.updatedAt = time.Now().UTC()
+	sess.mu.Unlock()
+}
+
 func (sess *session) setStep(step string) {
 	sess.mu.Lock()
 	sess.step = step
 	sess.updatedAt = time.Now().UTC()
-	sess.logs = append(sess.logs, fmt.Sprintf("%s %s", time.Now().UTC().Format("15:04:05"), step))
-	if len(sess.logs) > 60 {
-		sess.logs = sess.logs[len(sess.logs)-60:]
-	}
+	sess.appendLogLocked(step)
 	sess.mu.Unlock()
 }
 
@@ -349,6 +360,14 @@ func (sess *session) finish(state, errText string) {
 	sess.state = state
 	sess.errText = errText
 	sess.updatedAt = time.Now().UTC()
+	switch state {
+	case "failed":
+		sess.appendLogLocked("任务失败: " + errText)
+	case "cancelled":
+		sess.appendLogLocked("任务已取消")
+	default:
+		sess.appendLogLocked("任务完成")
+	}
 	sess.mu.Unlock()
 }
 
@@ -372,6 +391,28 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 		sess.finish("failed", err.Error())
 	}
 	cfg := s.cfg
+	if s.egress == nil {
+		fail(errors.New("出口管理器不可用"))
+		return
+	}
+	if strings.TrimSpace(encryptedProxy) != "" {
+		sess.setStep("检测代理")
+		probe := s.egress.ProbeProxyProfile(ctx, egressdomain.ProxyProfile{EncryptedProxyURL: encryptedProxy})
+		if probe.ErrorCode != "" {
+			sess.appendLog("代理检测失败: " + probe.ErrorCode)
+			fail(fmt.Errorf("代理检测失败: %s", probe.ErrorCode))
+			return
+		}
+		detail := fmt.Sprintf("代理检测通过: 出口 %s", probe.ExitIP)
+		if probe.Country != "" {
+			detail += " (" + probe.Country + ")"
+		}
+		detail += fmt.Sprintf("，延迟 %dms", probe.LatencyMS)
+		sess.appendLog(detail)
+		sess.setStep("代理检测通过")
+	} else {
+		sess.appendLog("未配置代理，使用直连")
+	}
 	providerCfg := emailprovider.Config{
 		Provider: selection, OmniMailBaseURL: cfg.OmniMailBaseURL, OmniMailEmail: cfg.OmniMailEmail,
 		OmniMailPassword: cfg.OmniMailPassword, OmniMailDomain: cmp.Or(strings.TrimSpace(input.Domain), cfg.OmniMailDomain),
@@ -404,10 +445,6 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 	}
 	since := time.Now().UTC().Add(-time.Second)
 
-	if s.egress == nil {
-		fail(errors.New("出口管理器不可用"))
-		return
-	}
 	lease, err := s.egress.AcquireStandalone(ctx, egressdomain.Scope(accountdomain.ProviderChatGPT), "chatgpt_register_"+sess.id, encryptedProxy)
 	if err != nil {
 		fail(fmt.Errorf("创建注册出口失败: %w", err))
@@ -489,7 +526,7 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 	sess.state = "done"
 	sess.step = "注册完成"
 	sess.updatedAt = time.Now().UTC()
-	sess.logs = append(sess.logs, fmt.Sprintf("%s 注册完成，账号 ID %d", time.Now().UTC().Format("15:04:05"), stored.ID))
+	sess.appendLogLocked(fmt.Sprintf("注册完成，账号 ID %d", stored.ID))
 	sess.mu.Unlock()
 }
 
