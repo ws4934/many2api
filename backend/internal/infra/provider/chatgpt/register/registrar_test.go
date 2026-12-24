@@ -91,8 +91,14 @@ func TestRegisterProtocolFlow(t *testing.T) {
 	if result.SessionJSON["sessionToken"] != "session-cookie" {
 		t.Fatalf("sessionToken missing: %+v", result.SessionJSON)
 	}
-	if len(transport.flows) != 3 || transport.flows[0] != "username_password_create" || transport.flows[1] != "email_otp_validate" || transport.flows[2] != "oauth_create_account" {
+	wantFlows := []string{"email_otp_validate", "username_password_create", "authorize_continue", "email_otp_validate", "oauth_create_account"}
+	if len(transport.flows) != len(wantFlows) {
 		t.Fatalf("unexpected sentinel flows: %v", transport.flows)
+	}
+	for i, flow := range wantFlows {
+		if transport.flows[i] != flow {
+			t.Fatalf("sentinel flow %d = %q, want %q (all=%v)", i, transport.flows[i], flow, transport.flows)
+		}
 	}
 	if !strings.Contains(transport.bodies["/api/accounts/user/register"], `"username":"test@example.com"`) {
 		t.Fatalf("register body missing username: %s", transport.bodies["/api/accounts/user/register"])

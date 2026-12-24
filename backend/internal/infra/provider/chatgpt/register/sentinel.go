@@ -22,7 +22,8 @@ const (
 	registerSecCHUAFullVersionList = `"Chromium";v="145.0.0.0", "Not:A-Brand";v="99.0.0.0", "Google Chrome";v="145.0.0.0"`
 	registerSentinelBase           = "https://sentinel.openai.com"
 	registerSentinelURL            = registerSentinelBase + "/backend-api/sentinel/req"
-	registerSentinelFrame          = registerSentinelBase + "/backend-api/sentinel/frame.html"
+	registerSentinelVersion        = "20260810913b"
+	registerSentinelFrame          = registerSentinelBase + "/backend-api/sentinel/frame.html?sv=" + registerSentinelVersion
 )
 
 type sentinelTokenResult struct {
@@ -43,14 +44,39 @@ func sentinelRequestHeaders(deviceID string) map[string]string {
 		"sec-fetch-dest":     "empty",
 		"sec-fetch-mode":     "cors",
 		"sec-fetch-site":     "same-origin",
+		"priority":           "u=1, i",
 		"oai-device-id":      deviceID,
 	}
 }
 
 func buildAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow string, onStep func(string)) (sentinelTokenResult, error) {
 	hw := hardwareIdentityForSeed(deviceID)
-	profile := sentinelProfileFor(hw, registerUserAgent, "")
+	profile := sentinelProfileFor(hw, registerUserAgent, registerSentinelVersion)
 	p := buildLegacyRequirementsToken(hw, registerUserAgent)
+	return fetchAuthSentinel(ctx, client, deviceID, flow, p, hw, profile)
+}
+
+// buildPasswordSentinelBundle reproduces the password page's three capability
+// probes. They share one requirements token, matching the current web client;
+// only the username_password_create result is consumed by user/register.
+func buildPasswordSentinelBundle(ctx context.Context, client *http.Client, deviceID string) (sentinelTokenResult, error) {
+	hw := hardwareIdentityForSeed(deviceID)
+	profile := sentinelProfileFor(hw, registerUserAgent, registerSentinelVersion)
+	p := buildLegacyRequirementsToken(hw, registerUserAgent)
+	var result sentinelTokenResult
+	for _, flow := range []string{"email_otp_validate", "username_password_create", "authorize_continue"} {
+		next, err := fetchAuthSentinel(ctx, client, deviceID, flow, p, hw, profile)
+		if err != nil {
+			return sentinelTokenResult{}, err
+		}
+		if flow == "username_password_create" {
+			result = next
+		}
+	}
+	return result, nil
+}
+
+func fetchAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow, p string, hw hardwareIdentity, profile sentinelProfile) (sentinelTokenResult, error) {
 	body, _ := json.Marshal(map[string]string{"p": p, "id": deviceID, "flow": flow})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, registerSentinelURL, bytes.NewReader(body))
 	if err != nil {

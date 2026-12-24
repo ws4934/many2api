@@ -79,7 +79,7 @@ func sentinelProfileFor(hw hardwareIdentity, userAgent, buildNumber string) sent
 		PixelRatio:           hw.PixelRatio,
 		ViewportWidth:        viewportWidth,
 		ViewportHeight:       viewportHeight,
-		Href:                 "https://chatgpt.com/",
+		Href:                 "https://auth.openai.com/",
 		BuildNumber:          buildNumber,
 		WebGLVendor:          hw.WebGLVendor,
 		WebGLRenderer:        hw.WebGLRenderer,
@@ -281,11 +281,11 @@ func newSentinelWindowFor(p sentinelProfile) vmValue {
 
 	location := newSentinelObject()
 	location.set("href", p.Href)
-	location.set("origin", "https://chatgpt.com")
+	location.set("origin", "https://auth.openai.com")
 	location.set("pathname", "/")
 	location.set("protocol", "https:")
-	location.set("host", "chatgpt.com")
-	location.set("hostname", "chatgpt.com")
+	location.set("host", "auth.openai.com")
+	location.set("hostname", "auth.openai.com")
 	// document.location is the same Location object as window.location; the
 	// fingerprint reads it off document, so it must carry the same fields.
 	document.set("location", location)

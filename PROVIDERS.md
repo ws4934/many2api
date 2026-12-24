@@ -105,6 +105,11 @@ Provider 的能力由 `Definition` 声明，再由可选接口实现：对话、
 
 ## ChatGPT 接入步骤
 
+0. **协议注册**（管理端 → ChatGPT 注册）：
+   - 复用 Muse 注册设置里的 OmniMail 配置：可选 `omnimail`（自建域名随机邮箱）、`icloud`（iCloud 隐藏邮箱转发）或 `manual`（手动邮箱/手动验证码）。
+   - 可选择「任务代理」里的代理地址库配置；注册全程（NextAuth 授权、Sentinel、注册、发码/验码、创建账号、会话读取）都走同一个代理出口，不配置时直连。
+   - 注册使用纯 HTTP 协议（NextAuth 登录入口、auth.openai.com 注册链路、Sentinel SDK 指纹与 PoW/Turnstile/SO、邮箱 OTP），不启动浏览器。注册成功后保存 ChatGPT 网页会话 Cookie，后续由账号页的会话续期机制自动刷新 access token。
+
 1. **添加账号**（账号页 → ChatGPT 标签）：
    - **浏览器 OAuth**：打开授权链接并登录，把浏览器地址栏里的完整回调 URL（`https://platform.openai.com/auth/callback?code=…&state=…`）粘贴回来。会话 10 分钟内有效。
    - **导入**：JSON、JSONL，或每行一个 access token。只有 refresh token 的记录会在导入时换取 token。导入时会查询身份和套餐（plan）。

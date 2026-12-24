@@ -753,7 +753,7 @@ func vmStrictEqual(a, b vmValue) bool {
 // client build number rather than hardcoded.
 func sentinelScriptSrc(profile sentinelProfile) string {
 	if profile.BuildNumber == "" {
-		return "https://chatgpt.com/backend-api/sentinel/sdk.js"
+		return "https://sentinel.openai.com/backend-api/sentinel/sdk.js"
 	}
-	return "https://chatgpt.com/sentinel/" + profile.BuildNumber + "/sdk.js"
+	return "https://sentinel.openai.com/sentinel/" + profile.BuildNumber + "/sdk.js"
 }
