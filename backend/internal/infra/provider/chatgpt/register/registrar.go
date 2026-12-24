@@ -877,9 +877,6 @@ func (w *worker) sendPasswordlessSignupOTP(ctx context.Context) error {
 		return err
 	}
 	headers["Accept"] = "*/*"
-	// The browser fetch from /email-verification carries Origin; authSentinelHeaders
-	// strips it for the JSON auth endpoints that do not send one.
-	headers["Origin"] = registerAuthBase
 	delete(headers, "Content-Type")
 	status, payload, _, _, err := w.request(ctx, http.MethodPost, registerAuthBase+"/api/accounts/passwordless/send-otp", nil, headers, true)
 	if err != nil {
