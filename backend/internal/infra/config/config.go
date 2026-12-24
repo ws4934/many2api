@@ -51,23 +51,24 @@ var buildForbiddenCodePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{
 
 // Config 表示后端运行配置。
 type Config struct {
-	BrowserProxy      BrowserProxyConfig      `yaml:"browserProxy"`
-	Server            ServerConfig            `yaml:"server"`
-	Frontend          FrontendConfig          `yaml:"frontend"`
-	Database          DatabaseConfig          `yaml:"database"`
-	RuntimeStore      RuntimeStoreConfig      `yaml:"runtimeStore"`
-	Deployment        DeploymentConfig        `yaml:"deployment"`
-	Auth              AuthConfig              `yaml:"auth"`
-	Secrets           Secrets                 `yaml:"secrets"`
-	BootstrapAdmin    BootstrapAdminConfig    `yaml:"bootstrapAdmin"`
-	Provider          ProviderConfig          `yaml:"provider"`
-	Batch             BatchConfig             `yaml:"-"`
-	Media             MediaConfig             `yaml:"media"`
-	Routing           RoutingConfig           `yaml:"routing"`
-	Audit             AuditConfig             `yaml:"audit"`
-	QualityGuard      QualityGuardConfig      `yaml:"qualityGuard"`
-	ClientKeyDefaults ClientKeyDefaultsConfig `yaml:"clientKeyDefaults"`
-	Accounts          AccountsConfig          `yaml:"-"`
+	BrowserProxy        BrowserProxyConfig        `yaml:"browserProxy"`
+	Server              ServerConfig              `yaml:"server"`
+	Frontend            FrontendConfig            `yaml:"frontend"`
+	Database            DatabaseConfig            `yaml:"database"`
+	RuntimeStore        RuntimeStoreConfig        `yaml:"runtimeStore"`
+	Deployment          DeploymentConfig          `yaml:"deployment"`
+	Auth                AuthConfig                `yaml:"auth"`
+	Secrets             Secrets                   `yaml:"secrets"`
+	BootstrapAdmin      BootstrapAdminConfig      `yaml:"bootstrapAdmin"`
+	Provider            ProviderConfig            `yaml:"provider"`
+	Batch               BatchConfig               `yaml:"-"`
+	Media               MediaConfig               `yaml:"media"`
+	Routing             RoutingConfig             `yaml:"routing"`
+	Audit               AuditConfig               `yaml:"audit"`
+	QualityGuard        QualityGuardConfig        `yaml:"qualityGuard"`
+	ClientKeyDefaults   ClientKeyDefaultsConfig   `yaml:"clientKeyDefaults"`
+	ChatGPTRegistration ChatGPTRegistrationConfig `yaml:"chatGPTRegistration"`
+	Accounts            AccountsConfig            `yaml:"-"`
 }
 
 type ServerConfig struct {
@@ -213,6 +214,18 @@ type ChatGPTProviderConfig struct {
 	DefaultImageModel string `yaml:"defaultImageModel"`
 	// CloudflareClearance solves challenges on demand through FlareSolverr.
 	CloudflareClearance bool `yaml:"cloudflareClearance"`
+}
+
+// ChatGPTRegistrationConfig holds protocol-only registration auto-replenish
+// defaults. OmniMail credentials are shared with Muse registration settings.
+type ChatGPTRegistrationConfig struct {
+	AutoReplenish               bool     `yaml:"autoReplenish"`
+	AutoReplenishTarget         int      `yaml:"autoReplenishTarget"`
+	AutoReplenishBatchSize      int      `yaml:"autoReplenishBatchSize"`
+	AutoReplenishInterval       Duration `yaml:"autoReplenishInterval"`
+	AutoReplenishEmailProvider  string   `yaml:"autoReplenishEmailProvider"`
+	AutoReplenishProxyProfileID uint64   `yaml:"autoReplenishProxyProfileID"`
+	AutoReplenishDomain         string   `yaml:"autoReplenishDomain"`
 }
 
 const (

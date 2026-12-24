@@ -5,6 +5,7 @@ export type ChatGPTRegistrationOptions = {
   emailProviders: string[];
   defaultEmailProvider: string;
   omniMailConfigured: boolean;
+  iCloudConfigured: boolean;
   otpTimeoutSeconds: number;
   sessionTTLSeconds: number;
   maxConcurrent: number;
@@ -16,6 +17,8 @@ export type ChatGPTRegistrationView = {
   step: string;
   email?: string;
   emailProvider?: string;
+  batchId?: string;
+  batchIndex?: number;
   accountId?: number;
   userId?: string;
   plan?: string;
@@ -34,6 +37,42 @@ export type ChatGPTRegistrationInput = {
   firstName?: string;
   lastName?: string;
   birthDate?: string;
+  count?: number;
+};
+
+export type ChatGPTBatchView = {
+  id: string;
+  state: string;
+  total: number;
+  pending: number;
+  running: number;
+  succeeded: number;
+  failed: number;
+  cancelled: number;
+  auto: boolean;
+  createdAt: string;
+  updatedAt: string;
+  items: ChatGPTRegistrationView[];
+};
+
+export type ChatGPTAutoReplenishSettings = {
+  enabled: boolean;
+  targetAvailable: number;
+  batchSize: number;
+  intervalSeconds: number;
+  emailProvider: string;
+  proxyProfileId?: string;
+  domain?: string;
+};
+
+export type ChatGPTAutoReplenishStatus = {
+  settings: ChatGPTAutoReplenishSettings;
+  available: number;
+  total: number;
+  active: number;
+  lastCheckAt?: string;
+  lastAction?: string;
+  lastError?: string;
 };
 
 const viewShape = {
@@ -42,6 +81,8 @@ const viewShape = {
   step: isString,
   email: isOptional(isString),
   emailProvider: isOptional(isString),
+  batchId: isOptional(isString),
+  batchIndex: isOptional(isNumber),
   accountId: isOptional(isNumber),
   userId: isOptional(isString),
   plan: isOptional(isString),
@@ -58,6 +99,7 @@ export function getChatGPTRegistrationOptions(): Promise<ChatGPTRegistrationOpti
     emailProviders: isArrayOf(isString),
     defaultEmailProvider: isString,
     omniMailConfigured: isBoolean,
+    iCloudConfigured: isBoolean,
     otpTimeoutSeconds: isNumber,
     sessionTTLSeconds: isNumber,
     maxConcurrent: isNumber,
@@ -82,4 +124,70 @@ export function cancelChatGPTRegistration(id: string): Promise<{ cancelled: bool
 
 export function submitChatGPTRegistrationOTP(id: string, code: string): Promise<{ submitted: boolean }> {
   return apiRequest(`/api/admin/v1/chatgpt/registrations/${encodeURIComponent(id)}/otp`, { method: "POST", body: { code } }, decodeBooleanResult<{ submitted: boolean }>("submitted"));
+}
+
+const batchShape = {
+  id: isString,
+  state: isString,
+  total: isNumber,
+  pending: isNumber,
+  running: isNumber,
+  succeeded: isNumber,
+  failed: isNumber,
+  cancelled: isNumber,
+  auto: isBoolean,
+  createdAt: isString,
+  updatedAt: isString,
+  items: isArrayOf(hasShape(viewShape)),
+};
+const decodeBatch = createObjectDecoder<ChatGPTBatchView>("ChatGPT registration batch", batchShape);
+
+export function startChatGPTBatch(input: ChatGPTRegistrationInput): Promise<ChatGPTBatchView> {
+  return apiRequest("/api/admin/v1/chatgpt/registrations/batches", { method: "POST", body: input }, decodeBatch);
+}
+
+export function listChatGPTBatches(): Promise<{ items: ChatGPTBatchView[] }> {
+  return apiRequest("/api/admin/v1/chatgpt/registrations/batches", {}, createObjectDecoder("ChatGPT registration batches", { items: isArrayOf(hasShape(batchShape)) }));
+}
+
+export function getChatGPTBatch(id: string): Promise<ChatGPTBatchView> {
+  return apiRequest(`/api/admin/v1/chatgpt/registrations/batches/${encodeURIComponent(id)}`, {}, decodeBatch);
+}
+
+export function cancelChatGPTBatch(id: string): Promise<{ cancelled: boolean }> {
+  return apiRequest(`/api/admin/v1/chatgpt/registrations/batches/${encodeURIComponent(id)}`, { method: "DELETE" }, decodeBooleanResult<{ cancelled: boolean }>("cancelled"));
+}
+
+const autoSettingsShape = {
+  enabled: isBoolean,
+  targetAvailable: isNumber,
+  batchSize: isNumber,
+  intervalSeconds: isNumber,
+  emailProvider: isString,
+  proxyProfileId: isOptional(isString),
+  domain: isOptional(isString),
+};
+
+export function getChatGPTAutoReplenish(): Promise<ChatGPTAutoReplenishStatus> {
+  return apiRequest("/api/admin/v1/chatgpt/registrations/auto-replenish", {}, createObjectDecoder<ChatGPTAutoReplenishStatus>("ChatGPT auto replenish", {
+    settings: hasShape(autoSettingsShape),
+    available: isNumber,
+    total: isNumber,
+    active: isNumber,
+    lastCheckAt: isOptional(isString),
+    lastAction: isOptional(isString),
+    lastError: isOptional(isString),
+  }));
+}
+
+export function updateChatGPTAutoReplenish(input: ChatGPTAutoReplenishSettings): Promise<ChatGPTAutoReplenishStatus> {
+  return apiRequest("/api/admin/v1/chatgpt/registrations/auto-replenish", { method: "PUT", body: input }, createObjectDecoder<ChatGPTAutoReplenishStatus>("ChatGPT auto replenish", {
+    settings: hasShape(autoSettingsShape),
+    available: isNumber,
+    total: isNumber,
+    active: isNumber,
+    lastCheckAt: isOptional(isString),
+    lastAction: isOptional(isString),
+    lastError: isOptional(isString),
+  }));
 }

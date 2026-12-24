@@ -31,16 +31,23 @@ import (
 var ErrSessionNotFound = errors.New("ChatGPT 注册会话不存在或已过期")
 
 type Config struct {
-	EmailProvider    string
-	OmniMailBaseURL  string
-	OmniMailEmail    string
-	OmniMailPassword string
-	OmniMailDomain   string
-	ICloudForward    string
-	ICloudAccountID  string
-	OTPTimeout       time.Duration
-	SessionTTL       time.Duration
-	MaxConcurrent    int
+	EmailProvider               string
+	OmniMailBaseURL             string
+	OmniMailEmail               string
+	OmniMailPassword            string
+	OmniMailDomain              string
+	ICloudForward               string
+	ICloudAccountID             string
+	OTPTimeout                  time.Duration
+	SessionTTL                  time.Duration
+	MaxConcurrent               int
+	AutoReplenish               bool
+	AutoReplenishTarget         int
+	AutoReplenishBatchSize      int
+	AutoReplenishInterval       time.Duration
+	AutoReplenishEmailProvider  string
+	AutoReplenishProxyProfileID uint64
+	AutoReplenishDomain         string
 }
 
 type StartInput struct {
@@ -53,6 +60,7 @@ type StartInput struct {
 	LastName       string `json:"lastName,omitempty"`
 	BirthDate      string `json:"birthDate,omitempty"`
 	DeviceID       string `json:"deviceId,omitempty"`
+	Count          int    `json:"count,omitempty"`
 }
 
 type View struct {
@@ -61,6 +69,8 @@ type View struct {
 	Step          string    `json:"step"`
 	Email         string    `json:"email,omitempty"`
 	EmailProvider string    `json:"emailProvider,omitempty"`
+	BatchID       string    `json:"batchId,omitempty"`
+	BatchIndex    int       `json:"batchIndex,omitempty"`
 	AccountID     uint64    `json:"accountId,omitempty"`
 	UserID        string    `json:"userId,omitempty"`
 	Plan          string    `json:"plan,omitempty"`
@@ -78,6 +88,8 @@ type session struct {
 	step          string
 	email         string
 	emailProvider string
+	batchID       string
+	batchIndex    int
 	accountID     uint64
 	userID        string
 	plan          string
@@ -101,15 +113,27 @@ type Service struct {
 
 	mu       sync.Mutex
 	sessions map[string]*session
+	batches  map[string]*batch
 	active   int
+
+	autoMu     sync.Mutex
+	auto       AutoReplenishSettings
+	autoStatus AutoReplenishStatus
 }
 
 func NewService(registrar *chatgptregister.Registrar, pool repository.EmailPoolRepository, profiles repository.EgressProxyProfileRepository, accounts *accountapp.Service, egress *infraegress.Manager, cfg Config) *Service {
 	cfg = normalizeConfig(cfg)
-	return &Service{
+	svc := &Service{
 		registrar: registrar, pool: pool, profiles: profiles, accounts: accounts, egress: egress, cfg: cfg,
-		logger: slog.Default(), sessions: map[string]*session{},
+		logger: slog.Default(), sessions: map[string]*session{}, batches: map[string]*batch{},
 	}
+	svc.auto = normalizeAutoReplenish(AutoReplenishSettings{
+		Enabled: cfg.AutoReplenish, TargetAvailable: cfg.AutoReplenishTarget,
+		BatchSize: cfg.AutoReplenishBatchSize, IntervalSeconds: int(cfg.AutoReplenishInterval.Seconds()),
+		EmailProvider: cfg.AutoReplenishEmailProvider, ProxyProfileID: cfg.AutoReplenishProxyProfileID,
+		Domain: cfg.AutoReplenishDomain,
+	}, cfg)
+	return svc
 }
 
 func (s *Service) SetLogger(logger *slog.Logger) {
@@ -145,33 +169,42 @@ func (s *Service) Options() map[string]any {
 		"emailProviders":       providers,
 		"defaultEmailProvider": s.cfg.EmailProvider,
 		"omniMailConfigured":   s.cfg.OmniMailBaseURL != "" && s.cfg.OmniMailEmail != "" && s.cfg.OmniMailPassword != "",
+		"iCloudConfigured":     s.cfg.ICloudForward != "" && s.cfg.OmniMailBaseURL != "" && s.cfg.OmniMailEmail != "" && s.cfg.OmniMailPassword != "",
 		"otpTimeoutSeconds":    int(s.cfg.OTPTimeout.Seconds()),
 		"sessionTTLSeconds":    int(s.cfg.SessionTTL.Seconds()),
 		"maxConcurrent":        s.cfg.MaxConcurrent,
 	}
 }
 
-func (s *Service) Start(ctx context.Context, adminID uint64, input StartInput) (View, error) {
+func (s *Service) validateStart(ctx context.Context, input StartInput) (string, string, error) {
 	selection := strings.ToLower(strings.TrimSpace(input.EmailProvider))
 	if selection == "" {
 		selection = s.cfg.EmailProvider
 	}
 	if selection != "omnimail" && selection != "icloud" && selection != "manual" {
-		return View{}, fmt.Errorf("不支持的邮箱类型")
+		return "", "", fmt.Errorf("不支持的邮箱类型")
 	}
 	var encryptedProxy string
 	if input.ProxyProfileID != 0 {
 		if s.profiles == nil {
-			return View{}, fmt.Errorf("代理地址库不可用")
+			return "", "", fmt.Errorf("代理地址库不可用")
 		}
 		profile, err := s.profiles.GetEgressProxyProfile(ctx, input.ProxyProfileID)
 		if err != nil {
-			return View{}, fmt.Errorf("所选代理不存在或无法读取")
+			return "", "", fmt.Errorf("所选代理不存在或无法读取")
 		}
 		encryptedProxy = profile.EncryptedProxyURL
 	}
-	if input.Email == "" && selection == "manual" {
-		return View{}, fmt.Errorf("手动邮箱需要填写邮箱地址")
+	if strings.TrimSpace(input.Email) == "" && selection == "manual" {
+		return "", "", fmt.Errorf("手动邮箱需要填写邮箱地址")
+	}
+	return selection, encryptedProxy, nil
+}
+
+func (s *Service) Start(ctx context.Context, adminID uint64, input StartInput) (View, error) {
+	selection, encryptedProxy, err := s.validateStart(ctx, input)
+	if err != nil {
+		return View{}, err
 	}
 	s.mu.Lock()
 	s.pruneLocked(time.Now().UTC())
@@ -245,6 +278,15 @@ func (s *Service) pruneLocked(now time.Time) {
 			delete(s.sessions, id)
 		}
 	}
+	for id, b := range s.batches {
+		b.mu.Lock()
+		finished := b.cancelled || len(b.sessionIDs) >= b.total
+		updated := b.updatedAt
+		b.mu.Unlock()
+		if finished && now.Sub(updated) > ttl {
+			delete(s.batches, id)
+		}
+	}
 }
 
 func (s *Service) Cancel(id string) error {
@@ -299,7 +341,7 @@ func (sess *session) setStep(step string) {
 func (sess *session) view() View {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	return View{ID: sess.id, State: sess.state, Step: sess.step, Email: sess.email, EmailProvider: sess.emailProvider, AccountID: sess.accountID, UserID: sess.userID, Plan: sess.plan, Error: sess.errText, Logs: append([]string(nil), sess.logs...), CreatedAt: sess.createdAt, UpdatedAt: sess.updatedAt}
+	return View{ID: sess.id, State: sess.state, Step: sess.step, Email: sess.email, EmailProvider: sess.emailProvider, BatchID: sess.batchID, BatchIndex: sess.batchIndex, AccountID: sess.accountID, UserID: sess.userID, Plan: sess.plan, Error: sess.errText, Logs: append([]string(nil), sess.logs...), CreatedAt: sess.createdAt, UpdatedAt: sess.updatedAt}
 }
 
 func (sess *session) finish(state, errText string) {

@@ -92,6 +92,7 @@ type Application struct {
 	gateway         *gateway.Service
 	media           *mediaapp.Service
 	museTasks       *museregapp.Service
+	chatgptReg      *chatgptregapp.Service
 	museTelemetry   *museregister.Telemetry
 	quotaRecovery   *quotarecoveryapp.Service
 	accounts        *accountapp.Service
@@ -508,7 +509,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (_ *Applic
 	return &Application{chatgpt: chatgptAdapter,
 		logger: logger, systemLogs: systemLogs, database: database, server: server, inferenceGate: inferenceConcurrency,
 		audits: auditService, responses: responseRepo, cleanupLock: refreshLock, runtime: runtimeStore,
-		settingsBus: settingsBus, invalidationBus: invalidationBus, settings: settingsService, gateway: gatewayService, media: mediaService, museTasks: museRegistrationService, museTelemetry: museTelemetry, quotaRecovery: quotaRecoveryService, accounts: accountService, models: modelService, clientKeys: clientKeyService, updates: updateService, invalidations: invalidationService,
+		settingsBus: settingsBus, invalidationBus: invalidationBus, settings: settingsService, gateway: gatewayService, media: mediaService, museTasks: museRegistrationService, chatgptReg: chatgptRegistrationService, museTelemetry: museTelemetry, quotaRecovery: quotaRecoveryService, accounts: accountService, models: modelService, clientKeys: clientKeyService, updates: updateService, invalidations: invalidationService,
 		accountRepo: accountRepo, modelRepo: modelRepo, providers: providers, web: webAdapter, egress: egressManager, egressOps: egressService, startup: startup,
 	}, nil
 }
@@ -575,10 +576,14 @@ func museRegisterConfig(cfg config.Config) museregister.RegisterConfig {
 
 func chatgptRegistrationConfig(cfg config.Config) chatgptregapp.Config {
 	r := cfg.Provider.Muse.Registration
+	c := cfg.ChatGPTRegistration
 	return chatgptregapp.Config{
 		EmailProvider: r.EmailProvider, OmniMailBaseURL: r.OmniMailBaseURL, OmniMailEmail: r.OmniMailEmail,
 		OmniMailPassword: r.OmniMailPassword, OmniMailDomain: r.OmniMailDomain, ICloudForward: r.ICloudForwardMailbox,
 		ICloudAccountID: r.ICloudAccountID, OTPTimeout: r.OTPTimeout.Value(), SessionTTL: r.SessionTTL.Value(), MaxConcurrent: r.MaxConcurrent,
+		AutoReplenish: c.AutoReplenish, AutoReplenishTarget: c.AutoReplenishTarget, AutoReplenishBatchSize: c.AutoReplenishBatchSize,
+		AutoReplenishInterval: c.AutoReplenishInterval.Value(), AutoReplenishEmailProvider: c.AutoReplenishEmailProvider,
+		AutoReplenishProxyProfileID: c.AutoReplenishProxyProfileID, AutoReplenishDomain: c.AutoReplenishDomain,
 	}
 }
 
@@ -759,6 +764,9 @@ func (a *Application) Run(ctx context.Context) error {
 	})
 	if a.museTasks != nil {
 		startBackground("muse_tasks", func(taskCtx context.Context) error { a.museTasks.Run(taskCtx); return nil })
+	}
+	if a.chatgptReg != nil {
+		startBackground("chatgpt_registration", func(taskCtx context.Context) error { a.chatgptReg.Run(taskCtx); return nil })
 	}
 	startBackground("quota_recovery", func(taskCtx context.Context) error {
 		a.quotaRecovery.Run(taskCtx)

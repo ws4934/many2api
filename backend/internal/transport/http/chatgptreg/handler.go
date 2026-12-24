@@ -23,6 +23,12 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 	noStore := func(c *gin.Context) { c.Header("Cache-Control", "private, no-store") }
 	group := router.Group("/chatgpt/registrations", noStore)
 	group.GET("/options", middleware.WithAdminID(h.options))
+	group.GET("/batches", middleware.WithAdminID(h.listBatches))
+	group.POST("/batches", middleware.WithAdminID(h.startBatch))
+	group.GET("/batches/:id", middleware.WithAdminID(h.getBatch))
+	group.DELETE("/batches/:id", middleware.WithAdminID(h.cancelBatch))
+	group.GET("/auto-replenish", middleware.WithAdminID(h.getAutoReplenish))
+	group.PUT("/auto-replenish", middleware.WithAdminID(h.updateAutoReplenish))
 	group.GET("", middleware.WithAdminID(h.list))
 	group.POST("", middleware.WithAdminID(h.start))
 	group.GET("/:id", middleware.WithAdminID(h.get))
@@ -90,4 +96,70 @@ func (h *Handler) submitOTP(c *gin.Context, _ uint64) {
 		return
 	}
 	response.Success(c, http.StatusOK, map[string]bool{"submitted": true})
+}
+
+func (h *Handler) startBatch(c *gin.Context, adminID uint64) {
+	var input chatgptregapp.StartInput
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.Error(c, http.StatusBadRequest, "invalidRequest", "请求参数无效")
+		return
+	}
+	view, err := h.service.StartBatch(c.Request.Context(), adminID, input, false)
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "chatgptRegistrationStartFailed", err.Error())
+		return
+	}
+	response.Success(c, http.StatusCreated, view)
+}
+
+func (h *Handler) listBatches(c *gin.Context, _ uint64) {
+	response.Success(c, http.StatusOK, map[string]any{"items": h.service.ListBatches()})
+}
+
+func (h *Handler) getBatch(c *gin.Context, _ uint64) {
+	view, err := h.service.GetBatch(c.Param("id"))
+	if err != nil {
+		if errors.Is(err, chatgptregapp.ErrBatchNotFound) {
+			response.Error(c, http.StatusNotFound, "chatgptRegistrationBatchNotFound", "注册批次不存在或已过期")
+			return
+		}
+		response.Error(c, http.StatusInternalServerError, "chatgptRegistrationBatchFailed", "读取注册批次失败")
+		return
+	}
+	response.Success(c, http.StatusOK, view)
+}
+
+func (h *Handler) cancelBatch(c *gin.Context, _ uint64) {
+	if err := h.service.CancelBatch(c.Param("id")); err != nil {
+		if errors.Is(err, chatgptregapp.ErrBatchNotFound) {
+			response.Error(c, http.StatusNotFound, "chatgptRegistrationBatchNotFound", "注册批次不存在或已过期")
+			return
+		}
+		response.Error(c, http.StatusInternalServerError, "chatgptRegistrationBatchCancelFailed", "取消注册批次失败")
+		return
+	}
+	response.Success(c, http.StatusOK, map[string]bool{"cancelled": true})
+}
+
+func (h *Handler) getAutoReplenish(c *gin.Context, _ uint64) {
+	status, err := h.service.AutoReplenishState(c.Request.Context())
+	if err != nil {
+		response.Error(c, http.StatusBadGateway, "chatgptAutoReplenishStatusFailed", "读取自动补号状态失败")
+		return
+	}
+	response.Success(c, http.StatusOK, status)
+}
+
+func (h *Handler) updateAutoReplenish(c *gin.Context, _ uint64) {
+	var input chatgptregapp.AutoReplenishSettings
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.Error(c, http.StatusBadRequest, "invalidRequest", "请求参数无效")
+		return
+	}
+	status, err := h.service.UpdateAutoReplenish(c.Request.Context(), input)
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "chatgptAutoReplenishInvalid", err.Error())
+		return
+	}
+	response.Success(c, http.StatusOK, status)
 }
