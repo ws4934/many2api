@@ -258,3 +258,19 @@ provider:
       falcoEnabled: false
       # CAA：从注册入口开始分批上报。后续转为登录时，前期事件可能已发送。
       caaEnabled: false
+
+# ChatGPT 纯协议注册自动补号默认值（管理端 ChatGPT 注册页可实时修改）
+chatGPTRegistration:
+  autoReplenish: false
+  # 目标可用账号数；低于目标时自动启动补号批次
+  autoReplenishTarget: 10
+  # 单次最多补号数量，1–50
+  autoReplenishBatchSize: 5
+  # 检查间隔，10s–1h
+  autoReplenishInterval: 60s
+  # 自动补号邮箱渠道：omnimail 或 icloud；manual 不支持
+  autoReplenishEmailProvider: "icloud"
+  # 代理地址库 ID；0 表示直连
+  autoReplenishProxyProfileID: 0
+  # OmniMail 域名渠道可选指定域名，留空随机
+  autoReplenishDomain: ""
