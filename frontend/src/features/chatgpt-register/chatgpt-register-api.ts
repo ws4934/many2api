@@ -65,6 +65,9 @@ export type ChatGPTAutoReplenishSettings = {
   proxyProfileId?: string;
   domain?: string;
   loginExisting?: boolean;
+  basis?: "accounts" | "image_quota";
+  targetImageQuota?: number;
+  imageQuotaPerAccount?: number;
 };
 
 export type ChatGPTAutoReplenishStatus = {
@@ -75,6 +78,9 @@ export type ChatGPTAutoReplenishStatus = {
   lastCheckAt?: string;
   lastAction?: string;
   lastError?: string;
+  imageQuotaRemaining?: number;
+  imageQuotaAccounts?: number;
+  imageQuotaWithQuota?: number;
 };
 
 const viewShape = {
@@ -169,6 +175,9 @@ const autoSettingsShape = {
   proxyProfileId: isOptional(isString),
   domain: isOptional(isString),
   loginExisting: isOptional(isBoolean),
+  basis: isOptional(isString),
+  targetImageQuota: isOptional(isNumber),
+  imageQuotaPerAccount: isOptional(isNumber),
 };
 
 export function getChatGPTAutoReplenish(): Promise<ChatGPTAutoReplenishStatus> {
@@ -180,6 +189,9 @@ export function getChatGPTAutoReplenish(): Promise<ChatGPTAutoReplenishStatus> {
     lastCheckAt: isOptional(isString),
     lastAction: isOptional(isString),
     lastError: isOptional(isString),
+    imageQuotaRemaining: isOptional(isNumber),
+    imageQuotaAccounts: isOptional(isNumber),
+    imageQuotaWithQuota: isOptional(isNumber),
   }));
 }
 
@@ -192,6 +204,9 @@ export function updateChatGPTAutoReplenish(input: ChatGPTAutoReplenishSettings):
     lastCheckAt: isOptional(isString),
     lastAction: isOptional(isString),
     lastError: isOptional(isString),
+    imageQuotaRemaining: isOptional(isNumber),
+    imageQuotaAccounts: isOptional(isNumber),
+    imageQuotaWithQuota: isOptional(isNumber),
   }));
 }
 

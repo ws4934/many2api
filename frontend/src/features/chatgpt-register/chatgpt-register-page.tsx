@@ -35,6 +35,7 @@ import {
 const terminalStates = new Set(["done", "failed", "cancelled"]);
 const defaultAutoForm: ChatGPTAutoReplenishSettings = {
   enabled: false, targetAvailable: 10, batchSize: 5, intervalSeconds: 60, emailProvider: "omnimail", loginExisting: false,
+  basis: "accounts", targetImageQuota: 10, imageQuotaPerAccount: 2,
 };
 
 type PageMode = "single" | "batch" | "auto" | "records";
@@ -494,6 +495,7 @@ export function ChatGPTRegisterPage() {
             <Repeat className="size-4 text-primary" />
             <h2 className="text-sm font-medium">{t("chatgptRegister.autoTitle")}</h2>
             {autoStatus ? <Badge variant="outline">{t("chatgptRegister.autoStatus", { available: autoStatus.available, total: autoStatus.total, active: autoStatus.active })}</Badge> : null}
+            {autoStatus && autoForm.basis === "image_quota" ? <Badge variant="outline">{t("chatgptRegister.autoImageQuotaStatus", { remaining: autoStatus.imageQuotaRemaining ?? 0, withQuota: autoStatus.imageQuotaWithQuota ?? 0, accounts: autoStatus.imageQuotaAccounts ?? 0 })}</Badge> : null}
           </div>
           <p className="text-sm text-muted-foreground">{t("chatgptRegister.autoDescription")}</p>
           <fieldset disabled={autoBusy} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -505,9 +507,25 @@ export function ChatGPTRegisterPage() {
               <Switch id="chatgpt-auto-enabled" checked={autoForm.enabled} onCheckedChange={(checked) => setAutoForm((prev) => ({ ...prev, enabled: checked }))} />
             </div>
             <div className="space-y-1.5">
+              <Label htmlFor="chatgpt-auto-basis">{t("chatgptRegister.autoBasis")}</Label>
+              <select id="chatgpt-auto-basis" className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm" value={autoForm.basis || "accounts"} onChange={(e) => setAutoForm((prev) => ({ ...prev, basis: e.target.value as "accounts" | "image_quota" }))}>
+                <option value="accounts">{t("chatgptRegister.autoBasisAccounts")}</option>
+                <option value="image_quota">{t("chatgptRegister.autoBasisImageQuota")}</option>
+              </select>
+            </div>
+            {autoForm.basis === "image_quota" ? <>
+              <div className="space-y-1.5">
+                <Label htmlFor="chatgpt-auto-image-target">{t("chatgptRegister.autoImageTarget")}</Label>
+                <Input id="chatgpt-auto-image-target" type="number" min={1} value={autoForm.targetImageQuota ?? 10} onChange={(e) => setAutoForm((prev) => ({ ...prev, targetImageQuota: Number(e.target.value) || 0 }))} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="chatgpt-auto-image-per">{t("chatgptRegister.autoImagePerAccount")}</Label>
+                <Input id="chatgpt-auto-image-per" type="number" min={1} max={1000} value={autoForm.imageQuotaPerAccount ?? 2} onChange={(e) => setAutoForm((prev) => ({ ...prev, imageQuotaPerAccount: Number(e.target.value) || 1 }))} />
+              </div>
+            </> : <div className="space-y-1.5">
               <Label htmlFor="chatgpt-auto-target">{t("chatgptRegister.autoTarget")}</Label>
               <Input id="chatgpt-auto-target" type="number" min={1} value={autoForm.targetAvailable} onChange={(e) => setAutoForm((prev) => ({ ...prev, targetAvailable: Number(e.target.value) || 0 }))} />
-            </div>
+            </div>}
             <div className="space-y-1.5">
               <Label htmlFor="chatgpt-auto-batch">{t("chatgptRegister.autoBatchSize")}</Label>
               <Input id="chatgpt-auto-batch" type="number" min={1} max={50} value={autoForm.batchSize} onChange={(e) => setAutoForm((prev) => ({ ...prev, batchSize: Number(e.target.value) || 1 }))} />
@@ -545,6 +563,7 @@ export function ChatGPTRegisterPage() {
               <Switch id="chatgpt-auto-login-existing" checked={autoForm.loginExisting === true} onCheckedChange={(checked) => setAutoForm((prev) => ({ ...prev, loginExisting: checked }))} />
             </div>
           </fieldset>
+          {autoForm.basis === "image_quota" ? <p className="mt-3 text-xs text-muted-foreground">{t("chatgptRegister.autoImageQuotaHint")}</p> : null}
           {autoStatus?.lastAction ? <p className="mt-3 text-sm text-muted-foreground">{autoStatus.lastAction}</p> : null}
           {autoStatus?.lastError || autoError ? <p role="alert" className="mt-3 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{autoError || autoStatus?.lastError}</p> : null}
           <div className="mt-4 flex items-center gap-2">

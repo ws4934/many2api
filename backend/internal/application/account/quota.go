@@ -44,6 +44,43 @@ type quotaModeSnapshotAdapter interface {
 	QuotaModeSyncReadsSnapshot()
 }
 
+// ChatGPTImageQuotaSummary sums the remaining image_gen quota across enabled
+// active ChatGPT accounts. It reads already-synced windows; callers decide
+// whether to sync quotas first.
+func (s *Service) ChatGPTImageQuotaSummary(ctx context.Context) (remaining int64, accounts int64, withQuota int64, err error) {
+	values, err := s.accounts.ListEnabled(ctx, accountdomain.ProviderChatGPT)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	ids := make([]uint64, 0, len(values))
+	for _, value := range values {
+		if value.AuthStatus == accountdomain.AuthStatusActive {
+			ids = append(ids, value.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return 0, 0, 0, nil
+	}
+	windows, err := s.accounts.GetQuotaWindows(ctx, ids)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	for _, id := range ids {
+		accounts++
+		var accountRemaining int64
+		for _, window := range windows[id] {
+			if window.Mode == provider.ChatGPTWebImageMode && window.Remaining > 0 {
+				accountRemaining += int64(window.Remaining)
+			}
+		}
+		if accountRemaining > 0 {
+			withQuota++
+			remaining += accountRemaining
+		}
+	}
+	return remaining, accounts, withQuota, nil
+}
+
 func (s *Service) HasQuotaWindows(ctx context.Context, id uint64) (bool, error) {
 	return s.accounts.HasQuotaWindows(ctx, id)
 }

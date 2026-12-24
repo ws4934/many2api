@@ -222,6 +222,7 @@ func TestChatGPTRegistrationSettingsRepositoryRoundTrip(t *testing.T) {
 	want := settingsdomain.ChatGPTRegistrationSettings{
 		Enabled: true, TargetAvailable: 12, BatchSize: 3, IntervalSeconds: 45,
 		EmailProvider: "icloud", ProxyProfileID: 7, Domain: "example.test", LoginExisting: true,
+		Basis: "image_quota", TargetImageQuota: 24, ImageQuotaPerAccount: 3,
 	}
 	if err := repo.Save(ctx, want); err != nil {
 		t.Fatal(err)

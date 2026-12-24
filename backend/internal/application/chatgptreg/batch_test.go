@@ -163,3 +163,37 @@ func TestTaskStoreRestoresInterruptedAndClearsFinished(t *testing.T) {
 		t.Fatal("cleared task still available")
 	}
 }
+
+func TestImageQuotaAccountNeed(t *testing.T) {
+	cases := []struct {
+		name       string
+		deficit    int64
+		perAccount int
+		maxBatch   int
+		want       int
+	}{
+		{"zero deficit", 0, 2, 5, 0},
+		{"round up", 3, 2, 5, 2},
+		{"exact", 4, 2, 5, 2},
+		{"cap batch", 20, 2, 5, 5},
+		{"default per account", 3, 0, 5, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := imageQuotaAccountNeed(tc.deficit, tc.perAccount, tc.maxBatch); got != tc.want {
+				t.Fatalf("imageQuotaAccountNeed(%d,%d,%d) = %d, want %d", tc.deficit, tc.perAccount, tc.maxBatch, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeAutoReplenishImageQuotaBasis(t *testing.T) {
+	settings := normalizeAutoReplenish(AutoReplenishSettings{Enabled: true, Basis: "IMAGE_QUOTA", TargetImageQuota: 9, ImageQuotaPerAccount: 3}, Config{})
+	if settings.Basis != "image_quota" || settings.TargetImageQuota != 9 || settings.ImageQuotaPerAccount != 3 {
+		t.Fatalf("normalized settings = %+v", settings)
+	}
+	legacy := normalizeAutoReplenish(AutoReplenishSettings{Enabled: true, TargetAvailable: 5}, Config{})
+	if legacy.Basis != "accounts" || legacy.TargetImageQuota != 10 || legacy.ImageQuotaPerAccount != 2 {
+		t.Fatalf("legacy normalized settings = %+v", legacy)
+	}
+}

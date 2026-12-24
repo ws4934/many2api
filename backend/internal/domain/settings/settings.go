@@ -44,14 +44,17 @@ func NormalizeWebFreeVideoDurationCap(value int) int {
 
 // ChatGPTRegistrationSettings 是 ChatGPT 注册页自动补号设置的持久化形态。
 type ChatGPTRegistrationSettings struct {
-	Enabled         bool
-	TargetAvailable int
-	BatchSize       int
-	IntervalSeconds int
-	EmailProvider   string
-	ProxyProfileID  uint64
-	Domain          string
-	LoginExisting   bool
+	Enabled              bool
+	TargetAvailable      int
+	BatchSize            int
+	IntervalSeconds      int
+	EmailProvider        string
+	ProxyProfileID       uint64
+	Domain               string
+	LoginExisting        bool
+	Basis                string
+	TargetImageQuota     int
+	ImageQuotaPerAccount int
 }
 
 // Config 表示可跨重启持久化并支持热加载的网关运行参数。

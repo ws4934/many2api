@@ -56,24 +56,30 @@ type BatchView struct {
 // loop counts schedulable ChatGPT accounts and starts a batch only while the
 // previous registration work is idle, avoiding duplicate refill bursts.
 type AutoReplenishSettings struct {
-	Enabled         bool   `json:"enabled"`
-	TargetAvailable int    `json:"targetAvailable"`
-	BatchSize       int    `json:"batchSize"`
-	IntervalSeconds int    `json:"intervalSeconds"`
-	EmailProvider   string `json:"emailProvider"`
-	ProxyProfileID  uint64 `json:"proxyProfileId,string,omitempty"`
-	Domain          string `json:"domain,omitempty"`
-	LoginExisting   bool   `json:"loginExisting,omitempty"`
+	Enabled              bool   `json:"enabled"`
+	TargetAvailable      int    `json:"targetAvailable"`
+	BatchSize            int    `json:"batchSize"`
+	IntervalSeconds      int    `json:"intervalSeconds"`
+	EmailProvider        string `json:"emailProvider"`
+	ProxyProfileID       uint64 `json:"proxyProfileId,string,omitempty"`
+	Domain               string `json:"domain,omitempty"`
+	LoginExisting        bool   `json:"loginExisting,omitempty"`
+	Basis                string `json:"basis,omitempty"`
+	TargetImageQuota     int    `json:"targetImageQuota,omitempty"`
+	ImageQuotaPerAccount int    `json:"imageQuotaPerAccount,omitempty"`
 }
 
 type AutoReplenishStatus struct {
-	Settings    AutoReplenishSettings `json:"settings"`
-	Available   int64                 `json:"available"`
-	Total       int64                 `json:"total"`
-	Active      int                   `json:"active"`
-	LastCheckAt *time.Time            `json:"lastCheckAt,omitempty"`
-	LastAction  string                `json:"lastAction,omitempty"`
-	LastError   string                `json:"lastError,omitempty"`
+	Settings            AutoReplenishSettings `json:"settings"`
+	Available           int64                 `json:"available"`
+	Total               int64                 `json:"total"`
+	Active              int                   `json:"active"`
+	LastCheckAt         *time.Time            `json:"lastCheckAt,omitempty"`
+	LastAction          string                `json:"lastAction,omitempty"`
+	LastError           string                `json:"lastError,omitempty"`
+	ImageQuotaRemaining int64                 `json:"imageQuotaRemaining,omitempty"`
+	ImageQuotaAccounts  int64                 `json:"imageQuotaAccounts,omitempty"`
+	ImageQuotaWithQuota int64                 `json:"imageQuotaWithQuota,omitempty"`
 }
 
 func normalizeAutoReplenish(settings AutoReplenishSettings, cfg Config) AutoReplenishSettings {
@@ -103,13 +109,35 @@ func normalizeAutoReplenish(settings AutoReplenishSettings, cfg Config) AutoRepl
 		settings.IntervalSeconds = maxAutoInterval
 	}
 	settings.Domain = strings.TrimSpace(settings.Domain)
+	settings.Basis = strings.ToLower(strings.TrimSpace(settings.Basis))
+	if settings.Basis != "image_quota" {
+		settings.Basis = "accounts"
+	}
+	if settings.TargetImageQuota <= 0 {
+		settings.TargetImageQuota = 10
+	}
+	if settings.ImageQuotaPerAccount <= 0 {
+		settings.ImageQuotaPerAccount = 2
+	}
+	if settings.ImageQuotaPerAccount > 1000 {
+		settings.ImageQuotaPerAccount = 1000
+	}
 	return settings
 }
 
 func (s *Service) UpdateAutoReplenish(ctx context.Context, settings AutoReplenishSettings) (AutoReplenishStatus, error) {
 	settings = normalizeAutoReplenish(settings, s.cfg)
-	if settings.Enabled && settings.TargetAvailable <= 0 {
+	if settings.Enabled && settings.Basis == "accounts" && settings.TargetAvailable <= 0 {
 		return AutoReplenishStatus{}, errors.New("自动补号目标数量必须大于 0")
+	}
+	if settings.Enabled && settings.Basis == "image_quota" && settings.TargetImageQuota <= 0 {
+		return AutoReplenishStatus{}, errors.New("目标生图额度必须大于 0")
+	}
+	if settings.TargetImageQuota > 1000000 {
+		return AutoReplenishStatus{}, errors.New("目标生图额度过大")
+	}
+	if settings.ImageQuotaPerAccount < 1 || settings.ImageQuotaPerAccount > 1000 {
+		return AutoReplenishStatus{}, errors.New("每个账号预估生图额度必须在 1 到 1000 之间")
 	}
 	if settings.Enabled && settings.EmailProvider == "manual" {
 		return AutoReplenishStatus{}, errors.New("自动补号需要使用 OmniMail 或 iCloud 邮箱渠道")
@@ -139,6 +167,7 @@ func (s *Service) UpdateAutoReplenish(ctx context.Context, settings AutoReplenis
 			Enabled: settings.Enabled, TargetAvailable: settings.TargetAvailable, BatchSize: settings.BatchSize,
 			IntervalSeconds: settings.IntervalSeconds, EmailProvider: settings.EmailProvider,
 			ProxyProfileID: settings.ProxyProfileID, Domain: settings.Domain, LoginExisting: settings.LoginExisting,
+			Basis: settings.Basis, TargetImageQuota: settings.TargetImageQuota, ImageQuotaPerAccount: settings.ImageQuotaPerAccount,
 		}); err != nil {
 			return AutoReplenishStatus{}, fmt.Errorf("保存自动补号设置失败: %w", err)
 		}
@@ -164,6 +193,13 @@ func (s *Service) AutoReplenishState(ctx context.Context) (AutoReplenishStatus, 
 		}
 		if provider, ok := summary.Providers[string(accountdomain.ProviderChatGPT)]; ok {
 			status.Available, status.Total = provider.Available, provider.Total
+		}
+		if status.Settings.Basis == "image_quota" {
+			remaining, accounts, withQuota, err := s.accounts.ChatGPTImageQuotaSummary(ctx)
+			if err != nil {
+				return AutoReplenishStatus{}, err
+			}
+			status.ImageQuotaRemaining, status.ImageQuotaAccounts, status.ImageQuotaWithQuota = remaining, accounts, withQuota
 		}
 	}
 	return status, nil
@@ -211,6 +247,10 @@ func (s *Service) checkAutoReplenish(ctx context.Context) {
 		s.setAutoError(errors.New("账号服务不可用"))
 		return
 	}
+	if settings.Basis == "image_quota" {
+		s.checkAutoReplenishImageQuota(ctx, settings)
+		return
+	}
 	summary, err := s.accounts.Summary(ctx)
 	if err != nil {
 		s.setAutoError(fmt.Errorf("读取 ChatGPT 账号数量失败: %w", err))
@@ -249,6 +289,82 @@ func (s *Service) checkAutoReplenish(ctx context.Context) {
 		return
 	}
 	s.setAutoAction(fmt.Sprintf("已自动启动 %d 个补号任务（批次 %s）", need, view.ID))
+}
+
+func (s *Service) checkAutoReplenishImageQuota(ctx context.Context, settings AutoReplenishSettings) {
+	syncCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	done, failed, skipped, syncErr := s.accounts.SyncAllQuotasWithProgress(syncCtx, accountdomain.ProviderChatGPT, nil)
+	cancel()
+	if syncErr != nil {
+		s.setAutoError(fmt.Errorf("同步 ChatGPT 生图额度失败: %w", syncErr))
+		return
+	}
+	if failed > 0 {
+		s.logger.Warn("chatgpt_image_quota_sync_partial", "done", done, "failed", failed, "skipped", skipped)
+	}
+	remaining, accounts, withQuota, err := s.accounts.ChatGPTImageQuotaSummary(ctx)
+	if err != nil {
+		s.setAutoError(fmt.Errorf("计算 ChatGPT 生图额度失败: %w", err))
+		return
+	}
+	summary, err := s.accounts.Summary(ctx)
+	if err != nil {
+		s.setAutoError(fmt.Errorf("读取 ChatGPT 账号数量失败: %w", err))
+		return
+	}
+	provider := summary.Providers[string(accountdomain.ProviderChatGPT)]
+	s.autoMu.Lock()
+	s.autoStatus.Available, s.autoStatus.Total = provider.Available, provider.Total
+	s.autoStatus.ImageQuotaRemaining, s.autoStatus.ImageQuotaAccounts, s.autoStatus.ImageQuotaWithQuota = remaining, accounts, withQuota
+	s.autoStatus.LastError = ""
+	s.autoMu.Unlock()
+	target := int64(settings.TargetImageQuota)
+	if remaining >= target {
+		s.setAutoAction(fmt.Sprintf("生图额度已达到目标（剩余 %d / 目标 %d）", remaining, target))
+		return
+	}
+	s.mu.Lock()
+	active := s.active
+	s.mu.Unlock()
+	if active > 0 {
+		s.setAutoAction("已有注册任务进行中，等待下一轮检查")
+		return
+	}
+	perAccount := settings.ImageQuotaPerAccount
+	if perAccount <= 0 {
+		perAccount = 2
+	}
+	need := imageQuotaAccountNeed(target-remaining, perAccount, settings.BatchSize)
+	if need <= 0 {
+		return
+	}
+	input := StartInput{
+		EmailProvider: settings.EmailProvider, Domain: settings.Domain,
+		ProxyProfileID: settings.ProxyProfileID, LoginExisting: settings.LoginExisting, Count: need,
+	}
+	view, err := s.StartBatch(ctx, 0, input, true)
+	if err != nil {
+		s.setAutoError(fmt.Errorf("启动自动补号失败: %w", err))
+		return
+	}
+	s.setAutoAction(fmt.Sprintf("已自动启动 %d 个补号任务（生图额度 %d/%d，批次 %s）", need, remaining, target, view.ID))
+}
+
+func imageQuotaAccountNeed(deficit int64, perAccount, maxBatch int) int {
+	if deficit <= 0 {
+		return 0
+	}
+	if perAccount <= 0 {
+		perAccount = 2
+	}
+	need := int((deficit + int64(perAccount) - 1) / int64(perAccount))
+	if maxBatch > 0 && need > maxBatch {
+		need = maxBatch
+	}
+	if need < 1 {
+		need = 1
+	}
+	return need
 }
 
 func (s *Service) setAutoError(err error) {

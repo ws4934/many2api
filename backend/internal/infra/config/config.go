@@ -219,14 +219,17 @@ type ChatGPTProviderConfig struct {
 // ChatGPTRegistrationConfig holds protocol-only registration auto-replenish
 // defaults. OmniMail credentials are shared with Muse registration settings.
 type ChatGPTRegistrationConfig struct {
-	AutoReplenish               bool     `yaml:"autoReplenish"`
-	AutoReplenishTarget         int      `yaml:"autoReplenishTarget"`
-	AutoReplenishBatchSize      int      `yaml:"autoReplenishBatchSize"`
-	AutoReplenishInterval       Duration `yaml:"autoReplenishInterval"`
-	AutoReplenishEmailProvider  string   `yaml:"autoReplenishEmailProvider"`
-	AutoReplenishProxyProfileID uint64   `yaml:"autoReplenishProxyProfileID"`
-	AutoReplenishDomain         string   `yaml:"autoReplenishDomain"`
-	AutoReplenishLoginExisting  bool     `yaml:"autoReplenishLoginExisting"`
+	AutoReplenish                     bool     `yaml:"autoReplenish"`
+	AutoReplenishTarget               int      `yaml:"autoReplenishTarget"`
+	AutoReplenishBatchSize            int      `yaml:"autoReplenishBatchSize"`
+	AutoReplenishInterval             Duration `yaml:"autoReplenishInterval"`
+	AutoReplenishEmailProvider        string   `yaml:"autoReplenishEmailProvider"`
+	AutoReplenishProxyProfileID       uint64   `yaml:"autoReplenishProxyProfileID"`
+	AutoReplenishDomain               string   `yaml:"autoReplenishDomain"`
+	AutoReplenishLoginExisting        bool     `yaml:"autoReplenishLoginExisting"`
+	AutoReplenishBasis                string   `yaml:"autoReplenishBasis"`
+	AutoReplenishTargetImageQuota     int      `yaml:"autoReplenishTargetImageQuota"`
+	AutoReplenishImageQuotaPerAccount int      `yaml:"autoReplenishImageQuotaPerAccount"`
 }
 
 const (

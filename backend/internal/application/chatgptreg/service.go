@@ -32,24 +32,27 @@ import (
 var ErrSessionNotFound = errors.New("ChatGPT 注册会话不存在或已过期")
 
 type Config struct {
-	EmailProvider               string
-	OmniMailBaseURL             string
-	OmniMailEmail               string
-	OmniMailPassword            string
-	OmniMailDomain              string
-	ICloudForward               string
-	ICloudAccountID             string
-	OTPTimeout                  time.Duration
-	SessionTTL                  time.Duration
-	MaxConcurrent               int
-	AutoReplenish               bool
-	AutoReplenishTarget         int
-	AutoReplenishBatchSize      int
-	AutoReplenishInterval       time.Duration
-	AutoReplenishEmailProvider  string
-	AutoReplenishProxyProfileID uint64
-	AutoReplenishDomain         string
-	AutoReplenishLoginExisting  bool
+	EmailProvider                     string
+	OmniMailBaseURL                   string
+	OmniMailEmail                     string
+	OmniMailPassword                  string
+	OmniMailDomain                    string
+	ICloudForward                     string
+	ICloudAccountID                   string
+	OTPTimeout                        time.Duration
+	SessionTTL                        time.Duration
+	MaxConcurrent                     int
+	AutoReplenish                     bool
+	AutoReplenishTarget               int
+	AutoReplenishBatchSize            int
+	AutoReplenishInterval             time.Duration
+	AutoReplenishEmailProvider        string
+	AutoReplenishProxyProfileID       uint64
+	AutoReplenishDomain               string
+	AutoReplenishLoginExisting        bool
+	AutoReplenishBasis                string
+	AutoReplenishTargetImageQuota     int
+	AutoReplenishImageQuotaPerAccount int
 }
 
 type StartInput struct {
@@ -146,6 +149,8 @@ func NewService(registrar *chatgptregister.Registrar, pool repository.EmailPoolR
 		BatchSize: cfg.AutoReplenishBatchSize, IntervalSeconds: int(cfg.AutoReplenishInterval.Seconds()),
 		EmailProvider: cfg.AutoReplenishEmailProvider, ProxyProfileID: cfg.AutoReplenishProxyProfileID,
 		Domain: cfg.AutoReplenishDomain, LoginExisting: cfg.AutoReplenishLoginExisting,
+		Basis: cfg.AutoReplenishBasis, TargetImageQuota: cfg.AutoReplenishTargetImageQuota,
+		ImageQuotaPerAccount: cfg.AutoReplenishImageQuotaPerAccount,
 	}, cfg)
 	return svc
 }
@@ -177,6 +182,7 @@ func (s *Service) AttachSettingsRepository(ctx context.Context, repo repository.
 		Enabled: saved.Enabled, TargetAvailable: saved.TargetAvailable, BatchSize: saved.BatchSize,
 		IntervalSeconds: saved.IntervalSeconds, EmailProvider: saved.EmailProvider,
 		ProxyProfileID: saved.ProxyProfileID, Domain: saved.Domain, LoginExisting: saved.LoginExisting,
+		Basis: saved.Basis, TargetImageQuota: saved.TargetImageQuota, ImageQuotaPerAccount: saved.ImageQuotaPerAccount,
 	}, s.cfg)
 	s.autoMu.Lock()
 	s.auto = settings
