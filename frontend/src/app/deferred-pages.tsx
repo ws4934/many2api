@@ -7,6 +7,7 @@ const LoginPage = lazyNamed(() => import("@/features/auth/login-page"), "LoginPa
 const SystemLogsPage = lazyNamed(pageLoaders["system-logs"], "SystemLogsPage");
 const AccountsPage = lazyNamed(pageLoaders["accounts"], "AccountsPage");
 const MuseRegisterPage = lazyNamed(pageLoaders["muse-register"], "MuseRegisterPage");
+const ChatGPTRegisterPage = lazyNamed(pageLoaders["chatgpt-register"], "ChatGPTRegisterPage");
 const AppShell = lazyNamed(loadAppShell, "AppShell");
 const RequestAuditsPage = lazyNamed(pageLoaders["request-audits"], "RequestAuditsPage");
 const ClientKeysPage = lazyNamed(pageLoaders["client-keys"], "ClientKeysPage");
@@ -41,6 +42,10 @@ export function DeferredAppShell() {
 
 export function DeferredMuseRegisterPage() {
   return <DeferredPage page={MuseRegisterPage} />;
+}
+
+export function DeferredChatGPTRegisterPage() {
+  return <DeferredPage page={ChatGPTRegisterPage} />;
 }
 
 export function DeferredDashboardPage() {

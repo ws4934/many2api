@@ -1,0 +1,93 @@
+package chatgptreg
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+
+	chatgptregapp "github.com/chenyme/grok2api/backend/internal/application/chatgptreg"
+	"github.com/chenyme/grok2api/backend/internal/shared/response"
+	"github.com/chenyme/grok2api/backend/internal/transport/http/middleware"
+)
+
+type Handler struct {
+	service *chatgptregapp.Service
+}
+
+func NewHandler(service *chatgptregapp.Service) *Handler {
+	return &Handler{service: service}
+}
+
+func (h *Handler) Register(router *gin.RouterGroup) {
+	noStore := func(c *gin.Context) { c.Header("Cache-Control", "private, no-store") }
+	group := router.Group("/chatgpt/registrations", noStore)
+	group.GET("/options", middleware.WithAdminID(h.options))
+	group.GET("", middleware.WithAdminID(h.list))
+	group.POST("", middleware.WithAdminID(h.start))
+	group.GET("/:id", middleware.WithAdminID(h.get))
+	group.DELETE("/:id", middleware.WithAdminID(h.cancel))
+	group.POST("/:id/otp", middleware.WithAdminID(h.submitOTP))
+}
+
+func (h *Handler) options(c *gin.Context, _ uint64) {
+	response.Success(c, http.StatusOK, h.service.Options())
+}
+
+func (h *Handler) list(c *gin.Context, _ uint64) {
+	response.Success(c, http.StatusOK, map[string]any{"items": h.service.List()})
+}
+
+func (h *Handler) start(c *gin.Context, adminID uint64) {
+	var input chatgptregapp.StartInput
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.Error(c, http.StatusBadRequest, "invalidRequest", "请求参数无效")
+		return
+	}
+	view, err := h.service.Start(c.Request.Context(), adminID, input)
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "chatgptRegistrationStartFailed", err.Error())
+		return
+	}
+	response.Success(c, http.StatusCreated, view)
+}
+
+func (h *Handler) get(c *gin.Context, _ uint64) {
+	view, err := h.service.Get(c.Param("id"))
+	if err != nil {
+		if errors.Is(err, chatgptregapp.ErrSessionNotFound) {
+			response.Error(c, http.StatusNotFound, "chatgptRegistrationNotFound", "注册任务不存在或已过期")
+			return
+		}
+		response.Error(c, http.StatusInternalServerError, "chatgptRegistrationFailed", "读取注册任务失败")
+		return
+	}
+	response.Success(c, http.StatusOK, view)
+}
+
+func (h *Handler) cancel(c *gin.Context, _ uint64) {
+	if err := h.service.Cancel(c.Param("id")); err != nil {
+		if errors.Is(err, chatgptregapp.ErrSessionNotFound) {
+			response.Error(c, http.StatusNotFound, "chatgptRegistrationNotFound", "注册任务不存在或已过期")
+			return
+		}
+		response.Error(c, http.StatusInternalServerError, "chatgptRegistrationCancelFailed", "取消注册任务失败")
+		return
+	}
+	response.Success(c, http.StatusOK, map[string]bool{"cancelled": true})
+}
+
+func (h *Handler) submitOTP(c *gin.Context, _ uint64) {
+	var input struct {
+		Code string `json:"code"`
+	}
+	if err := c.ShouldBindJSON(&input); err != nil || input.Code == "" {
+		response.Error(c, http.StatusBadRequest, "invalidRequest", "验证码不能为空")
+		return
+	}
+	if err := h.service.SubmitOTP(c.Param("id"), input.Code); err != nil {
+		response.Error(c, http.StatusBadRequest, "chatgptRegistrationOTPFailed", err.Error())
+		return
+	}
+	response.Success(c, http.StatusOK, map[string]bool{"submitted": true})
+}

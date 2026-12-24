@@ -1,0 +1,106 @@
+package register
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"strings"
+	"sync"
+	"testing"
+)
+
+type mockRoundTripper struct {
+	mu     sync.Mutex
+	flows  []string
+	bodies map[string]string
+}
+
+func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	var body []byte
+	if req.Body != nil {
+		body, _ = io.ReadAll(req.Body)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.bodies == nil {
+		m.bodies = map[string]string{}
+	}
+	if body != nil {
+		m.bodies[req.URL.Path] = string(body)
+	}
+	header := http.Header{}
+	status := http.StatusOK
+	response := `{}`
+	switch {
+	case req.URL.Host == "sentinel.openai.com" && req.URL.Path == "/backend-api/sentinel/req":
+		var input map[string]string
+		_ = json.Unmarshal(body, &input)
+		m.flows = append(m.flows, input["flow"])
+		response = `{"token":"challenge-token","proofofwork":{"required":false},"turnstile":{"required":false}}`
+	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/authorize":
+		response = `<html></html>`
+	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/user/register":
+		response = `{"continue_url":"https://auth.openai.com/api/accounts/email-otp/send"}`
+	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/email-otp/send":
+		response = `<html></html>`
+	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/email-otp/validate":
+		response = `{"continue_url":"https://auth.openai.com/about-you"}`
+	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/about-you":
+		response = `<html></html>`
+	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/create_account":
+		response = `{"continue_url":"https://auth.openai.com/sign-in-with-chatgpt/codex/consent"}`
+	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/sign-in-with-chatgpt/codex/consent":
+		status = http.StatusFound
+		header.Set("Location", "https://chatgpt.com/api/auth/callback/openai?code=test-code")
+		response = ``
+	case req.URL.Host == "chatgpt.com" && req.URL.Path == "/api/auth/callback/openai":
+		header.Set("Set-Cookie", "__Secure-next-auth.session-token=session-cookie; Path=/; Secure; HttpOnly")
+		response = `<html></html>`
+	case req.URL.Host == "chatgpt.com" && req.URL.Path == "/api/auth/session":
+		response = `{"accessToken":"header.payload.signature","sessionToken":"session-cookie","user":{"id":"user-1","email":"test@example.com"},"account":{"id":"account-1","planType":"free"},"expires":"2099-01-01T00:00:00Z"}`
+	default:
+		status = http.StatusNotFound
+		response = `{"error":{"code":"not_found","message":"unexpected request"}}`
+	}
+	header.Set("Content-Type", "application/json")
+	return &http.Response{StatusCode: status, Status: http.StatusText(status), Header: header, Body: io.NopCloser(strings.NewReader(response)), Request: req}, nil
+}
+
+func TestRegisterProtocolFlow(t *testing.T) {
+	transport := &mockRoundTripper{}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: transport, Jar: jar}
+	var steps []string
+	result, err := NewRegistrar().Register(context.Background(), Options{
+		Email: "test@example.com", Password: "Password123!", FirstName: "Test", LastName: "User", BirthDate: "1990-01-01",
+		DeviceID: "device-123", Client: client,
+		OnStep:  func(step string) { steps = append(steps, step) },
+		WaitOTP: func(context.Context) (string, error) { return "123456", nil },
+	})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if result.AccessToken != "header.payload.signature" || result.UserID != "user-1" || result.Plan != "free" {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	if result.SessionJSON["sessionToken"] != "session-cookie" {
+		t.Fatalf("sessionToken missing: %+v", result.SessionJSON)
+	}
+	if len(transport.flows) != 3 || transport.flows[0] != "username_password_create" || transport.flows[1] != "email_otp_validate" || transport.flows[2] != "oauth_create_account" {
+		t.Fatalf("unexpected sentinel flows: %v", transport.flows)
+	}
+	if !strings.Contains(transport.bodies["/api/accounts/user/register"], `"username":"test@example.com"`) {
+		t.Fatalf("register body missing username: %s", transport.bodies["/api/accounts/user/register"])
+	}
+	if !strings.Contains(transport.bodies["/api/accounts/create_account"], `"name":"Test User"`) {
+		t.Fatalf("create account body missing name: %s", transport.bodies["/api/accounts/create_account"])
+	}
+	if len(steps) == 0 {
+		t.Fatal("expected progress steps")
+	}
+}

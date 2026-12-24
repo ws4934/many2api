@@ -272,6 +272,12 @@ func (s *Service) persistImportedSeedsFromProgress(ctx context.Context, seeds []
 	return result, nil
 }
 
+// SaveCredentialSeed persists a provider-prepared credential seed. It is used
+// by protocol registration services after they obtain a fresh login.
+func (s *Service) SaveCredentialSeed(ctx context.Context, seed provider.CredentialSeed) (accountdomain.Credential, bool, error) {
+	return s.persistSeed(ctx, seed)
+}
+
 func (s *Service) persistSeed(ctx context.Context, seed provider.CredentialSeed) (accountdomain.Credential, bool, error) {
 	value, err := s.credentialFromSeed(seed)
 	if err != nil {

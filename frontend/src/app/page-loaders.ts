@@ -3,6 +3,7 @@ export const pageLoaders = {
   "system-logs": () => import("@/features/system-logs/system-logs-page"),
   "accounts": () => import("@/features/accounts/accounts-page"),
   "muse-register": () => import("@/features/muse-register/muse-register-page"),
+  "chatgpt-register": () => import("@/features/chatgpt-register/chatgpt-register-page"),
   "request-audits": () => import("@/features/audits/request-audits-page"),
   "client-keys": () => import("@/features/client-keys/client-keys-page"),
   "creative-console": () => import("@/features/creative-console/creative-console-page"),

@@ -1,0 +1,454 @@
+// Package chatgptreg orchestrates protocol-only ChatGPT account registration.
+package chatgptreg
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/cookiejar"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	accountapp "github.com/chenyme/grok2api/backend/internal/application/account"
+	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
+	egressdomain "github.com/chenyme/grok2api/backend/internal/domain/egress"
+	infraegress "github.com/chenyme/grok2api/backend/internal/infra/egress"
+	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
+	"github.com/chenyme/grok2api/backend/internal/infra/provider"
+	"github.com/chenyme/grok2api/backend/internal/infra/provider/chatgpt/browserprofile"
+	chatgptregister "github.com/chenyme/grok2api/backend/internal/infra/provider/chatgpt/register"
+	"github.com/chenyme/grok2api/backend/internal/infra/security"
+	"github.com/chenyme/grok2api/backend/internal/repository"
+)
+
+var ErrSessionNotFound = errors.New("ChatGPT 注册会话不存在或已过期")
+
+type Config struct {
+	EmailProvider    string
+	OmniMailBaseURL  string
+	OmniMailEmail    string
+	OmniMailPassword string
+	OmniMailDomain   string
+	ICloudForward    string
+	ICloudAccountID  string
+	OTPTimeout       time.Duration
+	SessionTTL       time.Duration
+	MaxConcurrent    int
+}
+
+type StartInput struct {
+	EmailProvider  string `json:"emailProvider"`
+	Email          string `json:"email,omitempty"`
+	Domain         string `json:"domain,omitempty"`
+	Mailbox        string `json:"mailbox,omitempty"`
+	ProxyProfileID uint64 `json:"proxyProfileId,string,omitempty"`
+	FirstName      string `json:"firstName,omitempty"`
+	LastName       string `json:"lastName,omitempty"`
+	BirthDate      string `json:"birthDate,omitempty"`
+	DeviceID       string `json:"deviceId,omitempty"`
+}
+
+type View struct {
+	ID        string    `json:"id"`
+	State     string    `json:"state"`
+	Step      string    `json:"step"`
+	Email     string    `json:"email,omitempty"`
+	AccountID uint64    `json:"accountId,omitempty"`
+	UserID    string    `json:"userId,omitempty"`
+	Plan      string    `json:"plan,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	Logs      []string  `json:"logs"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+type session struct {
+	mu        sync.Mutex
+	id        string
+	adminID   uint64
+	state     string
+	step      string
+	email     string
+	accountID uint64
+	userID    string
+	plan      string
+	errText   string
+	logs      []string
+	createdAt time.Time
+	updatedAt time.Time
+	cancel    context.CancelFunc
+	otpCh     chan string
+	password  string
+}
+
+type Service struct {
+	registrar *chatgptregister.Registrar
+	pool      repository.EmailPoolRepository
+	profiles  repository.EgressProxyProfileRepository
+	accounts  *accountapp.Service
+	egress    *infraegress.Manager
+	cfg       Config
+	logger    *slog.Logger
+
+	mu       sync.Mutex
+	sessions map[string]*session
+	active   int
+}
+
+func NewService(registrar *chatgptregister.Registrar, pool repository.EmailPoolRepository, profiles repository.EgressProxyProfileRepository, accounts *accountapp.Service, egress *infraegress.Manager, cfg Config) *Service {
+	cfg = normalizeConfig(cfg)
+	return &Service{
+		registrar: registrar, pool: pool, profiles: profiles, accounts: accounts, egress: egress, cfg: cfg,
+		logger: slog.Default(), sessions: map[string]*session{},
+	}
+}
+
+func (s *Service) SetLogger(logger *slog.Logger) {
+	if logger != nil {
+		s.logger = logger
+	}
+}
+
+func normalizeConfig(cfg Config) Config {
+	if cfg.OTPTimeout <= 0 {
+		cfg.OTPTimeout = 10 * time.Minute
+	}
+	if cfg.SessionTTL <= 0 {
+		cfg.SessionTTL = time.Hour
+	}
+	if cfg.MaxConcurrent <= 0 {
+		cfg.MaxConcurrent = 2
+	}
+	cfg.EmailProvider = strings.ToLower(strings.TrimSpace(cfg.EmailProvider))
+	if cfg.EmailProvider == "" {
+		if cfg.OmniMailBaseURL != "" && cfg.OmniMailEmail != "" && cfg.OmniMailPassword != "" {
+			cfg.EmailProvider = "omnimail"
+		} else {
+			cfg.EmailProvider = "manual"
+		}
+	}
+	return cfg
+}
+
+func (s *Service) Options() map[string]any {
+	providers := []string{"omnimail", "icloud", "manual"}
+	return map[string]any{
+		"emailProviders":       providers,
+		"defaultEmailProvider": s.cfg.EmailProvider,
+		"omniMailConfigured":   s.cfg.OmniMailBaseURL != "" && s.cfg.OmniMailEmail != "" && s.cfg.OmniMailPassword != "",
+		"otpTimeoutSeconds":    int(s.cfg.OTPTimeout.Seconds()),
+		"sessionTTLSeconds":    int(s.cfg.SessionTTL.Seconds()),
+		"maxConcurrent":        s.cfg.MaxConcurrent,
+	}
+}
+
+func (s *Service) Start(ctx context.Context, adminID uint64, input StartInput) (View, error) {
+	selection := strings.ToLower(strings.TrimSpace(input.EmailProvider))
+	if selection == "" {
+		selection = s.cfg.EmailProvider
+	}
+	if selection != "omnimail" && selection != "icloud" && selection != "manual" {
+		return View{}, fmt.Errorf("不支持的邮箱类型")
+	}
+	var encryptedProxy string
+	if input.ProxyProfileID != 0 {
+		if s.profiles == nil {
+			return View{}, fmt.Errorf("代理地址库不可用")
+		}
+		profile, err := s.profiles.GetEgressProxyProfile(ctx, input.ProxyProfileID)
+		if err != nil {
+			return View{}, fmt.Errorf("所选代理不存在或无法读取")
+		}
+		encryptedProxy = profile.EncryptedProxyURL
+	}
+	if input.Email == "" && selection == "manual" {
+		return View{}, fmt.Errorf("手动邮箱需要填写邮箱地址")
+	}
+	s.mu.Lock()
+	if s.active >= s.cfg.MaxConcurrent {
+		s.mu.Unlock()
+		return View{}, fmt.Errorf("当前同时进行的注册任务已达到上限")
+	}
+	id := uuid.NewString()
+	sess := &session{
+		id: id, adminID: adminID, state: "starting", step: "准备任务", email: strings.TrimSpace(input.Email),
+		createdAt: time.Now().UTC(), updatedAt: time.Now().UTC(), otpCh: make(chan string, 1),
+	}
+	s.sessions[id] = sess
+	s.active++
+	s.mu.Unlock()
+	runCtx, cancel := context.WithTimeout(context.Background(), maxDuration(s.cfg.SessionTTL, 15*time.Minute))
+	sess.mu.Lock()
+	sess.cancel = cancel
+	sess.mu.Unlock()
+	go s.run(runCtx, sess, selection, input, encryptedProxy)
+	return sess.view(), nil
+}
+
+func maxDuration(a, b time.Duration) time.Duration {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func (s *Service) Get(id string) (View, error) {
+	s.mu.Lock()
+	sess := s.sessions[id]
+	s.mu.Unlock()
+	if sess == nil {
+		return View{}, ErrSessionNotFound
+	}
+	return sess.view(), nil
+}
+
+func (s *Service) List() []View {
+	s.mu.Lock()
+	values := make([]*session, 0, len(s.sessions))
+	for _, sess := range s.sessions {
+		values = append(values, sess)
+	}
+	s.mu.Unlock()
+	out := make([]View, 0, len(values))
+	for _, sess := range values {
+		out = append(out, sess.view())
+	}
+	// Keep newest first.
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && out[j].CreatedAt.After(out[j-1].CreatedAt); j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	return out
+}
+
+func (s *Service) Cancel(id string) error {
+	s.mu.Lock()
+	sess := s.sessions[id]
+	s.mu.Unlock()
+	if sess == nil {
+		return ErrSessionNotFound
+	}
+	sess.mu.Lock()
+	if sess.cancel != nil {
+		sess.cancel()
+	}
+	sess.mu.Unlock()
+	return nil
+}
+
+func (s *Service) SubmitOTP(id, code string) error {
+	s.mu.Lock()
+	sess := s.sessions[id]
+	s.mu.Unlock()
+	if sess == nil {
+		return ErrSessionNotFound
+	}
+	select {
+	case sess.otpCh <- strings.TrimSpace(code):
+		return nil
+	default:
+		return errors.New("当前任务不需要手动验证码")
+	}
+}
+
+func (sess *session) setStep(step string) {
+	sess.mu.Lock()
+	sess.step = step
+	sess.updatedAt = time.Now().UTC()
+	sess.logs = append(sess.logs, fmt.Sprintf("%s %s", time.Now().UTC().Format("15:04:05"), step))
+	if len(sess.logs) > 60 {
+		sess.logs = sess.logs[len(sess.logs)-60:]
+	}
+	sess.mu.Unlock()
+}
+
+func (sess *session) view() View {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return View{ID: sess.id, State: sess.state, Step: sess.step, Email: sess.email, AccountID: sess.accountID, UserID: sess.userID, Plan: sess.plan, Error: sess.errText, Logs: append([]string(nil), sess.logs...), CreatedAt: sess.createdAt, UpdatedAt: sess.updatedAt}
+}
+
+func (sess *session) finish(state, errText string) {
+	sess.mu.Lock()
+	sess.state = state
+	sess.errText = errText
+	sess.updatedAt = time.Now().UTC()
+	sess.mu.Unlock()
+}
+
+type leaseTransport struct{ lease *infraegress.Lease }
+
+func (t leaseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return t.lease.Do(req)
+}
+
+func (s *Service) run(ctx context.Context, sess *session, selection string, input StartInput, encryptedProxy string) {
+	defer func() {
+		s.mu.Lock()
+		s.active--
+		s.mu.Unlock()
+	}()
+	fail := func(err error) {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			sess.finish("cancelled", "任务已取消或超时")
+			return
+		}
+		sess.finish("failed", err.Error())
+	}
+	cfg := s.cfg
+	providerCfg := emailprovider.Config{
+		Provider: selection, OmniMailBaseURL: cfg.OmniMailBaseURL, OmniMailEmail: cfg.OmniMailEmail,
+		OmniMailPassword: cfg.OmniMailPassword, OmniMailDomain: cmp.Or(strings.TrimSpace(input.Domain), cfg.OmniMailDomain),
+		ICloudForward: cfg.ICloudForward, ICloudAccountID: cfg.ICloudAccountID, Pool: s.pool,
+	}
+	mail, err := emailprovider.New(providerCfg)
+	if err != nil {
+		fail(fmt.Errorf("邮箱服务不可用: %w", err))
+		return
+	}
+	defer mail.Close()
+	sess.setStep("准备邮箱")
+	prepared, err := mail.Prepare(ctx, input.Email, input.Mailbox, "chatgpt-register-"+sess.id)
+	if err != nil {
+		fail(fmt.Errorf("创建邮箱失败: %w", err))
+		return
+	}
+	email := strings.TrimSpace(prepared.Email)
+	if email == "" {
+		fail(errors.New("邮箱服务未返回邮箱地址"))
+		return
+	}
+	sess.mu.Lock()
+	sess.email = email
+	sess.mu.Unlock()
+	baseline, err := mail.Baseline(ctx, email, prepared.Mailbox)
+	if err != nil {
+		fail(fmt.Errorf("读取邮箱基线失败: %w", err))
+		return
+	}
+	since := time.Now().UTC().Add(-time.Second)
+
+	lease, err := s.egress.AcquireStandalone(ctx, egressdomain.Scope(accountdomain.ProviderChatGPT), "chatgpt_register_"+sess.id, encryptedProxy)
+	if err != nil {
+		fail(fmt.Errorf("创建注册出口失败: %w", err))
+		return
+	}
+	defer lease.Release()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		fail(err)
+		return
+	}
+	client := &http.Client{Transport: leaseTransport{lease: lease}, Jar: jar, Timeout: 90 * time.Second}
+	deviceID := cmp.Or(strings.TrimSpace(input.DeviceID), uuid.NewString())
+	waitOTP := func(waitCtx context.Context) (string, error) {
+		sess.setStep("等待邮箱验证码")
+		sess.mu.Lock()
+		sess.state = "waiting_otp"
+		sess.updatedAt = time.Now().UTC()
+		sess.mu.Unlock()
+		if selection == "manual" {
+			select {
+			case code := <-sess.otpCh:
+				return code, nil
+			case <-waitCtx.Done():
+				return "", waitCtx.Err()
+			}
+		}
+		code, _, waitErr := mail.WaitOTP(waitCtx, email, prepared.Mailbox, baseline, since, cfg.OTPTimeout, 3*time.Second, "openai", "")
+		return code, waitErr
+	}
+	result, err := s.registrar.Register(ctx, chatgptregister.Options{
+		Email: email, DeviceID: deviceID, Client: client,
+		FirstName: strings.TrimSpace(input.FirstName), LastName: strings.TrimSpace(input.LastName),
+		BirthDate: strings.TrimSpace(input.BirthDate),
+		OnStep: func(step string) {
+			sess.setStep(step)
+			sess.mu.Lock()
+			if sess.state == "starting" || sess.state == "waiting_otp" {
+				sess.state = "running"
+			}
+			sess.updatedAt = time.Now().UTC()
+			sess.mu.Unlock()
+		},
+		WaitOTP: waitOTP,
+	})
+	if err != nil {
+		fail(fmt.Errorf("注册失败: %w", err))
+		return
+	}
+	sess.mu.Lock()
+	sess.password = result.Password
+	sess.mu.Unlock()
+	sess.setStep("保存账号")
+	seed, err := s.buildSeed(result, deviceID)
+	if err != nil {
+		fail(fmt.Errorf("生成账号凭据失败: %w", err))
+		return
+	}
+	stored, _, err := s.accounts.SaveCredentialSeed(ctx, seed)
+	if err != nil {
+		fail(fmt.Errorf("保存账号失败: %w", err))
+		return
+	}
+	sess.mu.Lock()
+	sess.accountID = stored.ID
+	sess.userID = result.UserID
+	sess.plan = result.Plan
+	sess.state = "done"
+	sess.step = "注册完成"
+	sess.updatedAt = time.Now().UTC()
+	sess.logs = append(sess.logs, fmt.Sprintf("%s 注册完成，账号 ID %d", time.Now().UTC().Format("15:04:05"), stored.ID))
+	sess.mu.Unlock()
+}
+
+func (s *Service) buildSeed(result chatgptregister.Result, deviceID string) (provider.CredentialSeed, error) {
+	cookies := make([]browserprofile.Cookie, 0, len(result.Cookies))
+	hasSession := false
+	for _, c := range result.Cookies {
+		if c == nil || c.Name == "" || c.Value == "" {
+			continue
+		}
+		if strings.Contains(strings.ToLower(c.Name), "session-token") {
+			hasSession = true
+		}
+		cookies = append(cookies, browserprofile.Cookie{
+			Name: c.Name, Value: c.Value, Domain: c.Domain, Path: cmp.Or(c.Path, "/"), Expires: c.Expires,
+			Secure: c.Secure, HTTPOnly: c.HttpOnly,
+		})
+	}
+	if !hasSession {
+		if token := strings.TrimSpace(fmt.Sprint(result.SessionJSON["sessionToken"])); token != "" && token != "<nil>" {
+			cookies = append(cookies, browserprofile.Cookie{Name: "__Secure-next-auth.session-token", Value: token, Path: "/", Secure: true, HTTPOnly: true})
+			hasSession = true
+		}
+	}
+	if !hasSession {
+		return provider.CredentialSeed{}, errors.New("ChatGPT 注册未返回网页会话 Cookie")
+	}
+	raw, err := json.Marshal(cookies)
+	if err != nil {
+		return provider.CredentialSeed{}, err
+	}
+	state := map[string]string{
+		"auth_kind": "web_session", "device_id": deviceID, "session_id": uuid.NewString(),
+	}
+	if expires, ok := result.SessionJSON["expires"].(string); ok && strings.TrimSpace(expires) != "" {
+		state["session_expires_at"] = expires
+	}
+	key := "chatgpt-register|" + cmp.Or(strings.TrimSpace(result.UserID), strings.ToLower(strings.TrimSpace(result.Email)))
+	return provider.CredentialSeed{
+		Provider: accountdomain.ProviderChatGPT, AuthType: accountdomain.AuthTypeOAuth,
+		Name: result.Email, Email: result.Email, UserID: result.UserID, TeamID: result.TeamID, Plan: result.Plan,
+		SourceKey: "import:" + security.HashToken(key), AccessToken: result.AccessToken, RefreshToken: string(raw),
+		ExpiresAt: result.ExpiresAt, State: state,
+	}, nil
+}

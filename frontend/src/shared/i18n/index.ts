@@ -203,6 +203,7 @@ const resources = {
         dashboard: "仪表盘",
         accounts: "账号",
         museRegister: "Muse 注册",
+        chatgptRegister: "ChatGPT 注册",
         models: "模型",
         clientKeys: "密钥",
         creativeConsole: "创作控制台",
@@ -1161,6 +1162,21 @@ const resources = {
       },
       settingsBuildTransport: { responseHeaderTimeout: "响应头超时", responseHeaderTimeoutHelp: "请求体发送完成后，等待 Grok Build 返回首个响应头的最长时间。", streamIdleTimeout: "流式空闲超时", streamIdleTimeoutHelp: "流式响应中连续无有效生成内容或工具进度的最长等待时间；心跳与内部控制事件不会延长等待，超时后主动中断。" },
       settingsAdobe: { title: "Adobe Firefly", sherlockMintAPI: "Mint 服务地址", sherlockMintAPIHelp: "签发 x-arp-session-id 的 mint 服务基址，网关调用它的 GET /mint；Docker Compose 部署默认 http://mint:8777。公网地址只能用 HTTPS（443 端口）。留空则无法提交 Adobe 任务。点「测试」会由网关用输入框里的地址实际请求一次 /mint，没有缓存时可能要几十秒。", testMint: "测试", mintTestPassed: "Mint 服务可用，耗时 {{duration}}", timeout: "上游请求超时", timeoutHelp: "单次 Adobe 上游请求（提交、轮询、上传、下载）的超时，不限制整个任务的时长。范围 5 秒–30 分钟，默认 60 秒。" },
+      chatgptRegister: {
+        title: "ChatGPT 协议注册",
+        description: "使用自建邮箱（OmniMail / iCloud 转发）与任务代理完成纯协议注册，不启动浏览器。",
+        startTitle: "新建注册任务",
+        startDescription: "选择邮箱渠道和代理地址后开始；验证码由邮箱服务自动读取，手动邮箱可在任务中提交验证码。",
+        emailProvider: "邮箱渠道", email: "邮箱地址（可选）", emailPlaceholder: "留空自动生成",
+        domain: "OmniMail 域名", domainPlaceholder: "留空使用默认域名",
+        proxy: "任务代理", direct: "直连（不使用代理）",
+        firstName: "名字（可选）", lastName: "姓氏（可选）",
+        start: "开始注册", taskTitle: "当前任务", recentTitle: "最近任务",
+        accountId: "账号 ID", plan: "套餐",
+        otpPlaceholder: "输入 6 位邮箱验证码", submitOtp: "提交验证码",
+        omniMailNotConfigured: "尚未配置 OmniMail；请在 Muse 注册设置中填写 OmniMail 地址与凭据，或使用手动邮箱。",
+        providers: { omnimail: "OmniMail 自建邮箱", icloud: "iCloud 隐藏邮箱转发", manual: "手动邮箱 / 手动验证码" },
+      },
       museRegister: {
         verification: {
           ccv: "CCV 验证", age: "年龄验证", face: "人脸验证", email: "邮箱验证", sms: "短信验证", phone: "手机验证",
@@ -1814,7 +1830,7 @@ const resources = {
       },
       nav: {
         systemLogs: "System logs",
-        dashboard: "Dashboard", accounts: "Accounts", museRegister: "Muse register", models: "Models", clientKeys: "Client keys", creativeConsole: "Creative console", gallery: "Gallery", mediaJobs: "Media jobs", audits: "Request audits", qualityGuard: "Quality guard", docs: "Documentation", settings: "Settings" },
+        dashboard: "Dashboard", accounts: "Accounts", museRegister: "Muse register", chatgptRegister: "ChatGPT register", models: "Models", clientKeys: "Client keys", creativeConsole: "Creative console", gallery: "Gallery", mediaJobs: "Media jobs", audits: "Request audits", qualityGuard: "Quality guard", docs: "Documentation", settings: "Settings" },
       creativeConsole: {
         imageJobNoResult: "The job finished but no generated image was found.",
         title: "Creative console",
@@ -2230,6 +2246,21 @@ const resources = {
         libraryTitle: "Proxy address library", libraryDescription: "Manage reusable proxy addresses in one place. Changes sync to every node using the address.", add: "Add proxy address", addTitle: "Add proxy address", editTitle: "Edit proxy address", dialogDescription: "Changing the proxy address updates every bound node. Capacity and operational state remain isolated per node.", name: "Address name", endpoint: "Proxy address", nodes: "Used by", search: "Search address names", emptyLibrary: "The library is empty. Add an address to reuse it across nodes.", noMatches: "No matching proxy addresses", loadingSelection: "Loading selected address…", selectionUnavailable: "Proxy address #{{id}} is unavailable", saved: "Proxy address saved", deleted: "Proxy address deleted", deleteTitle: "Delete proxy address?", deleteDescription: "This deletes {{name}}. Addresses currently used by nodes cannot be deleted.", deleteBlocked: "Used by {{count}} nodes", assignment: "Proxy address source", assignmentHelp: "Select an address from the library to reuse it across Provider nodes. Health, capacity, User-Agent, and Clearance remain isolated per node.", independent: "Configure this node separately", managedByProfile: "Managed by the proxy address library", nodeCount: "{{count}} nodes", backToLibrary: "Back to address library", createFromPicker: "Add and use a proxy address", refreshNodes: "Refresh proxy nodes", reveal: "Reveal full proxy URL", hide: "Hide full proxy URL", revealUnavailable: "Only a saved proxy address can reveal its URL" },
       settingsBuildTransport: { responseHeaderTimeout: "Response header timeout", responseHeaderTimeoutHelp: "Maximum time to wait for the first Grok Build response headers after the request body is sent.", streamIdleTimeout: "Stream idle timeout", streamIdleTimeoutHelp: "Maximum wait for useful generated content or tool progress. Keepalives and private control events do not extend the deadline." },
       settingsAdobe: { title: "Adobe Firefly", sherlockMintAPI: "Mint service URL", sherlockMintAPIHelp: "Base URL of the mint service that issues x-arp-session-id; the gateway calls its GET /mint. Docker Compose deployments default to http://mint:8777. Public addresses must use HTTPS on port 443. Leave empty and Adobe jobs cannot be submitted. Test makes the gateway send one real /mint request to the address in the box; without a cached token it can take tens of seconds.", testMint: "Test", mintTestPassed: "Mint service OK in {{duration}}", timeout: "Upstream request timeout", timeoutHelp: "Timeout for each Adobe upstream request (submit, poll, upload, download); it does not cap the whole job. From 5 seconds to 30 minutes. Default 60 seconds." },
+      chatgptRegister: {
+        title: "ChatGPT protocol registration",
+        description: "Protocol-only registration with self-hosted OmniMail / iCloud forwarding mailboxes and a task proxy, without launching a browser.",
+        startTitle: "New registration task",
+        startDescription: "Choose a mailbox channel and proxy. OTP codes are read automatically; manual mailboxes can submit the code in the task card.",
+        emailProvider: "Mailbox channel", email: "Email address (optional)", emailPlaceholder: "Leave empty to auto-generate",
+        domain: "OmniMail domain", domainPlaceholder: "Leave empty for the default domain",
+        proxy: "Task proxy", direct: "Direct (no proxy)",
+        firstName: "First name (optional)", lastName: "Last name (optional)",
+        start: "Start registration", taskTitle: "Current task", recentTitle: "Recent tasks",
+        accountId: "Account ID", plan: "Plan",
+        otpPlaceholder: "Enter the 6-digit email code", submitOtp: "Submit code",
+        omniMailNotConfigured: "OmniMail is not configured. Fill in the OmniMail URL and credentials in Muse registration settings, or use a manual mailbox.",
+        providers: { omnimail: "OmniMail self-hosted", icloud: "iCloud Hide My Email forwarding", manual: "Manual mailbox / OTP" },
+      },
       museRegister: {
         verification: {
           ccv: "CCV verification", age: "Age verification", face: "Face verification", email: "Email verification", sms: "SMS verification", phone: "Phone verification",

@@ -1,7 +1,7 @@
 import { Navigate, createBrowserRouter } from "react-router-dom";
 
 import { AnonymousBoundary, AuthBoundary } from "@/app/auth-boundary";
-import { DeferredAccountsPage, DeferredApiDocsPage, DeferredAppShell, DeferredClientKeysPage, DeferredCreativeConsolePage, DeferredDashboardPage, DeferredGalleryPage, DeferredLoginPage, DeferredMediaJobsPage, DeferredModelsPage, DeferredMuseRegisterPage, DeferredQualityGuardPage, DeferredRequestAuditsPage, DeferredSettingsPage, DeferredSystemLogsPage } from "@/app/deferred-pages";
+import { DeferredAccountsPage, DeferredApiDocsPage, DeferredAppShell, DeferredClientKeysPage, DeferredCreativeConsolePage, DeferredDashboardPage, DeferredGalleryPage, DeferredLoginPage, DeferredMediaJobsPage, DeferredModelsPage, DeferredMuseRegisterPage, DeferredChatGPTRegisterPage, DeferredQualityGuardPage, DeferredRequestAuditsPage, DeferredSettingsPage, DeferredSystemLogsPage } from "@/app/deferred-pages";
 
 export const router = createBrowserRouter([
   {
@@ -19,6 +19,7 @@ export const router = createBrowserRouter([
           { path: "/accounts", element: <DeferredAccountsPage /> },
           { path: "/credentials", element: <Navigate to="/settings?tab=muse" replace /> },
           { path: "/muse-register", element: <DeferredMuseRegisterPage /> },
+          { path: "/chatgpt-register", element: <DeferredChatGPTRegisterPage /> },
           { path: "/models", element: <DeferredModelsPage /> },
           { path: "/creative-console", element: <DeferredCreativeConsolePage /> },
           { path: "/client-keys", element: <DeferredClientKeysPage /> },

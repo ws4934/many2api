@@ -24,6 +24,7 @@ const navigation = [
   { href: "/dashboard", label: "nav.dashboard", icon: LayoutDashboard },
   { href: "/accounts", label: "nav.accounts", icon: Users },
   { href: "/muse-register", label: "nav.museRegister", icon: UserPlus },
+  { href: "/chatgpt-register", label: "nav.chatgptRegister", icon: UserPlus },
   { href: "/client-keys", label: "nav.clientKeys", icon: KeyRound },
   { href: "/models", label: "nav.models", icon: Box },
   { href: "/gallery", label: "nav.gallery", icon: Image },
