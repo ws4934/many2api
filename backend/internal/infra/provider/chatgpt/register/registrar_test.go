@@ -23,6 +23,8 @@ type mockRoundTripper struct {
 	passwordlessCalls  int
 	loginContinueCalls int
 	directOTPSend      bool
+	directVerification bool
+	invalidAuthStep    bool
 }
 
 func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -64,9 +66,20 @@ func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 		m.flows = append(m.flows, input["flow"])
 		response = `{"token":"challenge-token","proofofwork":{"required":false},"turnstile":{"required":false}}`
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/authorize":
-		response = `<html></html>`
+		if m.directVerification {
+			status = http.StatusFound
+			header.Set("Location", "https://auth.openai.com/email-verification")
+			response = ``
+		} else {
+			response = `<html></html>`
+		}
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/user/register":
-		response = `{"continue_url":"https://auth.openai.com/api/accounts/email-otp/send"}`
+		if m.invalidAuthStep {
+			status = http.StatusBadRequest
+			response = `{"error":{"code":"invalid_auth_step","message":"Invalid authorization step.","type":"invalid_request_error"}}`
+		} else {
+			response = `{"continue_url":"https://auth.openai.com/api/accounts/email-otp/send"}`
+		}
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/email-otp/send":
 		if m.directOTPSend {
 			response = `{"page":{"type":"email_otp_verification"}}`
@@ -316,5 +329,51 @@ func TestRegisterAcceptsDirectOTPSendNavigation(t *testing.T) {
 	}
 	if result.AccessToken == "" {
 		t.Fatal("missing access token")
+	}
+}
+
+func TestRegisterHandlesDirectEmailVerificationLanding(t *testing.T) {
+	transport := &mockRoundTripper{directVerification: true}
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Transport: transport, Jar: jar}
+	result, err := NewRegistrar().Register(context.Background(), Options{
+		Email: "test@example.com", Password: "Password123!", FirstName: "Test", LastName: "User", BirthDate: "1990-01-01",
+		DeviceID: "device-123", Client: client,
+		WaitOTP: func(context.Context, int) (string, error) { return "123456", nil },
+	})
+	if err != nil {
+		t.Fatalf("Register direct verification: %v", err)
+	}
+	if result.AccessToken == "" {
+		t.Fatal("missing access token")
+	}
+	if transport.bodies["/api/accounts/user/register"] != "" {
+		t.Fatalf("user/register should be skipped on direct verification landing: %s", transport.bodies["/api/accounts/user/register"])
+	}
+	if transport.passwordlessCalls != 1 {
+		t.Fatalf("passwordlessCalls = %d, want 1", transport.passwordlessCalls)
+	}
+}
+
+func TestRegisterRecoversInvalidAuthStepViaEmailVerification(t *testing.T) {
+	transport := &mockRoundTripper{invalidAuthStep: true}
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Transport: transport, Jar: jar}
+	result, err := NewRegistrar().Register(context.Background(), Options{
+		Email: "test@example.com", Password: "Password123!", FirstName: "Test", LastName: "User", BirthDate: "1990-01-01",
+		DeviceID: "device-123", Client: client,
+		WaitOTP: func(context.Context, int) (string, error) { return "123456", nil },
+	})
+	if err != nil {
+		t.Fatalf("Register invalid_auth_step recovery: %v", err)
+	}
+	if result.AccessToken == "" {
+		t.Fatal("missing access token")
+	}
+	if !strings.Contains(transport.bodies["/api/accounts/user/register"], `"username":"test@example.com"`) {
+		t.Fatalf("user/register should have been attempted first: %s", transport.bodies["/api/accounts/user/register"])
+	}
+	if transport.passwordlessCalls != 1 {
+		t.Fatalf("passwordlessCalls = %d, want 1", transport.passwordlessCalls)
 	}
 }

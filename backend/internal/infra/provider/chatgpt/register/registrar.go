@@ -213,33 +213,52 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 	callbackReferer := registerAuthBase + "/email-verification"
 
 	if kind == "new" || kind == "unknown" {
-		finalURL, navErr := w.navigateCreateAccountPassword(ctx, authorizeFinalURL)
-		if navErr != nil {
-			landedKind := landingKindFromURL(finalURL)
-			if opts.LoginExisting && isExistingLoginKind(landedKind) {
-				kind = landedKind
-			} else if isExistingLoginKind(landedKind) {
-				return Result{}, fmt.Errorf("该邮箱已注册，未开启“已注册邮箱登录”开关，停止注册")
-			} else {
-				return Result{}, navErr
-			}
-		} else {
-			w.step("提交注册邮箱和密码")
-			registerPayload, registerErr := w.registerUser(ctx)
-			if registerErr != nil {
-				return Result{}, registerErr
-			}
-			continueURL, stepErr := stepURL(registerPayload)
-			if stepErr != nil {
-				return Result{}, stepErr
-			}
-			w.step("发送邮箱验证码")
-			if sendErr := w.sendOTP(ctx, continueURL); sendErr != nil {
-				return Result{}, sendErr
-			}
-			otpPayload, err = w.collectAndValidateOTP(ctx, false)
+		// Some accounts skip password creation entirely and authorize directly
+		// into /email-verification. Calling user/register in that state returns
+		// invalid_auth_step, so follow the OTP branch instead.
+		if kind == "new" && authLandingPath(authorizeFinalURL) == "/email-verification" {
+			otpPayload, err = w.startEmailVerification(ctx, authorizeFinalURL, false)
 			if err != nil {
 				return Result{}, err
+			}
+		} else {
+			finalURL, navErr := w.navigateCreateAccountPassword(ctx, authorizeFinalURL)
+			if navErr != nil {
+				landedKind := landingKindFromURL(finalURL)
+				if opts.LoginExisting && isExistingLoginKind(landedKind) {
+					kind = landedKind
+				} else if isExistingLoginKind(landedKind) {
+					return Result{}, fmt.Errorf("该邮箱已注册，未开启“已注册邮箱登录”开关，停止注册")
+				} else {
+					return Result{}, navErr
+				}
+			} else {
+				w.step("提交注册邮箱和密码")
+				registerPayload, registerErr := w.registerUser(ctx)
+				if registerErr != nil {
+					var invalidStep *invalidAuthStepError
+					if errors.As(registerErr, &invalidStep) {
+						otpPayload, err = w.startEmailVerification(ctx, authorizeFinalURL, true)
+						if err != nil {
+							return Result{}, fmt.Errorf("%w（尝试切换邮箱验证码流程失败: %v）", registerErr, err)
+						}
+					} else {
+						return Result{}, registerErr
+					}
+				} else {
+					continueURL, stepErr := stepURL(registerPayload)
+					if stepErr != nil {
+						return Result{}, stepErr
+					}
+					w.step("发送邮箱验证码")
+					if sendErr := w.sendOTP(ctx, continueURL); sendErr != nil {
+						return Result{}, sendErr
+					}
+					otpPayload, err = w.collectAndValidateOTP(ctx, false)
+					if err != nil {
+						return Result{}, err
+					}
+				}
 			}
 		}
 	}
@@ -554,6 +573,14 @@ func (w *worker) directAuthorize(ctx context.Context) (string, error) {
 }
 
 func (w *worker) collectAndValidateOTP(ctx context.Context, existing bool) (map[string]any, error) {
+	resend := w.resendOTP
+	if existing {
+		resend = w.resendOTPExisting
+	}
+	return w.collectAndValidateOTPWithResend(ctx, existing, resend)
+}
+
+func (w *worker) collectAndValidateOTPWithResend(ctx context.Context, existing bool, resend func(context.Context) error) (map[string]any, error) {
 	if w.opts.WaitOTP == nil {
 		return nil, errors.New("registration requires an OTP provider")
 	}
@@ -562,12 +589,7 @@ func (w *worker) collectAndValidateOTP(ctx context.Context, existing bool) (map[
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
 			w.step("重新发送邮箱验证码")
-			if existing {
-				err = w.resendOTPExisting(ctx)
-			} else {
-				err = w.resendOTP(ctx)
-			}
-			if err != nil {
+			if err = resend(ctx); err != nil {
 				return nil, err
 			}
 		}
@@ -805,6 +827,92 @@ func (w *worker) prepareExistingLogin(ctx context.Context, kind, currentURL stri
 	}
 }
 
+type invalidAuthStepError struct {
+	err error
+}
+
+func (e *invalidAuthStepError) Error() string { return e.err.Error() }
+func (e *invalidAuthStepError) Unwrap() error { return e.err }
+
+func authLandingPath(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(parsed.Path, "/")
+}
+
+// navigateEmailVerification moves an existing auth session to the email OTP
+// step. New upstream flows can skip password creation and land directly on
+// /email-verification; older flows may still need this recovery when
+// user/register rejects the session with invalid_auth_step.
+func (w *worker) navigateEmailVerification(ctx context.Context, currentURL string) error {
+	target := registerAuthBase + "/email-verification"
+	referer := registerAuthBase + "/"
+	if parsed, err := url.Parse(currentURL); err == nil && parsed.Hostname() == "auth.openai.com" {
+		referer = currentURL
+	}
+	headers := w.navigateHeadersFor(target, referer, true)
+	status, payload, _, finalURL, err := w.request(ctx, http.MethodGet, target, nil, headers, true)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("email-verification HTTP %d: %s", status, responseError(payload))
+	}
+	if parsed, parseErr := url.Parse(finalURL); parseErr != nil || !strings.EqualFold(parsed.Hostname(), "auth.openai.com") || strings.TrimSuffix(parsed.Path, "/") != "/email-verification" {
+		return fmt.Errorf("email-verification 导航落点异常: %s", finalURL)
+	}
+	w.rotateDocumentNavigationID()
+	return nil
+}
+
+// sendPasswordlessSignupOTP posts the same empty-body request the current
+// passwordless /email-verification page sends after authorize. It carries a
+// fresh authorize_continue Sentinel and does not use the resend endpoint
+// (which may answer 200 without actually dispatching the first code).
+func (w *worker) sendPasswordlessSignupOTP(ctx context.Context) error {
+	headers, err := w.authSentinelHeaders(ctx, registerAuthBase+"/email-verification", "authorize_continue")
+	if err != nil {
+		return err
+	}
+	headers["Accept"] = "*/*"
+	delete(headers, "Content-Type")
+	status, payload, _, _, err := w.request(ctx, http.MethodPost, registerAuthBase+"/api/accounts/passwordless/send-otp", nil, headers, true)
+	if err != nil {
+		return err
+	}
+	if code := accountUnusableCode(payload); code != "" {
+		return &accountUnusableError{Code: code}
+	}
+	if status != http.StatusOK && status != http.StatusCreated {
+		return fmt.Errorf("passwordless/send-otp HTTP %d: %s", status, responseError(payload))
+	}
+	if err := authResponseError(payload, "passwordless/send-otp"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (w *worker) startEmailVerification(ctx context.Context, currentURL string, navigate bool) (map[string]any, error) {
+	if navigate {
+		if err := w.navigateEmailVerification(ctx, currentURL); err != nil {
+			return nil, err
+		}
+	}
+	w.step("发送邮箱验证码")
+	send := func(ctx context.Context) error {
+		if err := w.sendPasswordlessSignupOTP(ctx); err == nil {
+			return nil
+		}
+		return w.resendOTP(ctx)
+	}
+	if err := send(ctx); err != nil {
+		return nil, err
+	}
+	return w.collectAndValidateOTPWithResend(ctx, false, send)
+}
+
 func (w *worker) registerUser(ctx context.Context) (map[string]any, error) {
 	if err := w.ensureSentinelFrame(ctx, true); err != nil {
 		return nil, err
@@ -824,6 +932,9 @@ func (w *worker) registerUser(ctx context.Context) (map[string]any, error) {
 	}, headers, true)
 	if err != nil {
 		return nil, err
+	}
+	if responseErrorCode(payload) == "invalid_auth_step" {
+		return nil, &invalidAuthStepError{err: fmt.Errorf("user/register HTTP %d: %s", status, responseError(payload))}
 	}
 	if status != http.StatusOK {
 		return nil, fmt.Errorf("user/register HTTP %d: %s", status, responseError(payload))
