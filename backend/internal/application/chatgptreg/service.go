@@ -104,6 +104,7 @@ type session struct {
 	otpCh         chan string
 	password      string
 	onChange      func()
+	onCheckpoint  func()
 }
 
 type Service struct {
@@ -262,11 +263,12 @@ func (s *Service) Start(ctx context.Context, adminID uint64, input StartInput) (
 	s.active++
 	s.mu.Unlock()
 	sess.onChange = func() { s.persistSession(sess) }
+	sess.onCheckpoint = func() { s.persistSessionSync(sess) }
 	runCtx, cancel := context.WithTimeout(context.Background(), maxDuration(s.cfg.SessionTTL, 15*time.Minute))
 	sess.mu.Lock()
 	sess.cancel = cancel
 	sess.mu.Unlock()
-	s.persistSession(sess)
+	s.persistSessionSync(sess)
 	go s.run(runCtx, sess, selection, input, encryptedProxy)
 	return sess.view(), nil
 }
@@ -380,7 +382,7 @@ func (s *Service) Cancel(id string) error {
 		sess.cancel()
 	}
 	sess.mu.Unlock()
-	sess.notifyChange()
+	sess.notifyCheckpoint()
 	return nil
 }
 
@@ -412,6 +414,14 @@ func (sess *session) notifyChange() {
 	}
 }
 
+func (sess *session) notifyCheckpoint() {
+	if sess.onCheckpoint != nil {
+		sess.onCheckpoint()
+	} else if sess.onChange != nil {
+		sess.onChange()
+	}
+}
+
 func (sess *session) appendLog(line string) {
 	sess.mu.Lock()
 	sess.appendLogLocked(line)
@@ -426,7 +436,7 @@ func (sess *session) setStep(step string) {
 	sess.updatedAt = time.Now().UTC()
 	sess.appendLogLocked(step)
 	sess.mu.Unlock()
-	sess.notifyChange()
+	sess.notifyCheckpoint()
 }
 
 func (sess *session) view() View {
@@ -449,7 +459,7 @@ func (sess *session) finish(state, errText string) {
 		sess.appendLogLocked("任务完成")
 	}
 	sess.mu.Unlock()
-	sess.notifyChange()
+	sess.notifyCheckpoint()
 }
 
 type leaseTransport struct{ lease *infraegress.Lease }
@@ -557,7 +567,7 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 		sess.state = "waiting_otp"
 		sess.updatedAt = time.Now().UTC()
 		sess.mu.Unlock()
-		sess.notifyChange()
+		sess.notifyCheckpoint()
 		if attempt > 0 {
 			since = time.Now().UTC().Add(-time.Second)
 		}
@@ -577,13 +587,12 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 		FirstName: strings.TrimSpace(input.FirstName), LastName: strings.TrimSpace(input.LastName),
 		BirthDate: strings.TrimSpace(input.BirthDate),
 		OnStep: func(step string) {
-			sess.setStep(step)
 			sess.mu.Lock()
 			if sess.state == "starting" || sess.state == "waiting_otp" {
 				sess.state = "running"
 			}
-			sess.updatedAt = time.Now().UTC()
 			sess.mu.Unlock()
+			sess.setStep(step)
 		},
 		WaitOTP: waitOTP,
 	})
@@ -685,6 +694,26 @@ func (s *Service) persistSession(sess *session) {
 	}
 }
 
+// persistSessionSync writes critical state (task creation, step transitions,
+// terminal outcomes) before returning, mirroring Muse's checkpoint semantics.
+// It also removes any queued older snapshot for the same task so the async
+// writer cannot overwrite the newer checkpoint.
+func (s *Service) persistSessionSync(sess *session) {
+	view := sess.view()
+	s.mu.Lock()
+	store := s.tasks
+	s.mu.Unlock()
+	if store == nil {
+		return
+	}
+	s.taskFlushMu.Lock()
+	defer s.taskFlushMu.Unlock()
+	s.taskMu.Lock()
+	delete(s.taskPending, view.ID)
+	s.taskMu.Unlock()
+	s.writeTaskRecord(store, view)
+}
+
 // flushTaskPendingLocked coalesces pending task snapshots and writes the latest
 // state per task. Caller must hold taskFlushMu.
 func (s *Service) flushTaskPendingLocked(ctx context.Context) {
@@ -774,7 +803,7 @@ func (s *Service) AttachTaskStore(ctx context.Context, store repository.ChatGPTT
 		s.sessions[sess.id] = sess
 		s.mu.Unlock()
 		if interrupted {
-			s.persistSession(sess)
+			s.persistSessionSync(sess)
 		}
 	}
 	return nil
