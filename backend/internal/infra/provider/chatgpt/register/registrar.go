@@ -69,6 +69,8 @@ type worker struct {
 	topSID            string
 	docNavID          string
 	oaiSessionID      string
+	clientBuildNumber string
+	clientVersion     string
 	frameLoadedIframe bool
 	frameLoadedTop    bool
 }
@@ -181,7 +183,7 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 	if opts.DeviceID == "" {
 		opts.DeviceID = newRegisterUUID()
 	}
-	w := &worker{opts: opts, client: opts.Client, device: opts.DeviceID, iframeSID: newRegisterUUID(), topSID: newRegisterUUID(), docNavID: newRegisterUUID(), oaiSessionID: newRegisterUUID()}
+	w := &worker{opts: opts, client: opts.Client, device: opts.DeviceID, iframeSID: newRegisterUUID(), topSID: newRegisterUUID(), docNavID: newRegisterUUID(), oaiSessionID: newRegisterUUID(), clientBuildNumber: registerOAIClientBuildNum, clientVersion: registerOAIBuildID}
 	// Seed the device cookie on both auth hosts before the first navigation.
 	for _, host := range []string{"https://auth.openai.com", "https://chatgpt.com"} {
 		if u, err := url.Parse(host); err == nil {
@@ -352,6 +354,14 @@ func (w *worker) preflight(ctx context.Context) error {
 	}
 	if status != http.StatusOK {
 		return fmt.Errorf("preflight HTTP %d: %s", status, responseError(payload))
+	}
+	if html := cleanString(payload["body"]); html != "" {
+		if match := regexp.MustCompile(`data-build=["']([^"']+)`).FindStringSubmatch(html); len(match) > 1 && match[1] != "" {
+			w.clientVersion = match[1]
+		}
+		if match := regexp.MustCompile(`data-seq=["']([^"']+)`).FindStringSubmatch(html); len(match) > 1 && match[1] != "" {
+			w.clientBuildNumber = match[1]
+		}
 	}
 	return nil
 }
@@ -1056,12 +1066,12 @@ func (w *worker) chatgptHeaders(referer string) map[string]string {
 	headers := map[string]string{
 		"Accept": "*/*", "Accept-Language": "en-US,en;q=0.9", "Content-Type": "application/json",
 		"User-Agent": registerUserAgent, "sec-ch-ua": registerSecCHUA,
-		"sec-ch-ua-arch": `"x86_64"`, "sec-ch-ua-bitness": `"64"`,
+		"sec-ch-ua-arch": `"arm"`, "sec-ch-ua-bitness": `"64"`,
 		"sec-ch-ua-full-version-list": registerSecCHUAFullVersionList, "sec-ch-ua-mobile": "?0",
-		"sec-ch-ua-model": `""`, "sec-ch-ua-platform": `"Windows"`, "sec-ch-ua-platform-version": `"10.0.0"`,
+		"sec-ch-ua-model": `""`, "sec-ch-ua-platform": `"macOS"`, "sec-ch-ua-platform-version": `"15.7.0"`,
 		"sec-fetch-site": "same-origin", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty",
-		"priority": "u=1, i", "oai-client-build-number": registerOAIClientBuildNum,
-		"oai-client-version": registerOAIBuildID, "oai-device-id": w.device,
+		"priority": "u=1, i", "oai-client-build-number": w.clientBuildNumber,
+		"oai-client-version": w.clientVersion, "oai-device-id": w.device,
 		"oai-language": "en-US", "oai-session-id": w.oaiSessionID,
 	}
 	for key, value := range registerTraceHeaders() {
@@ -1102,10 +1112,39 @@ func (w *worker) authenticatedBootstrap(ctx context.Context, accessToken string)
 		fmt.Sprintf("https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27?timezone_offset_min=%d", offset),
 		"https://chatgpt.com/backend-api/settings/user",
 		"https://chatgpt.com/backend-api/system_hints?mode=basic",
+		"https://chatgpt.com/backend-api/system_hints?mode=plugins&suggestions=true",
+		"https://chatgpt.com/backend-api/system_hints?mode=custom_agents",
 		"https://chatgpt.com/backend-api/models?iim=false&is_gizmo=false&supports_model_picker_upgrade_presets=true",
+		"https://chatgpt.com/backend-api/calpico/chatgpt/rooms/summary?limit=10&include_pinned=true&include_magic_link=false",
+		"https://chatgpt.com/backend-api/pins",
+		"https://chatgpt.com/backend-api/conversations?offset=0&limit=28&order=updated&is_archived=false&is_starred=false",
+		"https://chatgpt.com/backend-api/aip/first-party/eligibility",
 	}
 	for _, target := range targets {
 		_, _, _, _, _ = w.request(ctx, http.MethodGet, target, nil, headers, true)
+	}
+	// Best-effort chat requirements handshake, matching the web bootstrap order.
+	hw := hardwareIdentityForSeed(w.device)
+	p := buildLegacyRequirementsTokenWithSID(hw, registerUserAgent, w.topSID)
+	status, prepare, _, _, err := w.request(ctx, http.MethodPost, "https://chatgpt.com/backend-api/sentinel/chat-requirements/prepare", map[string]any{"p": p}, headers, true)
+	if err == nil && status == http.StatusOK {
+		prepareToken := cleanString(prepare["prepare_token"])
+		if prepareToken == "" {
+			prepareToken = cleanString(prepare["token"])
+		}
+		if prepareToken == "" {
+			prepareToken = cleanString(prepare["c"])
+		}
+		if prepareToken != "" {
+			finalize := map[string]any{"prepare_token": prepareToken}
+			if v, ok := prepare["proofofwork"]; ok && v != nil {
+				finalize["proofofwork"] = v
+			}
+			if v, ok := prepare["turnstile"]; ok && v != nil {
+				finalize["turnstile"] = v
+			}
+			_, _, _, _, _ = w.request(ctx, http.MethodPost, "https://chatgpt.com/backend-api/sentinel/chat-requirements/finalize", finalize, headers, true)
+		}
 	}
 }
 
@@ -1113,9 +1152,9 @@ func (w *worker) nextAuthHeaders(referer string) map[string]string {
 	headers := map[string]string{
 		"Accept": "application/json", "Accept-Language": "en-US,en;q=0.9", "Content-Type": "application/json",
 		"User-Agent": registerUserAgent, "sec-ch-ua": registerSecCHUA, "sec-ch-ua-mobile": "?0",
-		"sec-ch-ua-platform": `"Windows"`, "sec-ch-ua-arch": `"x86_64"`, "sec-ch-ua-bitness": `"64"`,
+		"sec-ch-ua-platform": `"macOS"`, "sec-ch-ua-arch": `"arm"`, "sec-ch-ua-bitness": `"64"`,
 		"sec-ch-ua-full-version-list": registerSecCHUAFullVersionList, "sec-ch-ua-model": `""`,
-		"sec-ch-ua-platform-version": `"10.0.0"`, "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors",
+		"sec-ch-ua-platform-version": `"15.7.0"`, "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors",
 		"sec-fetch-dest": "empty", "priority": "u=1, i",
 	}
 	for key, value := range registerTraceHeaders() {
@@ -1230,9 +1269,9 @@ func (w *worker) navigateHeaders(referer string) map[string]string {
 		"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
 		"Accept-Language": "en-US,en;q=0.9", "Upgrade-Insecure-Requests": "1",
 		"User-Agent": registerUserAgent, "sec-ch-ua": registerSecCHUA,
-		"sec-ch-ua-arch": `"x86_64"`, "sec-ch-ua-bitness": `"64"`,
+		"sec-ch-ua-arch": `"arm"`, "sec-ch-ua-bitness": `"64"`,
 		"sec-ch-ua-full-version-list": registerSecCHUAFullVersionList, "sec-ch-ua-mobile": "?0",
-		"sec-ch-ua-model": `""`, "sec-ch-ua-platform": `"Windows"`, "sec-ch-ua-platform-version": `"10.0.0"`,
+		"sec-ch-ua-model": `""`, "sec-ch-ua-platform": `"macOS"`, "sec-ch-ua-platform-version": `"15.7.0"`,
 		"sec-fetch-dest": "document", "sec-fetch-mode": "navigate", "sec-fetch-site": "same-origin", "sec-fetch-user": "?1",
 		"priority": "u=0, i",
 	}
@@ -1247,9 +1286,9 @@ func (w *worker) jsonHeaders(referer string) map[string]string {
 		"Accept": "application/json", "Accept-Language": "en-US,en;q=0.9", "Content-Type": "application/json",
 		"Origin": registerAuthBase, "priority": "u=1, i", "User-Agent": registerUserAgent,
 		"x-access-flow-invocation-id": newRegisterUUID(), "x-openai-document-navigation-id": w.docNavID,
-		"sec-ch-ua": registerSecCHUA, "sec-ch-ua-arch": `"x86_64"`, "sec-ch-ua-bitness": `"64"`,
+		"sec-ch-ua": registerSecCHUA, "sec-ch-ua-arch": `"arm"`, "sec-ch-ua-bitness": `"64"`,
 		"sec-ch-ua-full-version-list": registerSecCHUAFullVersionList, "sec-ch-ua-mobile": "?0",
-		"sec-ch-ua-model": `""`, "sec-ch-ua-platform": `"Windows"`, "sec-ch-ua-platform-version": `"10.0.0"`,
+		"sec-ch-ua-model": `""`, "sec-ch-ua-platform": `"macOS"`, "sec-ch-ua-platform-version": `"15.7.0"`,
 		"sec-fetch-dest": "empty", "sec-fetch-mode": "cors", "sec-fetch-site": "same-origin",
 	}
 	for key, value := range registerTraceHeaders() {

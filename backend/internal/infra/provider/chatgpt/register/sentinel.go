@@ -20,9 +20,9 @@ const (
 	registerPlatformOAuthRedirect  = registerPlatformBase + "/auth/callback"
 	registerPlatformAudience       = "https://api.openai.com/v1"
 	registerPlatformAuth0Client    = "eyJuYW1lIjoiYXV0aDAtc3BhLWpzIiwidmVyc2lvbiI6IjEuMjEuMCJ9"
-	registerUserAgent              = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
-	registerSecCHUA                = `"Google Chrome";v="145", "Not?A_Brand";v="8", "Chromium";v="145"`
-	registerSecCHUAFullVersionList = `"Chromium";v="145.0.0.0", "Not:A-Brand";v="99.0.0.0", "Google Chrome";v="145.0.0.0"`
+	registerUserAgent              = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+	registerSecCHUA                = `"Chromium";v="146", "Not-A.Brand";v="24", "Google Chrome";v="146"`
+	registerSecCHUAFullVersionList = `"Chromium";v="146.0.0.0", "Not-A.Brand";v="24.0.0.0", "Google Chrome";v="146.0.0.0"`
 	registerSentinelBase           = "https://sentinel.openai.com"
 	registerSentinelURL            = registerSentinelBase + "/backend-api/sentinel/req"
 	registerSentinelVersion        = "20260810913b"
@@ -43,12 +43,12 @@ func sentinelRequestHeaders(deviceID string) map[string]string {
 		"User-Agent":                  registerUserAgent,
 		"sec-ch-ua":                   registerSecCHUA,
 		"sec-ch-ua-mobile":            "?0",
-		"sec-ch-ua-platform":          `"Windows"`,
-		"sec-ch-ua-arch":              `"x86_64"`,
+		"sec-ch-ua-platform":          `"macOS"`,
+		"sec-ch-ua-arch":              `"arm"`,
 		"sec-ch-ua-bitness":           `"64"`,
 		"sec-ch-ua-full-version-list": registerSecCHUAFullVersionList,
 		"sec-ch-ua-model":             `""`,
-		"sec-ch-ua-platform-version":  `"10.0.0"`,
+		"sec-ch-ua-platform-version":  `"15.7.0"`,
 		"Accept-Language":             "en-US,en;q=0.9",
 		"sec-fetch-dest":              "empty",
 		"sec-fetch-mode":              "cors",

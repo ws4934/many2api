@@ -37,21 +37,20 @@ type hardwareIdentity struct {
 // size, or pairing a 4K screen with an integrated GPU, is exactly the kind of
 // incoherence a fingerprint check looks for.
 var hardwareResolutionPool = [][2]int{
-	{1920, 1080},
-	{2560, 1440},
-	{3840, 2160},
+	{1680, 1050},
 	{1440, 900},
-	{1600, 900},
-	{1366, 768},
+	{1512, 982},
+	{1728, 1117},
+	{1800, 1169},
+	{2056, 1329},
 }
 
-var hardwareCorePool = []int{4, 8, 12, 16, 24, 32}
+var hardwareCorePool = []int{6, 8, 10, 12}
 
-// hardwareMemoryPool stays at or below 8: Chrome caps navigator.deviceMemory
-// there, so a larger value would itself be a tell.
-var hardwareMemoryPool = []int{4, 8}
+// hardwareMemoryPool matches the current macOS Chrome desktop profiles.
+var hardwareMemoryPool = []int{8}
 
-var hardwarePixelRatioPool = []float64{1, 1.25, 1.5, 2}
+var hardwarePixelRatioPool = []float64{2}
 
 // hardwareGPU keeps the renderer string, the vendor string and the max texture
 // size together, because a program that reads all three must see one card.
@@ -62,16 +61,13 @@ type hardwareGPU struct {
 }
 
 var hardwareGPUPool = []hardwareGPU{
-	{"Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)", 16384},
-	{"Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 SUPER Direct3D11 vs_5_0 ps_5_0, D3D11)", 16384},
-	{"Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)", 16384},
-	{"Google Inc. (Intel)", "ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)", 16384},
-	{"Google Inc. (AMD)", "ANGLE (AMD, AMD Radeon RX 580 Direct3D11 vs_5_0 ps_5_0, D3D11)", 16384},
+	{"Google Inc. (Apple)", "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)", 16384},
+	{"Google Inc. (Apple)", "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Pro, Unspecified Version)", 16384},
+	{"Google Inc. (Apple)", "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Max, Unspecified Version)", 16384},
 }
 
-// screenTaskbarHeight is what the taskbar takes off screen.availHeight on a
-// Windows desktop; availWidth is not reduced because the taskbar is horizontal.
-const screenTaskbarHeight = 40
+// screenAvailHeightInset mirrors the current macOS browser profile work area.
+const screenAvailHeightInset = 25
 
 // storageQuotaPool holds the StorageManager.estimate() quota a desktop Chrome
 // profile reports. Chrome derives it from the volume's free space, so the value
@@ -91,14 +87,20 @@ var storageQuotaPool = []int64{
 // one, so a client built without a fingerprint still reports something coherent.
 func hardwareIdentityForSeed(seed string) hardwareIdentity {
 	seed = strings.TrimSpace(seed)
-	gpu := hardwareGPUPool[seedIndex(seed, "gpu", len(hardwareGPUPool))]
+	core := hardwareCorePool[seedIndex(seed, "core", len(hardwareCorePool))]
+	gpu := hardwareGPUPool[0]
+	if core >= 12 {
+		gpu = hardwareGPUPool[2]
+	} else if core >= 10 {
+		gpu = hardwareGPUPool[1]
+	}
 	quota := storageQuotaPool[seedIndex(seed, "storage-quota", len(storageQuotaPool))]
 	return hardwareIdentity{
 		Resolution:     hardwareResolutionPool[seedIndex(seed, "resolution", len(hardwareResolutionPool))],
-		Core:           hardwareCorePool[seedIndex(seed, "core", len(hardwareCorePool))],
+		Core:           core,
 		DeviceMemory:   hardwareMemoryPool[seedIndex(seed, "memory", len(hardwareMemoryPool))],
 		PixelRatio:     hardwarePixelRatioPool[seedIndex(seed, "pixel-ratio", len(hardwarePixelRatioPool))],
-		Platform:       "Win32",
+		Platform:       "MacIntel",
 		Vendor:         "Google Inc.",
 		WebGLVendor:    gpu.vendor,
 		WebGLRenderer:  gpu.renderer,
@@ -137,15 +139,15 @@ func seedIndex(seed, facet string, n int) int {
 	return int(h.Sum64() % uint64(n))
 }
 
-// viewport is the window's inner size (window.innerWidth / innerHeight). It is a
-// windowed browser rather than a maximized one: a real 2560x1440 desktop reports
-// roughly 1180x753, which is this ratio.
+// viewport is the window's inner size (window.innerWidth / innerHeight),
+// matching the current reference macOS profile: outer = available work area,
+// viewport height = outer height - 87.
 func (h hardwareIdentity) viewport() (int, int) {
-	return h.Resolution[0] * 46 / 100, h.Resolution[1] * 52 / 100
+	_, availHeight := h.avail()
+	return h.Resolution[0], availHeight - 87
 }
 
-// avail is screen.availWidth / availHeight: the work area the OS leaves after
-// the taskbar. availWidth is untouched because a Windows taskbar is horizontal.
+// avail is screen.availWidth / availHeight.
 func (h hardwareIdentity) avail() (int, int) {
-	return h.Resolution[0], h.Resolution[1] - screenTaskbarHeight
+	return h.Resolution[0], h.Resolution[1] - screenAvailHeightInset
 }

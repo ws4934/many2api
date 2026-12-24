@@ -1,7 +1,6 @@
 package register
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -9,7 +8,7 @@ import (
 
 const (
 	regLocaleTag  = "en-US"
-	regLocaleList = "en-US,en"
+	regLocaleList = "en-US"
 )
 
 func newRegisterUUID() string { return uuid.NewString() }
@@ -25,5 +24,3 @@ func regTimezoneOffsetMinutes(now time.Time) int {
 	_, offset := now.In(regPacificLocation()).Zone()
 	return offset / 60
 }
-
-var _ = fmt.Sprintf
