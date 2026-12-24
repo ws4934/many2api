@@ -24,3 +24,5 @@ func regTimezoneOffsetMinutes(now time.Time) int {
 	_, offset := now.In(regPacificLocation()).Zone()
 	return offset / 60
 }
+
+func quotedHeader(value string) string { return `"` + value + `"` }

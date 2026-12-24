@@ -109,14 +109,14 @@ func buildPOWConfigWithSID(hw hardwareIdentity, userAgent, sid string) []any {
 	// "undefined", and document/window samples come from the sandbox surface.
 	return []any{
 		hw.Resolution[0] + hw.Resolution[1],
-		powLocalTimeString(now),
+		powLocalTimeString(now, hw),
 		4294967296,
 		rand.Intn(100),
 		userAgent,
 		nil,
 		nil,
-		powLocaleTag,
-		powLocaleList,
+		hw.LocaleTag,
+		hw.LocaleList,
 		rand.Intn(6),
 		"undefined",
 		randomChoice(powDocumentKeys()),
@@ -219,11 +219,6 @@ func powReactSuffix(seed, purpose string) string {
 // 请求头用 regLocaleTag / util.OutboundAcceptLanguage；此处三者同源。
 // 若任何一处回落到别的语言或时区（哪怕是偏移量写死导致的换季错位），
 // 同一份身份就会自报不同的语言与时区，构成可识别的矛盾信号。
-const (
-	powLocaleTag  = regLocaleTag
-	powLocaleList = regLocaleList
-)
-
 // outboundTimezoneOffsetMinutes 返回当前时刻发往上游的 UTC 偏移（分钟）。
 //
 // 必须按时刻算而不是写死：太平洋时区换季时会从 -480 变成 -420，
@@ -236,12 +231,12 @@ func outboundTimezoneOffsetMinutes() int {
 var powProcessStart = time.Now()
 
 // powLocalTimeString 生成与请求时区一致的本地时间字符串。
-func powLocalTimeString(now time.Time) string {
-	local := now.In(regPacificLocation())
+func powLocalTimeString(now time.Time, hw hardwareIdentity) string {
+	local := now.In(hw.timezoneLocation())
 	_, offset := local.Zone()
-	label := "Pacific Standard Time"
-	if offset != -8*3600 {
-		label = "Pacific Daylight Time"
+	label := hw.TimezoneName
+	if label == "" {
+		label = local.Format("MST")
 	}
 	return local.Format("Mon Jan 02 2006 15:04:05") + " " + formatGMTOffset(offset) + " (" + label + ")"
 }
@@ -271,7 +266,7 @@ func powNavigatorKeys(core int) []string {
 		"presentation−[object Presentation]", "onLine−true", "mimeTypes−[object MimeTypeArray]",
 		"credentials−[object CredentialsContainer]", "serviceWorker−[object ServiceWorkerContainer]",
 		"keyboard−[object Keyboard]", "gpu−[object GPU]", "doNotTrack−null", "serial−[object Serial]",
-		"pdfViewerEnabled−true", "language−" + powLocaleTag, "geolocation−[object Geolocation]",
+		"pdfViewerEnabled−true", "language−" + regLocaleTag, "geolocation−[object Geolocation]",
 		"userAgentData−[object NavigatorUAData]", "getUserMedia−function getUserMedia() { [native code] }",
 		"sendBeacon−function sendBeacon() { [native code] }",
 		fmt.Sprintf("hardwareConcurrency−%d", core),

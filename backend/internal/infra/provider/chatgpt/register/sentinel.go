@@ -34,22 +34,22 @@ type sentinelTokenResult struct {
 	SO     string
 }
 
-func sentinelRequestHeaders(deviceID string) map[string]string {
+func sentinelRequestHeaders(deviceID string, hw hardwareIdentity) map[string]string {
 	return map[string]string{
 		"Accept":                      "*/*",
 		"Content-Type":                "text/plain;charset=UTF-8",
 		"Origin":                      registerSentinelBase,
 		"Referer":                     registerSentinelFrame,
-		"User-Agent":                  registerUserAgent,
-		"sec-ch-ua":                   registerSecCHUA,
+		"User-Agent":                  hw.UserAgent,
+		"sec-ch-ua":                   hw.SecCHUA,
 		"sec-ch-ua-mobile":            "?0",
-		"sec-ch-ua-platform":          `"macOS"`,
-		"sec-ch-ua-arch":              `"arm"`,
+		"sec-ch-ua-platform":          quotedHeader(hw.SecCHUAPlatform),
+		"sec-ch-ua-arch":              quotedHeader(hw.SecCHUAArch),
 		"sec-ch-ua-bitness":           `"64"`,
-		"sec-ch-ua-full-version-list": registerSecCHUAFullVersionList,
+		"sec-ch-ua-full-version-list": hw.SecCHUAFullVersionList,
 		"sec-ch-ua-model":             `""`,
-		"sec-ch-ua-platform-version":  `"15.7.0"`,
-		"Accept-Language":             "en-US,en;q=0.9",
+		"sec-ch-ua-platform-version":  quotedHeader(hw.SecCHUAPlatformVersion),
+		"Accept-Language":             hw.AcceptLanguage,
 		"sec-fetch-dest":              "empty",
 		"sec-fetch-mode":              "cors",
 		"sec-fetch-site":              "same-origin",
@@ -75,9 +75,9 @@ func authCookieHeader(client *http.Client) string {
 }
 
 func buildAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow, sid string, hw hardwareIdentity, onStep func(string)) (sentinelTokenResult, error) {
-	profile := sentinelProfileFor(hw, registerUserAgent, registerSentinelVersion)
+	profile := sentinelProfileFor(hw, hw.UserAgent, registerSentinelVersion)
 	profile.Cookie = authCookieHeader(client)
-	p := buildLegacyRequirementsTokenWithSID(hw, registerUserAgent, sid)
+	p := buildLegacyRequirementsTokenWithSID(hw, hw.UserAgent, sid)
 	return fetchAuthSentinel(ctx, client, deviceID, flow, p, sid, hw, profile)
 }
 
@@ -85,9 +85,9 @@ func buildAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow,
 // probes. They share one requirements token, matching the current web client;
 // only the username_password_create result is consumed by user/register.
 func buildPasswordSentinelBundle(ctx context.Context, client *http.Client, deviceID, iframeSID string, hw hardwareIdentity) (sentinelTokenResult, error) {
-	profile := sentinelProfileFor(hw, registerUserAgent, registerSentinelVersion)
+	profile := sentinelProfileFor(hw, hw.UserAgent, registerSentinelVersion)
 	profile.Cookie = authCookieHeader(client)
-	p := buildLegacyRequirementsTokenWithSID(hw, registerUserAgent, iframeSID)
+	p := buildLegacyRequirementsTokenWithSID(hw, hw.UserAgent, iframeSID)
 	var result sentinelTokenResult
 	for _, flow := range []string{"email_otp_validate", "username_password_create", "authorize_continue"} {
 		next, err := fetchAuthSentinel(ctx, client, deviceID, flow, p, iframeSID, hw, profile)
@@ -109,7 +109,7 @@ func fetchAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow,
 		if err != nil {
 			return sentinelTokenResult{}, err
 		}
-		for key, value := range sentinelRequestHeaders(deviceID) {
+		for key, value := range sentinelRequestHeaders(deviceID, hw) {
 			req.Header.Set(key, value)
 		}
 		resp, err := client.Do(req)
@@ -188,7 +188,7 @@ func fetchAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow,
 		}
 		proof := p
 		if challenge.Proof.Required {
-			proof, err = buildProofTokenWithSID(hw, challenge.Proof.Seed, challenge.Proof.Difficulty, registerUserAgent, sid)
+			proof, err = buildProofTokenWithSID(hw, challenge.Proof.Seed, challenge.Proof.Difficulty, hw.UserAgent, sid)
 			if err != nil {
 				return sentinelTokenResult{}, err
 			}

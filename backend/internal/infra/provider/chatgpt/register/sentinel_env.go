@@ -20,6 +20,7 @@ import (
 type sentinelProfile struct {
 	UserAgent      string
 	Language       string
+	LocaleList     string
 	Platform       string
 	Vendor         string
 	HardwareConc   int
@@ -45,8 +46,8 @@ type sentinelProfile struct {
 	StorageQuota     int64
 	StorageUsage     int64
 	LocalStorageKeys []string
-	// SessionObserverOwner fills window.__oai_so_owner. The SO programs only
-	// check that it is defined, so a fixed id is enough.
+	// SessionObserverOwner fills window.__oai_so_owner. It is random per
+	// registration and stable within one session.
 	SessionObserverOwner string
 	Cookie               string
 }
@@ -67,7 +68,8 @@ func sentinelProfileFor(hw hardwareIdentity, userAgent, buildNumber string) sent
 	availWidth, availHeight := hw.avail()
 	return sentinelProfile{
 		UserAgent:            userAgent,
-		Language:             regLocaleTag,
+		Language:             hw.LocaleTag,
+		LocaleList:           hw.LocaleList,
 		Platform:             hw.Platform,
 		Vendor:               hw.Vendor,
 		HardwareConc:         hw.Core,
@@ -100,10 +102,13 @@ func sentinelProfileFor(hw hardwareIdentity, userAgent, buildNumber string) sent
 	}
 }
 
-// localeListValues renders regLocaleList ("en-US,en") into the array
+// localeListValues renders a comma-separated locale list into the array
 // navigator.languages exposes.
-func localeListValues() []vmValue {
-	parts := strings.Split(regLocaleList, ",")
+func localeListValues(raw string) []vmValue {
+	if strings.TrimSpace(raw) == "" {
+		raw = regLocaleList
+	}
+	parts := strings.Split(raw, ",")
 	out := make([]vmValue, 0, len(parts))
 	for _, part := range parts {
 		if trimmed := strings.TrimSpace(part); trimmed != "" {
@@ -233,7 +238,7 @@ func newSentinelWindowFor(p sentinelProfile) vmValue {
 	navigator.set("language", p.Language)
 	// navigator.languages is the full preference list, not just the primary tag:
 	// a real browser reports "en-US,en" here while navigator.language is "en-US".
-	navigator.set("languages", localeListValues())
+	navigator.set("languages", localeListValues(p.LocaleList))
 	navigator.set("platform", p.Platform)
 	navigator.set("vendor", p.Vendor)
 	navigator.set("hardwareConcurrency", float64(p.HardwareConc))

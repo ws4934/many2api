@@ -409,7 +409,7 @@ func (w *worker) requestSigninURL(ctx context.Context) (string, error) {
 	required := map[string]string{
 		"ext-oai-did": w.device, "auth_session_logging_id": loggingID,
 		"screen_hint": "login_or_signup", "login_hint": w.opts.Email,
-		"ui_locales": "en-US", "ccaps": "login_methods chatgpt_login_finalizer_v1",
+		"ui_locales": w.hw.LocaleTag, "ccaps": "login_methods chatgpt_login_finalizer_v1",
 		"auth_return_target_category": "chatgpt_home",
 	}
 	for key, value := range required {
@@ -1065,15 +1065,15 @@ func chatgptTargetRoute(path string) string {
 
 func (w *worker) chatgptHeaders(referer string) map[string]string {
 	headers := map[string]string{
-		"Accept": "*/*", "Accept-Language": "en-US,en;q=0.9", "Content-Type": "application/json",
-		"User-Agent": registerUserAgent, "sec-ch-ua": registerSecCHUA,
-		"sec-ch-ua-arch": `"arm"`, "sec-ch-ua-bitness": `"64"`,
-		"sec-ch-ua-full-version-list": registerSecCHUAFullVersionList, "sec-ch-ua-mobile": "?0",
-		"sec-ch-ua-model": `""`, "sec-ch-ua-platform": `"macOS"`, "sec-ch-ua-platform-version": `"15.7.0"`,
+		"Accept": "*/*", "Accept-Language": w.hw.AcceptLanguage, "Content-Type": "application/json",
+		"User-Agent": w.hw.UserAgent, "sec-ch-ua": w.hw.SecCHUA,
+		"sec-ch-ua-arch": quotedHeader(w.hw.SecCHUAArch), "sec-ch-ua-bitness": `"64"`,
+		"sec-ch-ua-full-version-list": w.hw.SecCHUAFullVersionList, "sec-ch-ua-mobile": "?0",
+		"sec-ch-ua-model": `""`, "sec-ch-ua-platform": quotedHeader(w.hw.SecCHUAPlatform), "sec-ch-ua-platform-version": quotedHeader(w.hw.SecCHUAPlatformVersion),
 		"sec-fetch-site": "same-origin", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty",
 		"priority": "u=1, i", "oai-client-build-number": w.clientBuildNumber,
 		"oai-client-version": w.clientVersion, "oai-device-id": w.device,
-		"oai-language": "en-US", "oai-session-id": w.oaiSessionID,
+		"oai-language": w.hw.LocaleTag, "oai-session-id": w.oaiSessionID,
 	}
 	for key, value := range registerTraceHeaders() {
 		headers[key] = value
@@ -1086,7 +1086,7 @@ func (w *worker) chatgptHeaders(referer string) map[string]string {
 
 func (w *worker) anonymousBootstrap(ctx context.Context) {
 	referer := "https://chatgpt.com/auth/login"
-	offset := -regTimezoneOffsetMinutes(time.Now())
+	offset := -w.hw.timezoneOffsetMinutes(time.Now())
 	checks := []struct {
 		target  string
 		headers map[string]string
@@ -1104,7 +1104,7 @@ func (w *worker) authenticatedBootstrap(ctx context.Context, accessToken string)
 	referer := "https://chatgpt.com/"
 	headers := w.chatgptHeaders(referer)
 	headers["Authorization"] = "Bearer " + accessToken
-	offset := -regTimezoneOffsetMinutes(time.Now())
+	offset := -w.hw.timezoneOffsetMinutes(time.Now())
 	targets := []string{
 		"https://chatgpt.com/backend-api/user_granular_consent",
 		"https://chatgpt.com/backend-api/settings/is_adult",
@@ -1125,7 +1125,7 @@ func (w *worker) authenticatedBootstrap(ctx context.Context, accessToken string)
 		_, _, _, _, _ = w.request(ctx, http.MethodGet, target, nil, headers, true)
 	}
 	// Best-effort chat requirements handshake, matching the web bootstrap order.
-	p := buildLegacyRequirementsTokenWithSID(w.hw, registerUserAgent, w.topSID)
+	p := buildLegacyRequirementsTokenWithSID(w.hw, w.hw.UserAgent, w.topSID)
 	status, prepare, _, _, err := w.request(ctx, http.MethodPost, "https://chatgpt.com/backend-api/sentinel/chat-requirements/prepare", map[string]any{"p": p}, headers, true)
 	if err == nil && status == http.StatusOK {
 		prepareToken := cleanString(prepare["prepare_token"])
@@ -1150,11 +1150,11 @@ func (w *worker) authenticatedBootstrap(ctx context.Context, accessToken string)
 
 func (w *worker) nextAuthHeaders(referer string) map[string]string {
 	headers := map[string]string{
-		"Accept": "application/json", "Accept-Language": "en-US,en;q=0.9", "Content-Type": "application/json",
-		"User-Agent": registerUserAgent, "sec-ch-ua": registerSecCHUA, "sec-ch-ua-mobile": "?0",
-		"sec-ch-ua-platform": `"macOS"`, "sec-ch-ua-arch": `"arm"`, "sec-ch-ua-bitness": `"64"`,
-		"sec-ch-ua-full-version-list": registerSecCHUAFullVersionList, "sec-ch-ua-model": `""`,
-		"sec-ch-ua-platform-version": `"15.7.0"`, "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors",
+		"Accept": "application/json", "Accept-Language": w.hw.AcceptLanguage, "Content-Type": "application/json",
+		"User-Agent": w.hw.UserAgent, "sec-ch-ua": w.hw.SecCHUA, "sec-ch-ua-mobile": "?0",
+		"sec-ch-ua-platform": quotedHeader(w.hw.SecCHUAPlatform), "sec-ch-ua-arch": quotedHeader(w.hw.SecCHUAArch), "sec-ch-ua-bitness": `"64"`,
+		"sec-ch-ua-full-version-list": w.hw.SecCHUAFullVersionList, "sec-ch-ua-model": `""`,
+		"sec-ch-ua-platform-version": quotedHeader(w.hw.SecCHUAPlatformVersion), "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors",
 		"sec-fetch-dest": "empty", "priority": "u=1, i",
 	}
 	for key, value := range registerTraceHeaders() {
@@ -1267,11 +1267,11 @@ func secFetchSite(target, referer string) string {
 func (w *worker) navigateHeaders(referer string) map[string]string {
 	headers := map[string]string{
 		"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
-		"Accept-Language": "en-US,en;q=0.9", "Upgrade-Insecure-Requests": "1",
-		"User-Agent": registerUserAgent, "sec-ch-ua": registerSecCHUA,
-		"sec-ch-ua-arch": `"arm"`, "sec-ch-ua-bitness": `"64"`,
-		"sec-ch-ua-full-version-list": registerSecCHUAFullVersionList, "sec-ch-ua-mobile": "?0",
-		"sec-ch-ua-model": `""`, "sec-ch-ua-platform": `"macOS"`, "sec-ch-ua-platform-version": `"15.7.0"`,
+		"Accept-Language": w.hw.AcceptLanguage, "Upgrade-Insecure-Requests": "1",
+		"User-Agent": w.hw.UserAgent, "sec-ch-ua": w.hw.SecCHUA,
+		"sec-ch-ua-arch": quotedHeader(w.hw.SecCHUAArch), "sec-ch-ua-bitness": `"64"`,
+		"sec-ch-ua-full-version-list": w.hw.SecCHUAFullVersionList, "sec-ch-ua-mobile": "?0",
+		"sec-ch-ua-model": `""`, "sec-ch-ua-platform": quotedHeader(w.hw.SecCHUAPlatform), "sec-ch-ua-platform-version": quotedHeader(w.hw.SecCHUAPlatformVersion),
 		"sec-fetch-dest": "document", "sec-fetch-mode": "navigate", "sec-fetch-site": "same-origin", "sec-fetch-user": "?1",
 		"priority": "u=0, i",
 	}
@@ -1283,12 +1283,12 @@ func (w *worker) navigateHeaders(referer string) map[string]string {
 
 func (w *worker) jsonHeaders(referer string) map[string]string {
 	headers := map[string]string{
-		"Accept": "application/json", "Accept-Language": "en-US,en;q=0.9", "Content-Type": "application/json",
-		"Origin": registerAuthBase, "priority": "u=1, i", "User-Agent": registerUserAgent,
+		"Accept": "application/json", "Accept-Language": w.hw.AcceptLanguage, "Content-Type": "application/json",
+		"Origin": registerAuthBase, "priority": "u=1, i", "User-Agent": w.hw.UserAgent,
 		"x-access-flow-invocation-id": newRegisterUUID(), "x-openai-document-navigation-id": w.docNavID,
-		"sec-ch-ua": registerSecCHUA, "sec-ch-ua-arch": `"arm"`, "sec-ch-ua-bitness": `"64"`,
-		"sec-ch-ua-full-version-list": registerSecCHUAFullVersionList, "sec-ch-ua-mobile": "?0",
-		"sec-ch-ua-model": `""`, "sec-ch-ua-platform": `"macOS"`, "sec-ch-ua-platform-version": `"15.7.0"`,
+		"sec-ch-ua": w.hw.SecCHUA, "sec-ch-ua-arch": quotedHeader(w.hw.SecCHUAArch), "sec-ch-ua-bitness": `"64"`,
+		"sec-ch-ua-full-version-list": w.hw.SecCHUAFullVersionList, "sec-ch-ua-mobile": "?0",
+		"sec-ch-ua-model": `""`, "sec-ch-ua-platform": quotedHeader(w.hw.SecCHUAPlatform), "sec-ch-ua-platform-version": quotedHeader(w.hw.SecCHUAPlatformVersion),
 		"sec-fetch-dest": "empty", "sec-fetch-mode": "cors", "sec-fetch-site": "same-origin",
 	}
 	for key, value := range registerTraceHeaders() {
