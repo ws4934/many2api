@@ -3,6 +3,7 @@ package register
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -261,5 +262,37 @@ func TestRegisterExistingEmailLogsInWithOTP(t *testing.T) {
 	}
 	if transport.otpValidations != 1 {
 		t.Fatalf("otpValidations = %d, want 1", transport.otpValidations)
+	}
+}
+
+func TestLandingKindFromURL(t *testing.T) {
+	cases := map[string]string{
+		"https://auth.openai.com/log-in/password":         "login_password",
+		"https://auth.openai.com/log-in":                  "login",
+		"https://auth.openai.com/create-account/password": "new",
+		"https://auth.openai.com/email-verification":      "new",
+		"https://auth.openai.com/about-you":               "about_you",
+		"https://auth.openai.com/mfa-challenge/abc":       "mfa_challenge",
+		"https://auth.openai.com/add-phone":               "add_phone",
+		"https://chatgpt.com/api/auth/callback/openai":    "external_url",
+		"https://auth.openai.com/workspace":               "external_url",
+		"https://evil.example/log-in/password":            "unknown",
+	}
+	for raw, want := range cases {
+		if got := landingKindFromURL(raw); got != want {
+			t.Fatalf("landingKindFromURL(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestAccountUnusableErrorClassification(t *testing.T) {
+	payload := map[string]any{"error": map[string]any{"code": "account_banned", "message": "account banned"}}
+	if got := accountUnusableCode(payload); got != "account_banned" {
+		t.Fatalf("accountUnusableCode = %q", got)
+	}
+	err := authResponseError(payload, "test")
+	var unusable *accountUnusableError
+	if !errors.As(err, &unusable) || unusable.Code != "account_banned" {
+		t.Fatalf("authResponseError = %v", err)
 	}
 }
