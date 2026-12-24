@@ -48,6 +48,7 @@ type sentinelProfile struct {
 	// SessionObserverOwner fills window.__oai_so_owner. The SO programs only
 	// check that it is defined, so a fixed id is enough.
 	SessionObserverOwner string
+	Cookie               string
 }
 
 // defaultSentinelProfile mirrors the identity the rest of the backend sends for
@@ -221,7 +222,7 @@ func newSentinelWindowFor(p sentinelProfile) vmValue {
 	script.set("src", sentinelScriptSrc(p))
 	document.set("scripts", []vmValue{script})
 	document.set("currentScript", script)
-	document.set("cookie", "")
+	document.set("cookie", p.Cookie)
 	document.set("hidden", false)
 	document.set("visibilityState", "visible")
 	document.set("createElement", sentinelMember{recv: document, name: "createElement"})

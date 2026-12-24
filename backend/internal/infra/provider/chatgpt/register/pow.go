@@ -69,7 +69,7 @@ func buildLegacyRequirementsToken(hw hardwareIdentity, userAgent string) string 
 
 func buildLegacyRequirementsTokenWithSID(hw hardwareIdentity, userAgent, sid string) string {
 	config := buildPOWConfigWithSID(hw, userAgent, sid)
-	return "gAAAAAC" + base64.StdEncoding.EncodeToString(mustMarshal(config))
+	return "gAAAAAC" + base64.StdEncoding.EncodeToString(mustMarshal(config)) + "~S"
 }
 
 func buildProofToken(hw hardwareIdentity, seed, difficulty, userAgent string) (string, error) {
@@ -101,38 +101,43 @@ func buildPOWConfig(hw hardwareIdentity, userAgent string) []any {
 // iframe/top-level SID and browser feature flags. The same SID must be reused
 // for every flow served by one Sentinel SDK instance.
 func buildPOWConfigWithSID(hw hardwareIdentity, userAgent, sid string) []any {
-	windowKeys := powWindowKeys()
-	documentKeys := []string{
-		"location",
-		powReactContainerKey(hw.Seed),
-		powReactListeningKey(hw.Seed),
-		powReactResourcesKey(hw.Seed),
-	}
-	core := hw.Core
-	navigatorKeys := powNavigatorKeys(core)
 	now := time.Now()
 	pageUptimeMillis := float64(time.Since(powProcessStart).Nanoseconds()) / 1e6
 	timeOriginMillis := float64(now.UnixNano())/1e6 - pageUptimeMillis
+	// These probe pools mirror the SDK JS sandbox used by the current Python
+	// reference runner: script/build slots are null, navigator sampling returns
+	// "undefined", and document/window samples come from the sandbox surface.
 	return []any{
 		hw.Resolution[0] + hw.Resolution[1],
 		powLocalTimeString(now),
-		4294705152,
-		1,
+		4294967296,
+		rand.Intn(100),
 		userAgent,
-		"https://sentinel.openai.com/sentinel/" + registerSentinelVersion + "/sdk.js",
+		nil,
 		nil,
 		powLocaleTag,
 		powLocaleList,
-		1 + rand.Intn(100),
-		randomChoice(navigatorKeys),
-		randomChoice(documentKeys),
-		randomChoice(windowKeys),
+		rand.Intn(6),
+		"undefined",
+		randomChoice(powDocumentKeys()),
+		randomChoice(powWindowKeys()),
 		pageUptimeMillis,
 		sid,
 		"",
-		core,
+		hw.Core,
 		timeOriginMillis,
 		0, 0, 0, 0, 0, 0, 0,
+	}
+}
+
+func powDocumentKeys() []string {
+	return []string{
+		"readyState", "hidden", "visibilityState", "referrer", "URL", "documentURI",
+		"location", "cookie", "title", "characterSet", "contentType", "scripts",
+		"currentScript", "documentElement", "body", "head", "createElement",
+		"createElementNS", "createDocumentFragment", "createTextNode", "createComment",
+		"querySelector", "querySelectorAll", "getElementById", "getElementsByTagName",
+		"getElementsByClassName", "addEventListener", "removeEventListener", "dispatchEvent",
 	}
 }
 
@@ -142,13 +147,23 @@ func buildPOWConfigWithSID(hw hardwareIdentity, userAgent, sid string) []any {
 // opener / onpointermove。
 func powWindowKeys() []string {
 	return []string{
-		"0", "window", "self", "document", "name", "location", "customElements", "history", "navigation",
-		"innerWidth", "innerHeight", "scrollX", "scrollY", "visualViewport", "screenX", "screenY", "outerWidth",
-		"outerHeight", "devicePixelRatio", "screen", "chrome", "navigator", "onresize", "performance", "crypto",
-		"indexedDB", "sessionStorage", "localStorage", "scheduler", "alert", "atob", "btoa", "fetch", "matchMedia",
-		"postMessage", "queueMicrotask", "requestAnimationFrame", "setInterval", "setTimeout", "caches",
-		"cancelAnimationFrame", "opener", "onpointermove",
-		"__NEXT_DATA__", "__BUILD_MANIFEST", "__NEXT_PRELOADREADY",
+		"console", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "queueMicrotask",
+		"Promise", "URL", "URLSearchParams", "Math", "Date", "JSON", "Array", "Object", "String",
+		"Number", "Boolean", "RegExp", "Function", "Symbol", "Reflect", "Proxy", "Error",
+		"TypeError", "RangeError", "ReferenceError", "SyntaxError", "Map", "Set", "WeakMap",
+		"WeakSet", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array",
+		"Int32Array", "Uint32Array", "Float32Array", "Float64Array", "ArrayBuffer", "DataView",
+		"TextEncoder", "TextDecoder", "btoa", "atob", "unescape", "encodeURIComponent",
+		"decodeURIComponent", "encodeURI", "decodeURI", "parseInt", "parseFloat", "isFinite",
+		"isNaN", "NaN", "Infinity", "undefined", "Intl", "crypto", "performance", "screen",
+		"navigator", "history", "localStorage", "sessionStorage", "innerWidth", "innerHeight",
+		"outerWidth", "outerHeight", "devicePixelRatio", "scrollX", "scrollY", "pageXOffset",
+		"pageYOffset", "requestAnimationFrame", "cancelAnimationFrame", "requestIdleCallback",
+		"cancelIdleCallback", "getComputedStyle", "matchMedia", "Event", "CustomEvent",
+		"MessageChannel", "chrome", "CSS", "indexedDB", "fetch", "postMessage",
+		"addEventListener", "removeEventListener", "dispatchEvent", "origin", "location",
+		"document", "window", "self", "globalThis", "top", "parent", "frames", "name",
+		"opener", "closed", "length", "status", "closed",
 	}
 }
 

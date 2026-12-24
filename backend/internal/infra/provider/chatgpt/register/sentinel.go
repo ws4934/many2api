@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
 )
 
 const (
@@ -33,25 +36,48 @@ type sentinelTokenResult struct {
 
 func sentinelRequestHeaders(deviceID string) map[string]string {
 	return map[string]string{
-		"Accept":             "*/*",
-		"Content-Type":       "text/plain;charset=UTF-8",
-		"Origin":             registerSentinelBase,
-		"Referer":            registerSentinelFrame,
-		"User-Agent":         registerUserAgent,
-		"sec-ch-ua":          registerSecCHUA,
-		"sec-ch-ua-mobile":   "?0",
-		"sec-ch-ua-platform": `"Windows"`,
-		"Accept-Language":    "en-US,en;q=0.9",
-		"sec-fetch-dest":     "empty",
-		"sec-fetch-mode":     "cors",
-		"sec-fetch-site":     "same-origin",
-		"priority":           "u=1, i",
+		"Accept":                      "*/*",
+		"Content-Type":                "text/plain;charset=UTF-8",
+		"Origin":                      registerSentinelBase,
+		"Referer":                     registerSentinelFrame,
+		"User-Agent":                  registerUserAgent,
+		"sec-ch-ua":                   registerSecCHUA,
+		"sec-ch-ua-mobile":            "?0",
+		"sec-ch-ua-platform":          `"Windows"`,
+		"sec-ch-ua-arch":              `"x86_64"`,
+		"sec-ch-ua-bitness":           `"64"`,
+		"sec-ch-ua-full-version-list": registerSecCHUAFullVersionList,
+		"sec-ch-ua-model":             `""`,
+		"sec-ch-ua-platform-version":  `"10.0.0"`,
+		"Accept-Language":             "en-US,en;q=0.9",
+		"sec-fetch-dest":              "empty",
+		"sec-fetch-mode":              "cors",
+		"sec-fetch-site":              "same-origin",
+		"priority":                    "u=1, i",
 	}
+}
+
+func authCookieHeader(client *http.Client) string {
+	if client == nil || client.Jar == nil {
+		return ""
+	}
+	u, err := url.Parse(registerAuthBase + "/")
+	if err != nil {
+		return ""
+	}
+	parts := make([]string, 0)
+	for _, cookie := range client.Jar.Cookies(u) {
+		if cookie.Name != "" {
+			parts = append(parts, cookie.Name+"="+cookie.Value)
+		}
+	}
+	return strings.Join(parts, "; ")
 }
 
 func buildAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow, sid string, onStep func(string)) (sentinelTokenResult, error) {
 	hw := hardwareIdentityForSeed(deviceID)
 	profile := sentinelProfileFor(hw, registerUserAgent, registerSentinelVersion)
+	profile.Cookie = authCookieHeader(client)
 	p := buildLegacyRequirementsTokenWithSID(hw, registerUserAgent, sid)
 	return fetchAuthSentinel(ctx, client, deviceID, flow, p, sid, hw, profile)
 }
@@ -62,6 +88,7 @@ func buildAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow,
 func buildPasswordSentinelBundle(ctx context.Context, client *http.Client, deviceID, iframeSID string) (sentinelTokenResult, error) {
 	hw := hardwareIdentityForSeed(deviceID)
 	profile := sentinelProfileFor(hw, registerUserAgent, registerSentinelVersion)
+	profile.Cookie = authCookieHeader(client)
 	p := buildLegacyRequirementsTokenWithSID(hw, registerUserAgent, iframeSID)
 	var result sentinelTokenResult
 	for _, flow := range []string{"email_otp_validate", "username_password_create", "authorize_continue"} {
@@ -78,99 +105,180 @@ func buildPasswordSentinelBundle(ctx context.Context, client *http.Client, devic
 
 func fetchAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow, p, sid string, hw hardwareIdentity, profile sentinelProfile) (sentinelTokenResult, error) {
 	body, _ := json.Marshal(map[string]string{"p": p, "id": deviceID, "flow": flow})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, registerSentinelURL, bytes.NewReader(body))
-	if err != nil {
-		return sentinelTokenResult{}, err
-	}
-	for key, value := range sentinelRequestHeaders(deviceID) {
-		req.Header.Set(key, value)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return sentinelTokenResult{}, fmt.Errorf("sentinel request: %w", err)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return sentinelTokenResult{}, fmt.Errorf("sentinel request HTTP %d", resp.StatusCode)
-	}
-	var challenge struct {
-		Token string `json:"token"`
-		Proof struct {
-			Required   bool   `json:"required"`
-			Seed       string `json:"seed"`
-			Difficulty string `json:"difficulty"`
-		} `json:"proofofwork"`
-		Turnstile struct {
-			Required bool   `json:"required"`
-			DX       string `json:"dx"`
-		} `json:"turnstile"`
-		SO struct {
-			Required    bool   `json:"required"`
-			CollectorDX string `json:"collector_dx"`
-			SnapshotDX  string `json:"snapshot_dx"`
-		} `json:"so"`
-	}
-	if err := json.Unmarshal(raw, &challenge); err != nil {
-		return sentinelTokenResult{}, fmt.Errorf("sentinel response invalid: %w", err)
-	}
-	if strings.TrimSpace(challenge.Token) == "" {
-		return sentinelTokenResult{}, fmt.Errorf("sentinel challenge missing token")
-	}
-	proof := p
-	if challenge.Proof.Required {
-		proof, err = buildProofTokenWithSID(hw, challenge.Proof.Seed, challenge.Proof.Difficulty, registerUserAgent, sid)
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, registerSentinelURL, bytes.NewReader(body))
 		if err != nil {
 			return sentinelTokenResult{}, err
 		}
-	}
-	turnstile := ""
-	if challenge.Turnstile.Required {
-		if strings.TrimSpace(challenge.Turnstile.DX) == "" {
-			return sentinelTokenResult{}, fmt.Errorf("sentinel turnstile challenge missing payload")
+		for key, value := range sentinelRequestHeaders(deviceID) {
+			req.Header.Set(key, value)
 		}
-		turnstile, err = solveSentinelPayloadFor(challenge.Turnstile.DX, p, profile)
+		resp, err := client.Do(req)
 		if err != nil {
-			return sentinelTokenResult{}, fmt.Errorf("solve sentinel turnstile: %w", err)
+			lastErr = fmt.Errorf("sentinel request: %w", err)
+			if attempt < 2 && ctx.Err() == nil {
+				select {
+				case <-ctx.Done():
+					return sentinelTokenResult{}, ctx.Err()
+				case <-time.After(time.Duration(1<<attempt) * time.Second):
+				}
+				continue
+			}
+			return sentinelTokenResult{}, lastErr
 		}
-	}
-	so := ""
-	if challenge.SO.Required {
-		// The session-observer program is optional in older SDKs. Solve it when
-		// present; an unsolved required SO must not silently become an empty
-		// header, so surface the error to the caller.
-		dx := strings.TrimSpace(challenge.SO.SnapshotDX)
-		if dx == "" {
-			dx = strings.TrimSpace(challenge.SO.CollectorDX)
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		status := resp.StatusCode
+		resp.Body.Close()
+		if status == http.StatusForbidden || status == http.StatusRequestTimeout || status == http.StatusTooEarly || status == http.StatusTooManyRequests || status >= 500 {
+			lastErr = fmt.Errorf("sentinel request HTTP %d", status)
+			if attempt < 2 {
+				select {
+				case <-ctx.Done():
+					return sentinelTokenResult{}, ctx.Err()
+				case <-time.After(time.Duration(1<<attempt) * time.Second):
+				}
+				continue
+			}
+			return sentinelTokenResult{}, lastErr
 		}
-		if dx == "" {
-			return sentinelTokenResult{}, fmt.Errorf("sentinel session observer required without payload")
+		if status < 200 || status >= 300 {
+			return sentinelTokenResult{}, fmt.Errorf("sentinel request HTTP %d", status)
 		}
-		solved, solveErr := solveSentinelPayloadFor(dx, p, profile)
-		if solveErr != nil {
-			return sentinelTokenResult{}, fmt.Errorf("solve sentinel session observer: %w", solveErr)
+		var envelope map[string]any
+		if err := json.Unmarshal(raw, &envelope); err != nil {
+			return sentinelTokenResult{}, fmt.Errorf("sentinel response invalid: %w", err)
 		}
-		so = encodeSOToken(solved, challenge.Token, deviceID, flow)
-	}
-	header, _ := json.Marshal(map[string]string{
-		"p": proof, "t": turnstile, "c": challenge.Token, "id": deviceID, "flow": flow,
-	})
-	return sentinelTokenResult{Header: string(header), SO: so}, nil
-}
-
-func encodeSOToken(value, challenge, deviceID, flow string) string {
-	value = strings.TrimSpace(value)
-	if strings.HasPrefix(value, "{") {
-		var payload map[string]any
-		if json.Unmarshal([]byte(value), &payload) == nil {
-			if _, ok := payload["so"].(string); ok {
-				payload["c"], payload["id"], payload["flow"] = challenge, deviceID, flow
-				if out, err := json.Marshal(payload); err == nil {
-					return string(out)
+		if success, ok := envelope["success"].(bool); ok && !success {
+			return sentinelTokenResult{}, fmt.Errorf("sentinel challenge returned business failure")
+		}
+		if v, ok := envelope["error"]; ok && hasErrorValue(v) {
+			return sentinelTokenResult{}, fmt.Errorf("sentinel challenge returned business failure")
+		}
+		if v, ok := envelope["e"]; ok && hasErrorValue(v) {
+			return sentinelTokenResult{}, fmt.Errorf("sentinel challenge returned business failure")
+		}
+		for _, key := range []string{"proofofwork", "turnstile", "so"} {
+			if v, ok := envelope[key]; ok && v != nil {
+				if _, ok := v.(map[string]any); !ok {
+					return sentinelTokenResult{}, fmt.Errorf("sentinel challenge %s must be an object", key)
 				}
 			}
 		}
+		var challenge struct {
+			Token string `json:"token"`
+			Proof struct {
+				Required   bool   `json:"required"`
+				Seed       string `json:"seed"`
+				Difficulty string `json:"difficulty"`
+			} `json:"proofofwork"`
+			Turnstile struct {
+				Required bool   `json:"required"`
+				DX       string `json:"dx"`
+			} `json:"turnstile"`
+			SO struct {
+				Required    bool   `json:"required"`
+				CollectorDX string `json:"collector_dx"`
+				SnapshotDX  string `json:"snapshot_dx"`
+			} `json:"so"`
+		}
+		if err := json.Unmarshal(raw, &challenge); err != nil {
+			return sentinelTokenResult{}, fmt.Errorf("sentinel response invalid: %w", err)
+		}
+		if strings.TrimSpace(challenge.Token) == "" {
+			return sentinelTokenResult{}, fmt.Errorf("sentinel challenge missing token")
+		}
+		proof := p
+		if challenge.Proof.Required {
+			proof, err = buildProofTokenWithSID(hw, challenge.Proof.Seed, challenge.Proof.Difficulty, registerUserAgent, sid)
+			if err != nil {
+				return sentinelTokenResult{}, err
+			}
+		}
+		turnstile := ""
+		dxTurnstile := strings.TrimSpace(challenge.Turnstile.DX)
+		if challenge.Turnstile.Required || dxTurnstile != "" {
+			if dxTurnstile == "" {
+				return sentinelTokenResult{}, fmt.Errorf("sentinel turnstile challenge missing payload")
+			}
+			turnstile, err = solveSentinelPayloadFor(dxTurnstile, p, profile)
+			if err != nil {
+				return sentinelTokenResult{}, fmt.Errorf("solve sentinel turnstile: %w", err)
+			}
+			if strings.TrimSpace(turnstile) == "" {
+				return sentinelTokenResult{}, fmt.Errorf("sentinel turnstile token is empty")
+			}
+		}
+		so := ""
+		soDX := strings.TrimSpace(challenge.SO.SnapshotDX)
+		if soDX == "" {
+			soDX = strings.TrimSpace(challenge.SO.CollectorDX)
+		}
+		if challenge.SO.Required || soDX != "" {
+			if soDX == "" {
+				return sentinelTokenResult{}, fmt.Errorf("sentinel session observer required without payload")
+			}
+			solved, solveErr := solveSentinelPayloadFor(soDX, p, profile)
+			if solveErr != nil {
+				return sentinelTokenResult{}, fmt.Errorf("solve sentinel session observer: %w", solveErr)
+			}
+			so, err = encodeSOToken(solved, challenge.Token, deviceID, flow)
+			if err != nil {
+				return sentinelTokenResult{}, err
+			}
+		}
+		var turnstileValue any
+		if strings.TrimSpace(turnstile) != "" {
+			turnstileValue = turnstile
+		}
+		header, _ := json.Marshal(map[string]any{
+			"p": proof, "t": turnstileValue, "c": challenge.Token, "id": deviceID, "flow": flow,
+		})
+		return sentinelTokenResult{Header: string(header), SO: so}, nil
 	}
-	out, _ := json.Marshal(map[string]string{"so": value, "c": challenge, "id": deviceID, "flow": flow})
-	return string(out)
+	if lastErr == nil {
+		lastErr = fmt.Errorf("sentinel request failed")
+	}
+	return sentinelTokenResult{}, lastErr
+}
+
+func encodeSOToken(value, challenge, deviceID, flow string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", errors.New("sentinel SO token is empty")
+	}
+	if strings.HasPrefix(value, "{") {
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(value), &payload); err != nil {
+			return "", fmt.Errorf("sentinel SO token JSON invalid: %w", err)
+		}
+		so, ok := payload["so"].(string)
+		if !ok || strings.TrimSpace(so) == "" {
+			return "", errors.New("sentinel SO token missing valid so field")
+		}
+		if v, ok := payload["e"]; ok && hasErrorValue(v) {
+			return "", errors.New("sentinel SO token returned error")
+		}
+		if v, ok := payload["error"]; ok && hasErrorValue(v) {
+			return "", errors.New("sentinel SO token returned error")
+		}
+		for key, expected := range map[string]string{"c": challenge, "id": deviceID, "flow": flow} {
+			if existing, ok := payload[key]; ok {
+				if text, _ := existing.(string); text != expected {
+					return "", fmt.Errorf("sentinel SO token %s mismatch", key)
+				}
+			}
+			payload[key] = expected
+		}
+		out, err := json.Marshal(payload)
+		if err != nil {
+			return "", err
+		}
+		return string(out), nil
+	}
+	out, err := json.Marshal(map[string]string{"so": value, "c": challenge, "id": deviceID, "flow": flow})
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
 }

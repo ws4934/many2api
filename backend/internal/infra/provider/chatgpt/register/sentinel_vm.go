@@ -752,8 +752,7 @@ func vmStrictEqual(a, b vmValue) bool {
 // SDK is served from /sentinel/<build>/sdk.js, so the path is derived from the
 // client build number rather than hardcoded.
 func sentinelScriptSrc(profile sentinelProfile) string {
-	if profile.BuildNumber == "" {
-		return "https://sentinel.openai.com/backend-api/sentinel/sdk.js"
-	}
-	return "https://sentinel.openai.com/sentinel/" + profile.BuildNumber + "/sdk.js"
+	// Match the current reference runner's document.currentScript.src surface.
+	// (The versioned SDK URL is still used for loading the script itself.)
+	return "https://sentinel.openai.com/sentinel/sdk.js"
 }

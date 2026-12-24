@@ -421,12 +421,15 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 	}
 	client := &http.Client{Transport: leaseTransport{lease: lease}, Jar: jar, Timeout: 90 * time.Second}
 	deviceID := cmp.Or(strings.TrimSpace(input.DeviceID), uuid.NewString())
-	waitOTP := func(waitCtx context.Context) (string, error) {
+	waitOTP := func(waitCtx context.Context, attempt int) (string, error) {
 		sess.setStep("等待邮箱验证码")
 		sess.mu.Lock()
 		sess.state = "waiting_otp"
 		sess.updatedAt = time.Now().UTC()
 		sess.mu.Unlock()
+		if attempt > 0 {
+			since = time.Now().UTC().Add(-time.Second)
+		}
 		if selection == "manual" {
 			select {
 			case code := <-sess.otpCh:

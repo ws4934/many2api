@@ -12,9 +12,12 @@ import (
 )
 
 type mockRoundTripper struct {
-	mu     sync.Mutex
-	flows  []string
-	bodies map[string]string
+	mu             sync.Mutex
+	flows          []string
+	bodies         map[string]string
+	invalidOTPOnce bool
+	otpValidations int
+	resendCalls    int
 }
 
 func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -34,6 +37,14 @@ func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 	status := http.StatusOK
 	response := `{}`
 	switch {
+	case req.URL.Host == "chatgpt.com" && req.URL.Path == "/auth/login":
+		response = `<html></html>`
+	case req.URL.Host == "chatgpt.com" && req.URL.Path == "/api/auth/providers":
+		response = `{}`
+	case req.URL.Host == "sentinel.openai.com" && req.URL.Path == "/backend-api/sentinel/frame.html":
+		response = `<html></html>`
+	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/create-account/password":
+		response = `<html></html>`
 	case req.URL.Host == "sentinel.openai.com" && req.URL.Path == "/backend-api/sentinel/req":
 		var input map[string]string
 		_ = json.Unmarshal(body, &input)
@@ -44,9 +55,22 @@ func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/user/register":
 		response = `{"continue_url":"https://auth.openai.com/api/accounts/email-otp/send"}`
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/email-otp/send":
+		status = http.StatusFound
+		header.Set("Location", "https://auth.openai.com/email-verification")
+		response = ``
+	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/email-verification":
 		response = `<html></html>`
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/email-otp/validate":
-		response = `{"continue_url":"https://auth.openai.com/about-you"}`
+		m.otpValidations++
+		if m.invalidOTPOnce && m.otpValidations == 1 {
+			status = http.StatusBadRequest
+			response = `{"error":{"code":"wrong_email_otp_code"}}`
+		} else {
+			response = `{"continue_url":"https://auth.openai.com/about-you"}`
+		}
+	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/email-otp/resend":
+		m.resendCalls++
+		response = `{}`
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/about-you":
 		response = `<html></html>`
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/create_account":
@@ -80,7 +104,7 @@ func TestRegisterProtocolFlow(t *testing.T) {
 		Email: "test@example.com", Password: "Password123!", FirstName: "Test", LastName: "User", BirthDate: "1990-01-01",
 		DeviceID: "device-123", Client: client,
 		OnStep:  func(step string) { steps = append(steps, step) },
-		WaitOTP: func(context.Context) (string, error) { return "123456", nil },
+		WaitOTP: func(context.Context, int) (string, error) { return "123456", nil },
 	})
 	if err != nil {
 		t.Fatalf("Register: %v", err)
@@ -120,11 +144,11 @@ func TestStepURLSupportsNestedExternalURL(t *testing.T) {
 			},
 		},
 	}
-	if got := stepURL(payload); got != "https://auth.openai.com/authorize/continue?foo=1" {
-		t.Fatalf("stepURL = %q", got)
+	if got, err := stepURL(payload); err != nil || got != "https://auth.openai.com/authorize/continue?foo=1" {
+		t.Fatalf("stepURL = %q, err=%v", got, err)
 	}
-	if got := stepURL(map[string]any{"page": map[string]any{"type": "about_you"}}); got != "" {
-		t.Fatalf("stepURL without URL = %q", got)
+	if got, err := stepURL(map[string]any{"page": map[string]any{"type": "about_you"}}); err != nil || got != "" {
+		t.Fatalf("stepURL without URL = %q, err=%v", got, err)
 	}
 }
 
@@ -138,5 +162,47 @@ func TestWorkspaceIDFromHTML(t *testing.T) {
 	}
 	if got := w.workspaceID("", "https://auth.openai.com/workspace?workspace_id=ws-query"); got != "ws-query" {
 		t.Fatalf("workspaceID from query = %q", got)
+	}
+}
+
+func TestRegisterRetriesInvalidOTPAndResends(t *testing.T) {
+	transport := &mockRoundTripper{invalidOTPOnce: true}
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Transport: transport, Jar: jar}
+	attempts := 0
+	result, err := NewRegistrar().Register(context.Background(), Options{
+		Email: "test@example.com", Password: "Password123!", FirstName: "Test", LastName: "User", BirthDate: "1990-01-01",
+		DeviceID: "device-123", Client: client,
+		WaitOTP: func(context.Context, int) (string, error) {
+			attempts++
+			if attempts == 1 {
+				return "111111", nil
+			}
+			return "222222", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if result.AccessToken == "" {
+		t.Fatal("missing access token after OTP retry")
+	}
+	if transport.otpValidations != 2 || transport.resendCalls != 1 || attempts != 2 {
+		t.Fatalf("otpValidations=%d resendCalls=%d attempts=%d", transport.otpValidations, transport.resendCalls, attempts)
+	}
+}
+
+func TestNormalizeAuthURLRejectsUnexpectedOrigins(t *testing.T) {
+	if _, err := normalizeAuthURL("https://evil.example/callback"); err == nil {
+		t.Fatal("expected unexpected origin to be rejected")
+	}
+	if _, err := normalizeAuthURL("http://auth.openai.com/create-account/password"); err == nil {
+		t.Fatal("expected http origin to be rejected")
+	}
+	if got, err := normalizeAuthURL("/about-you"); err != nil || got != "https://auth.openai.com/about-you" {
+		t.Fatalf("relative URL = %q, err=%v", got, err)
+	}
+	if got, err := normalizeAuthURL("https://chatgpt.com/api/auth/callback/openai?code=x"); err != nil || got != "https://chatgpt.com/api/auth/callback/openai?code=x" {
+		t.Fatalf("callback URL = %q, err=%v", got, err)
 	}
 }
