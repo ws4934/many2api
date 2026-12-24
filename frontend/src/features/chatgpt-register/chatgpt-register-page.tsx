@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { listEgressProxyProfiles, type EgressProxyProfileDTO } from "@/features/settings/settings-api";
+import { EgressProxyProfiles, ProxyProfilePicker } from "@/features/settings/egress-proxy-profiles";
 import {
   cancelChatGPTBatch,
   cancelChatGPTRegistration,
@@ -35,7 +35,7 @@ const defaultAutoForm: ChatGPTAutoReplenishSettings = {
 export function ChatGPTRegisterPage() {
   const { t } = useTranslation();
   const [options, setOptions] = useState<ChatGPTRegistrationOptions | null>(null);
-  const [profiles, setProfiles] = useState<EgressProxyProfileDTO[]>([]);
+  const [proxyLibrary, setProxyLibrary] = useState<{ target: "main" | "auto"; create: boolean } | null>(null);
   const [provider, setProvider] = useState("omnimail");
   const [email, setEmail] = useState("");
   const [domain, setDomain] = useState("");
@@ -60,7 +60,6 @@ export function ChatGPTRegisterPage() {
       setProvider(value.defaultEmailProvider || "omnimail");
       setAutoForm((prev) => ({ ...prev, emailProvider: prev.emailProvider || value.defaultEmailProvider || "omnimail" }));
     }).catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
-    void listEgressProxyProfiles({ page: 1, pageSize: 100 }).then((value) => setProfiles(value.items)).catch(() => undefined);
     void listChatGPTRegistrations().then((value) => {
       setRecent(value.items);
       if (value.items.length > 0) setTask(value.items[0]);
@@ -211,12 +210,15 @@ export function ChatGPTRegisterPage() {
             {provider === "icloud" && <p className="text-xs text-muted-foreground">{t("chatgptRegister.iCloudHint")}</p>}
             {provider === "icloud" && options && options.omniMailConfigured && !options.iCloudConfigured && <p className="text-xs text-amber-600">{t("chatgptRegister.iCloudNotConfigured")}</p>}
           </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="chatgpt-reg-proxy">{t("chatgptRegister.proxy")}</Label>
-            <select id="chatgpt-reg-proxy" className="h-9 w-full rounded-md border bg-background px-3 text-sm" value={proxyProfileId} onChange={(e) => setProxyProfileId(e.target.value)}>
-              <option value="">{t("chatgptRegister.direct")}</option>
-              {profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}{profile.proxyDisplay ? ` · ${profile.proxyDisplay}` : ""}</option>)}
-            </select>
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="chatgpt-reg-proxy">{t("chatgptRegister.proxy")}</Label>
+              <Button type="button" variant="link" className="h-auto px-0 text-xs" onClick={() => setProxyLibrary({ target: "main", create: false })}>
+                {t("egressProxyProfiles.libraryTitle")}
+              </Button>
+            </div>
+            <ProxyProfilePicker id="chatgpt-reg-proxy" usage="task" emptyLabel={t("chatgptRegister.direct")} value={proxyProfileId}
+              onChange={setProxyProfileId} onCreate={() => setProxyLibrary({ target: "main", create: true })} />
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="chatgpt-reg-count">{t("chatgptRegister.count")}</Label>
@@ -339,12 +341,16 @@ export function ChatGPTRegisterPage() {
                 {["omnimail", "icloud"].map((item) => <option key={item} value={item}>{t(`chatgptRegister.providers.${item}`, { defaultValue: item })}</option>)}
               </select>
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="chatgpt-auto-proxy">{t("chatgptRegister.proxy")}</Label>
-              <select id="chatgpt-auto-proxy" className="h-9 w-full rounded-md border bg-background px-3 text-sm" value={autoForm.proxyProfileId || ""} onChange={(e) => setAutoForm((prev) => ({ ...prev, proxyProfileId: e.target.value || undefined }))}>
-                <option value="">{t("chatgptRegister.direct")}</option>
-                {profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}{profile.proxyDisplay ? ` · ${profile.proxyDisplay}` : ""}</option>)}
-              </select>
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="chatgpt-auto-proxy">{t("chatgptRegister.proxy")}</Label>
+                <Button type="button" variant="link" className="h-auto px-0 text-xs" onClick={() => setProxyLibrary({ target: "auto", create: false })}>
+                  {t("egressProxyProfiles.libraryTitle")}
+                </Button>
+              </div>
+              <ProxyProfilePicker id="chatgpt-auto-proxy" usage="task" emptyLabel={t("chatgptRegister.direct")} value={autoForm.proxyProfileId || ""}
+                onChange={(value) => setAutoForm((prev) => ({ ...prev, proxyProfileId: value || undefined }))}
+                onCreate={() => setProxyLibrary({ target: "auto", create: true })} />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="chatgpt-auto-domain">{t("chatgptRegister.domain")}</Label>
@@ -368,6 +374,13 @@ export function ChatGPTRegisterPage() {
           </button>)}
         </div>
       </section> : null}
+      {proxyLibrary && <EgressProxyProfiles open startCreating={proxyLibrary.create}
+        onOpenChange={(open) => { if (!open) setProxyLibrary(null); }}
+        onCreated={(profile) => {
+          if (proxyLibrary.target === "main") setProxyProfileId(profile.id);
+          else setAutoForm((prev) => ({ ...prev, proxyProfileId: profile.id }));
+          setProxyLibrary(null);
+        }} />}
     </div>
   );
 }
