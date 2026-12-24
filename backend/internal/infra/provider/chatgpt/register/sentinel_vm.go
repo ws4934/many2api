@@ -124,6 +124,41 @@ func solveSentinelPayloadFor(dx, key string, profile sentinelProfile) (string, e
 	return vm.run(program)
 }
 
+// solveSentinelPayloadSequenceFor runs multiple dx programs in one shared VM
+// window. The SO collector program installs window.__oai_so_* state that the
+// snapshot program reads; running them in separate VMs produces an empty token.
+func solveSentinelPayloadSequenceFor(dxs []string, key string, profile sentinelProfile) (string, error) {
+	if len(dxs) == 0 {
+		return "", fmt.Errorf("sentinel dx: empty program sequence")
+	}
+	vm := newSentinelVMFor(key, profile)
+	out := ""
+	for _, dx := range dxs {
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(dx))
+		if err != nil {
+			return "", fmt.Errorf("sentinel dx: base64: %w", err)
+		}
+		decoded := xorSentinelString(string(raw), key)
+		var program [][]vmValue
+		dec := json.NewDecoder(strings.NewReader(decoded))
+		dec.UseNumber()
+		if err := dec.Decode(&program); err != nil {
+			return "", fmt.Errorf("sentinel dx: decode program: %w", err)
+		}
+		vm.settled = false
+		vm.result = ""
+		vm.failed = nil
+		vm.steps = 0
+		vm.regs[opQueue] = nil
+		next, err := vm.run(program)
+		if err != nil {
+			return "", err
+		}
+		out = next
+	}
+	return out, nil
+}
+
 func newSentinelVM(key string) *sentinelVM {
 	return newSentinelVMFor(key, defaultSentinelProfile(""))
 }

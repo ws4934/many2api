@@ -210,17 +210,23 @@ func fetchAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow,
 			}
 		}
 		so := ""
-		soDX := strings.TrimSpace(challenge.SO.SnapshotDX)
-		if soDX == "" {
-			soDX = strings.TrimSpace(challenge.SO.CollectorDX)
-		}
-		if challenge.SO.Required || soDX != "" {
-			if soDX == "" {
-				return sentinelTokenResult{}, fmt.Errorf("sentinel session observer required without payload")
+		snapshotDX := strings.TrimSpace(challenge.SO.SnapshotDX)
+		collectorDX := strings.TrimSpace(challenge.SO.CollectorDX)
+		if challenge.SO.Required || snapshotDX != "" || collectorDX != "" {
+			if snapshotDX == "" {
+				return sentinelTokenResult{}, fmt.Errorf("sentinel session observer required without snapshot payload")
 			}
-			solved, solveErr := solveSentinelPayloadFor(soDX, p, profile)
+			programs := make([]string, 0, 2)
+			if collectorDX != "" {
+				programs = append(programs, collectorDX)
+			}
+			programs = append(programs, snapshotDX)
+			solved, solveErr := solveSentinelPayloadSequenceFor(programs, p, profile)
 			if solveErr != nil {
 				return sentinelTokenResult{}, fmt.Errorf("solve sentinel session observer: %w", solveErr)
+			}
+			if strings.TrimSpace(solved) == "" {
+				return sentinelTokenResult{}, fmt.Errorf("sentinel session observer produced an empty token")
 			}
 			so, err = encodeSOToken(solved, challenge.Token, deviceID, flow)
 			if err != nil {
