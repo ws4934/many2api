@@ -242,3 +242,40 @@ func TestChatGPTRegistrationSettingsRepositoryRoundTrip(t *testing.T) {
 		t.Fatalf("updated get = %+v found=%v err=%v", got, found, err)
 	}
 }
+
+func TestChatGPTTaskStoreRoundTripAndDeleteFinished(t *testing.T) {
+	ctx := context.Background()
+	database, err := OpenSQLite(ctx, filepath.Join(t.TempDir(), "chatgpt-tasks.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.InitializeSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	store := NewChatGPTTaskStore(database)
+	now := time.Now().UTC()
+	done := repositorypkg.ChatGPTTaskRecord{ID: "task-done", State: "done", Step: "注册完成", Email: "a@example.com", EmailProvider: "icloud", AccountID: 11, Logs: []string{"line1"}, CreatedAt: now, UpdatedAt: now}
+	running := repositorypkg.ChatGPTTaskRecord{ID: "task-running", State: "running", Step: "检测代理", Email: "b@example.com", EmailProvider: "omnimail", Logs: []string{"line2"}, CreatedAt: now.Add(time.Second), UpdatedAt: now}
+	for _, record := range []repositorypkg.ChatGPTTaskRecord{done, running} {
+		if err := store.Upsert(ctx, record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, found, err := store.Get(ctx, "task-done")
+	if err != nil || !found || got.AccountID != 11 || len(got.Logs) != 1 || got.Logs[0] != "line1" {
+		t.Fatalf("get done = %+v found=%v err=%v", got, found, err)
+	}
+	rows, err := store.List(ctx, 0)
+	if err != nil || len(rows) != 2 || rows[0].ID != "task-running" {
+		t.Fatalf("list = %+v err=%v", rows, err)
+	}
+	deleted, err := store.DeleteFinished(ctx)
+	if err != nil || deleted != 1 {
+		t.Fatalf("deleted=%d err=%v", deleted, err)
+	}
+	rows, err = store.List(ctx, 0)
+	if err != nil || len(rows) != 1 || rows[0].ID != "task-running" {
+		t.Fatalf("remaining = %+v err=%v", rows, err)
+	}
+}

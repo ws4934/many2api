@@ -194,3 +194,7 @@ export function updateChatGPTAutoReplenish(input: ChatGPTAutoReplenishSettings):
     lastError: isOptional(isString),
   }));
 }
+
+export function clearChatGPTRecords(): Promise<{ deleted: number }> {
+  return apiRequest("/api/admin/v1/chatgpt/registrations/records/finished", { method: "DELETE", retryAuth: false }, createObjectDecoder<{ deleted: number }>("clear ChatGPT records", { deleted: isNumber }));
+}

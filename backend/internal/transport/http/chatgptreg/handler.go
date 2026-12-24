@@ -29,6 +29,7 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 	group.DELETE("/batches/:id", middleware.WithAdminID(h.cancelBatch))
 	group.GET("/auto-replenish", middleware.WithAdminID(h.getAutoReplenish))
 	group.PUT("/auto-replenish", middleware.WithAdminID(h.updateAutoReplenish))
+	group.DELETE("/records/finished", middleware.WithAdminID(h.clearRecords))
 	group.GET("", middleware.WithAdminID(h.list))
 	group.POST("", middleware.WithAdminID(h.start))
 	group.GET("/:id", middleware.WithAdminID(h.get))
@@ -162,4 +163,13 @@ func (h *Handler) updateAutoReplenish(c *gin.Context, _ uint64) {
 		return
 	}
 	response.Success(c, http.StatusOK, status)
+}
+
+func (h *Handler) clearRecords(c *gin.Context, _ uint64) {
+	deleted, err := h.service.ClearFinished(c.Request.Context())
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "chatgptRecordsClearFailed", "清理任务记录失败")
+		return
+	}
+	response.Success(c, http.StatusOK, map[string]int64{"deleted": deleted})
 }

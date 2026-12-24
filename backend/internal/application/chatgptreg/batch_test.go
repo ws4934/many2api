@@ -2,11 +2,13 @@ package chatgptreg
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	settingsdomain "github.com/chenyme/grok2api/backend/internal/domain/settings"
 	chatgptregister "github.com/chenyme/grok2api/backend/internal/infra/provider/chatgpt/register"
+	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
 func TestStartBatchSchedulesBoundedTasks(t *testing.T) {
@@ -100,5 +102,64 @@ func TestSessionViewLogsIsEmptyArrayNotNull(t *testing.T) {
 	view := sess.view()
 	if view.Logs == nil || len(view.Logs) != 0 {
 		t.Fatalf("logs = %#v, want non-nil empty slice", view.Logs)
+	}
+}
+
+type chatgptTaskStoreStub struct {
+	records map[string]repository.ChatGPTTaskRecord
+}
+
+func (r *chatgptTaskStoreStub) Upsert(_ context.Context, record repository.ChatGPTTaskRecord) error {
+	if r.records == nil {
+		r.records = map[string]repository.ChatGPTTaskRecord{}
+	}
+	r.records[record.ID] = record
+	return nil
+}
+
+func (r *chatgptTaskStoreStub) List(context.Context, int) ([]repository.ChatGPTTaskRecord, error) {
+	out := make([]repository.ChatGPTTaskRecord, 0, len(r.records))
+	for _, record := range r.records {
+		out = append(out, record)
+	}
+	return out, nil
+}
+
+func (r *chatgptTaskStoreStub) Get(_ context.Context, id string) (repository.ChatGPTTaskRecord, bool, error) {
+	record, ok := r.records[id]
+	return record, ok, nil
+}
+
+func (r *chatgptTaskStoreStub) DeleteFinished(context.Context) (int64, error) {
+	var deleted int64
+	for id, record := range r.records {
+		if record.State == "done" || record.State == "failed" || record.State == "cancelled" {
+			delete(r.records, id)
+			deleted++
+		}
+	}
+	return deleted, nil
+}
+
+func TestTaskStoreRestoresInterruptedAndClearsFinished(t *testing.T) {
+	now := time.Now().UTC()
+	store := &chatgptTaskStoreStub{records: map[string]repository.ChatGPTTaskRecord{
+		"done":    {ID: "done", State: "done", Step: "注册完成", Logs: []string{"ok"}, CreatedAt: now, UpdatedAt: now},
+		"running": {ID: "running", State: "running", Step: "检测代理", Logs: []string{"proxy"}, CreatedAt: now, UpdatedAt: now},
+	}}
+	svc := NewService(chatgptregister.NewRegistrar(), nil, nil, nil, nil, Config{})
+	if err := svc.AttachTaskStore(context.Background(), store); err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+	view, err := svc.Get("running")
+	if err != nil || view.State != "failed" || !strings.Contains(view.Error, "服务重启") {
+		t.Fatalf("interrupted view = %+v err=%v", view, err)
+	}
+	deleted, err := svc.ClearFinished(context.Background())
+	if err != nil || deleted != 2 {
+		t.Fatalf("clear deleted=%d err=%v", deleted, err)
+	}
+	if _, err := svc.Get("done"); err == nil {
+		t.Fatal("cleared task still available")
 	}
 }

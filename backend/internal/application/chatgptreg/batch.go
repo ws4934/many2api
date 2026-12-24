@@ -320,10 +320,12 @@ func (s *Service) runBatch(ctx context.Context, b *batch, selection string, inpu
 				b.updatedAt = now
 				b.mu.Unlock()
 				s.mu.Unlock()
+				sess.onChange = func() { s.persistSession(sess) }
 				sessCtx, cancel := context.WithTimeout(ctx, maxDuration(s.cfg.SessionTTL, 15*time.Minute))
 				sess.mu.Lock()
 				sess.cancel = cancel
 				sess.mu.Unlock()
+				s.persistSession(sess)
 				go func(sess *session, sessCtx context.Context, cancel context.CancelFunc) {
 					defer cancel()
 					s.run(sessCtx, sess, selection, input, encryptedProxy)

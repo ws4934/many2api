@@ -53,10 +53,13 @@ var schemaModels = []any{
 	&museRegistrationSampleModel{},
 	&museRegistrationArchiveModel{},
 	&museRegistrationRecordModel{},
+	&chatgptTaskModel{},
 }
 
 var schemaIndexes = []string{
 	"CREATE INDEX IF NOT EXISTS idx_muse_records_admin ON muse_registration_records(admin_id,created_at DESC,id DESC)",
+	"CREATE INDEX IF NOT EXISTS idx_chatgpt_tasks_created ON chatgpt_registration_tasks(created_at DESC, id DESC)",
+	"CREATE INDEX IF NOT EXISTS idx_chatgpt_tasks_state ON chatgpt_registration_tasks(state, created_at DESC)",
 	"CREATE INDEX IF NOT EXISTS idx_muse_records_status ON muse_registration_records(admin_id,status,created_at DESC,id DESC)",
 	"CREATE INDEX IF NOT EXISTS idx_muse_records_expire ON muse_registration_records(expires_at) WHERE finished_at IS NULL",
 	"CREATE INDEX IF NOT EXISTS idx_muse_sample_visible ON muse_registration_samples(finished_at DESC, id DESC) WHERE group_id <> ''",

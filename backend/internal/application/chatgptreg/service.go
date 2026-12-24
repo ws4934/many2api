@@ -102,6 +102,7 @@ type session struct {
 	cancel        context.CancelFunc
 	otpCh         chan string
 	password      string
+	onChange      func()
 }
 
 type Service struct {
@@ -122,6 +123,7 @@ type Service struct {
 	auto         AutoReplenishSettings
 	autoStatus   AutoReplenishStatus
 	settingsRepo repository.ChatGPTRegistrationSettingsRepository
+	tasks        repository.ChatGPTTaskStore
 }
 
 func NewService(registrar *chatgptregister.Registrar, pool repository.EmailPoolRepository, profiles repository.EgressProxyProfileRepository, accounts *accountapp.Service, egress *infraegress.Manager, cfg Config) *Service {
@@ -251,10 +253,12 @@ func (s *Service) Start(ctx context.Context, adminID uint64, input StartInput) (
 	s.sessions[id] = sess
 	s.active++
 	s.mu.Unlock()
+	sess.onChange = func() { s.persistSession(sess) }
 	runCtx, cancel := context.WithTimeout(context.Background(), maxDuration(s.cfg.SessionTTL, 15*time.Minute))
 	sess.mu.Lock()
 	sess.cancel = cancel
 	sess.mu.Unlock()
+	s.persistSession(sess)
 	go s.run(runCtx, sess, selection, input, encryptedProxy)
 	return sess.view(), nil
 }
@@ -270,8 +274,20 @@ func (s *Service) Get(id string) (View, error) {
 	s.mu.Lock()
 	s.pruneLocked(time.Now().UTC())
 	sess := s.sessions[id]
+	store := s.tasks
 	s.mu.Unlock()
 	if sess == nil {
+		if store != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			record, found, err := store.Get(ctx, id)
+			cancel()
+			if err != nil {
+				return View{}, err
+			}
+			if found {
+				return viewFromTaskRecord(record), nil
+			}
+		}
 		return View{}, ErrSessionNotFound
 	}
 	return sess.view(), nil
@@ -284,10 +300,26 @@ func (s *Service) List() []View {
 	for _, sess := range s.sessions {
 		values = append(values, sess)
 	}
+	store := s.tasks
 	s.mu.Unlock()
 	out := make([]View, 0, len(values))
+	seen := make(map[string]bool, len(values))
 	for _, sess := range values {
-		out = append(out, sess.view())
+		view := sess.view()
+		seen[view.ID] = true
+		out = append(out, view)
+	}
+	if store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		records, err := store.List(ctx, 200)
+		cancel()
+		if err == nil {
+			for _, record := range records {
+				if !seen[record.ID] {
+					out = append(out, viewFromTaskRecord(record))
+				}
+			}
+		}
 	}
 	// Keep newest first.
 	for i := 1; i < len(out); i++ {
@@ -340,6 +372,7 @@ func (s *Service) Cancel(id string) error {
 		sess.cancel()
 	}
 	sess.mu.Unlock()
+	sess.notifyChange()
 	return nil
 }
 
@@ -365,11 +398,18 @@ func (sess *session) appendLogLocked(line string) {
 	}
 }
 
+func (sess *session) notifyChange() {
+	if sess.onChange != nil {
+		sess.onChange()
+	}
+}
+
 func (sess *session) appendLog(line string) {
 	sess.mu.Lock()
 	sess.appendLogLocked(line)
 	sess.updatedAt = time.Now().UTC()
 	sess.mu.Unlock()
+	sess.notifyChange()
 }
 
 func (sess *session) setStep(step string) {
@@ -378,6 +418,7 @@ func (sess *session) setStep(step string) {
 	sess.updatedAt = time.Now().UTC()
 	sess.appendLogLocked(step)
 	sess.mu.Unlock()
+	sess.notifyChange()
 }
 
 func (sess *session) view() View {
@@ -400,6 +441,7 @@ func (sess *session) finish(state, errText string) {
 		sess.appendLogLocked("任务完成")
 	}
 	sess.mu.Unlock()
+	sess.notifyChange()
 }
 
 type leaseTransport struct{ lease *infraegress.Lease }
@@ -507,6 +549,7 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 		sess.state = "waiting_otp"
 		sess.updatedAt = time.Now().UTC()
 		sess.mu.Unlock()
+		sess.notifyChange()
 		if attempt > 0 {
 			since = time.Now().UTC().Add(-time.Second)
 		}
@@ -576,6 +619,108 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 	}
 	sess.updatedAt = time.Now().UTC()
 	sess.mu.Unlock()
+	sess.notifyChange()
+}
+
+func recordFromView(view View) repository.ChatGPTTaskRecord {
+	logs := view.Logs
+	if logs == nil {
+		logs = []string{}
+	}
+	return repository.ChatGPTTaskRecord{
+		ID: view.ID, State: view.State, Step: view.Step, Email: view.Email, EmailProvider: view.EmailProvider,
+		BatchID: view.BatchID, BatchIndex: view.BatchIndex, AccountID: view.AccountID, UserID: view.UserID,
+		Plan: view.Plan, Error: view.Error, Logs: append([]string{}, logs...), CreatedAt: view.CreatedAt, UpdatedAt: view.UpdatedAt,
+	}
+}
+
+func viewFromTaskRecord(record repository.ChatGPTTaskRecord) View {
+	logs := record.Logs
+	if logs == nil {
+		logs = []string{}
+	}
+	return View{
+		ID: record.ID, State: record.State, Step: record.Step, Email: record.Email, EmailProvider: record.EmailProvider,
+		BatchID: record.BatchID, BatchIndex: record.BatchIndex, AccountID: record.AccountID, UserID: record.UserID,
+		Plan: record.Plan, Error: record.Error, Logs: append([]string{}, logs...), CreatedAt: record.CreatedAt, UpdatedAt: record.UpdatedAt,
+	}
+}
+
+func (s *Service) persistSession(sess *session) {
+	s.mu.Lock()
+	store := s.tasks
+	s.mu.Unlock()
+	if store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := store.Upsert(ctx, recordFromView(sess.view())); err != nil {
+		s.logger.Warn("chatgpt_registration_record_save_failed", "task_id", sess.id, "error", err)
+	}
+}
+
+// AttachTaskStore wires durable task history and restores records on startup.
+// Tasks that were still running when the previous process stopped are marked
+// failed/interrupted so they do not look active forever.
+func (s *Service) AttachTaskStore(ctx context.Context, store repository.ChatGPTTaskStore) error {
+	s.mu.Lock()
+	s.tasks = store
+	s.mu.Unlock()
+	if store == nil {
+		return nil
+	}
+	records, err := store.List(ctx, 0)
+	if err != nil {
+		return fmt.Errorf("读取 ChatGPT 任务记录失败: %w", err)
+	}
+	for _, record := range records {
+		sess := &session{
+			id: record.ID, state: record.State, step: record.Step, email: record.Email, emailProvider: record.EmailProvider,
+			batchID: record.BatchID, batchIndex: record.BatchIndex, accountID: record.AccountID, userID: record.UserID,
+			plan: record.Plan, errText: record.Error, logs: append([]string{}, record.Logs...),
+			createdAt: record.CreatedAt, updatedAt: record.UpdatedAt, otpCh: make(chan string, 1),
+		}
+		if sess.logs == nil {
+			sess.logs = []string{}
+		}
+		interrupted := sess.state != "done" && sess.state != "failed" && sess.state != "cancelled"
+		if interrupted {
+			now := time.Now().UTC()
+			sess.state = "failed"
+			sess.step = "已中断"
+			sess.errText = "服务重启，任务中断"
+			sess.updatedAt = now
+			sess.logs = append(sess.logs, fmt.Sprintf("%s 任务失败: 服务重启，任务中断", now.Format("15:04:05")))
+		}
+		s.mu.Lock()
+		s.sessions[sess.id] = sess
+		s.mu.Unlock()
+		if interrupted {
+			s.persistSession(sess)
+		}
+	}
+	return nil
+}
+
+// ClearFinished deletes finished task records from memory and durable storage.
+// Running tasks are kept untouched.
+func (s *Service) ClearFinished(ctx context.Context) (int64, error) {
+	s.mu.Lock()
+	for id, sess := range s.sessions {
+		sess.mu.Lock()
+		finished := sess.state == "done" || sess.state == "failed" || sess.state == "cancelled"
+		sess.mu.Unlock()
+		if finished {
+			delete(s.sessions, id)
+		}
+	}
+	store := s.tasks
+	s.mu.Unlock()
+	if store != nil {
+		return store.DeleteFinished(ctx)
+	}
+	return 0, nil
 }
 
 func (s *Service) accountPoolHasEmail(ctx context.Context, email string) (bool, error) {

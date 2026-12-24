@@ -1,7 +1,8 @@
-import { Activity, AlertCircle, CheckCircle2, Clock3, History, ListChecks, RefreshCw, Repeat, UserPlus, Users, XCircle } from "lucide-react";
+import { Activity, AlertCircle, CheckCircle2, Clock3, History, ListChecks, RefreshCw, Repeat, Trash2, UserPlus, Users, XCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,10 +10,12 @@ import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { toast } from "sonner";
 import { EgressProxyProfiles, ProxyProfilePicker } from "@/features/settings/egress-proxy-profiles";
 import {
   cancelChatGPTBatch,
   cancelChatGPTRegistration,
+  clearChatGPTRecords,
   getChatGPTAutoReplenish,
   getChatGPTBatch,
   getChatGPTRegistration,
@@ -67,6 +70,8 @@ export function ChatGPTRegisterPage() {
   const [otp, setOtp] = useState("");
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [clearOpen, setClearOpen] = useState(false);
   const [error, setError] = useState("");
   const [autoStatus, setAutoStatus] = useState<ChatGPTAutoReplenishStatus | null>(null);
   const [autoForm, setAutoForm] = useState<ChatGPTAutoReplenishSettings>(defaultAutoForm);
@@ -86,10 +91,7 @@ export function ChatGPTRegisterPage() {
       setProvider((current) => current || nextOptions.defaultEmailProvider || "omnimail");
       setAutoForm((prev) => ({ ...prev, emailProvider: prev.emailProvider || nextOptions.defaultEmailProvider || "omnimail" }));
       setRecent(list.items);
-      setTask((prev) => {
-        if (prev) return list.items.find((item) => item.id === prev.id) ?? prev;
-        return list.items[0] ?? null;
-      });
+      setTask((prev) => list.items.find((item) => item.id === prev?.id) ?? list.items[0] ?? null);
       setAutoStatus(status);
       setAutoForm(status.settings);
     } catch (err) {
@@ -239,6 +241,21 @@ export function ChatGPTRegisterPage() {
       setAutoError(err instanceof Error ? err.message : String(err));
     } finally {
       setAutoBusy(false);
+    }
+  }
+
+  async function clearRecords() {
+    setClearing(true);
+    try {
+      const result = await clearChatGPTRecords();
+      setClearOpen(false);
+      setBatch((current) => current && current.state !== "running" ? null : current);
+      await refreshAll();
+      toast.success(t("chatgptRegister.clearRecordsDone", { count: result.deleted }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setClearing(false);
     }
   }
 
@@ -547,9 +564,14 @@ export function ChatGPTRegisterPage() {
               <h2 className="text-sm font-medium">{t("chatgptRegister.recentTitle")}</h2>
               <Badge variant="outline">{recent.length}</Badge>
             </div>
-            <Button variant="ghost" size="sm" disabled={refreshing} onClick={() => void refreshAll()}>
-              {refreshing ? <Spinner /> : <RefreshCw />}{t("common.refresh")}
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" disabled={clearing || recent.length === 0} onClick={() => setClearOpen(true)}>
+                {clearing ? <Spinner /> : <Trash2 />}{t("chatgptRegister.clearRecords")}
+              </Button>
+              <Button variant="ghost" size="sm" disabled={refreshing} onClick={() => void refreshAll()}>
+                {refreshing ? <Spinner /> : <RefreshCw />}{t("common.refresh")}
+              </Button>
+            </div>
           </div>
           {recent.length === 0 ? <p className="py-10 text-center text-sm text-muted-foreground">{t("chatgptRegister.noRecent")}</p> : (
             <div className="space-y-2">
@@ -567,6 +589,21 @@ export function ChatGPTRegisterPage() {
           )}
         </section>
       ) : null}
+
+      <AlertDialog open={clearOpen} onOpenChange={setClearOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("chatgptRegister.clearRecordsTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>{t("chatgptRegister.clearRecordsDescription")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={clearing}>{t("common.cancel")}</AlertDialogCancel>
+            <Button variant="destructive" disabled={clearing} onClick={() => void clearRecords()}>
+              {clearing ? <Spinner /> : <Trash2 />}{t("chatgptRegister.clearRecords")}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {proxyLibrary && <EgressProxyProfiles open startCreating={proxyLibrary.create}
         onOpenChange={(open) => { if (!open) setProxyLibrary(null); }}
