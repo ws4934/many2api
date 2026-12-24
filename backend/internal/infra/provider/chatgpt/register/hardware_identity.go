@@ -3,6 +3,8 @@ package register
 import (
 	"hash/fnv"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 // hardwareIdentity is the machine-level identity a browser exposes through
@@ -16,17 +18,18 @@ import (
 // independent draws for one account would produce a pair of fingerprints that
 // contradict each other.
 type hardwareIdentity struct {
-	Resolution     [2]int
-	Core           int
-	DeviceMemory   int
-	PixelRatio     float64
-	Platform       string
-	Vendor         string
-	WebGLVendor    string
-	WebGLRenderer  string
-	MaxTextureSize int
-	StorageQuota   int64
-	StorageUsage   int64
+	Resolution           [2]int
+	Core                 int
+	DeviceMemory         int
+	PixelRatio           float64
+	Platform             string
+	Vendor               string
+	WebGLVendor          string
+	WebGLRenderer        string
+	MaxTextureSize       int
+	StorageQuota         int64
+	StorageUsage         int64
+	SessionObserverOwner string
 	// Seed is the value the identity was derived from. Facets that are not
 	// drawn from a pool (the storage estimate) still need it, so that every
 	// surface describing this machine stays reproducible.
@@ -36,16 +39,21 @@ type hardwareIdentity struct {
 // hardwareResolutionPool holds real desktop resolutions. Inventing a monitor
 // size, or pairing a 4K screen with an integrated GPU, is exactly the kind of
 // incoherence a fingerprint check looks for.
-var hardwareResolutionPool = [][2]int{
-	{1680, 1050},
-	{1440, 900},
-	{1512, 982},
-	{1728, 1117},
-	{1800, 1169},
-	{2056, 1329},
+// hardwareProfilePool mirrors the current reference macOS Chrome desktop
+// profiles. Resolution and core count are drawn together so a fingerprint never
+// pairs a monitor size with a core count that the reference profile never emits.
+var hardwareProfilePool = []struct {
+	Resolution [2]int
+	Core       int
+}{
+	{[2]int{1680, 1050}, 6},
+	{[2]int{1440, 900}, 8},
+	{[2]int{1512, 982}, 8},
+	{[2]int{1680, 1050}, 8},
+	{[2]int{1728, 1117}, 10},
+	{[2]int{1800, 1169}, 10},
+	{[2]int{2056, 1329}, 12},
 }
-
-var hardwareCorePool = []int{6, 8, 10, 12}
 
 // hardwareMemoryPool matches the current macOS Chrome desktop profiles.
 var hardwareMemoryPool = []int{8}
@@ -87,7 +95,8 @@ var storageQuotaPool = []int64{
 // one, so a client built without a fingerprint still reports something coherent.
 func hardwareIdentityForSeed(seed string) hardwareIdentity {
 	seed = strings.TrimSpace(seed)
-	core := hardwareCorePool[seedIndex(seed, "core", len(hardwareCorePool))]
+	profile := hardwareProfilePool[seedIndex(seed, "profile", len(hardwareProfilePool))]
+	core := profile.Core
 	gpu := hardwareGPUPool[0]
 	if core >= 12 {
 		gpu = hardwareGPUPool[2]
@@ -95,8 +104,9 @@ func hardwareIdentityForSeed(seed string) hardwareIdentity {
 		gpu = hardwareGPUPool[1]
 	}
 	quota := storageQuotaPool[seedIndex(seed, "storage-quota", len(storageQuotaPool))]
+	owner := uuid.NewSHA1(uuid.NameSpaceOID, []byte(seed+":oai-so-owner")).String()
 	return hardwareIdentity{
-		Resolution:     hardwareResolutionPool[seedIndex(seed, "resolution", len(hardwareResolutionPool))],
+		Resolution:     profile.Resolution,
 		Core:           core,
 		DeviceMemory:   hardwareMemoryPool[seedIndex(seed, "memory", len(hardwareMemoryPool))],
 		PixelRatio:     hardwarePixelRatioPool[seedIndex(seed, "pixel-ratio", len(hardwarePixelRatioPool))],
@@ -108,8 +118,9 @@ func hardwareIdentityForSeed(seed string) hardwareIdentity {
 		StorageQuota:   quota,
 		// Usage is the few hundred kilobytes a chat page's caches occupy. It is
 		// drawn from the same seed so the pair stays consistent across calls.
-		StorageUsage: seedIndex64(seed, "storage-usage", 2_000_000),
-		Seed:         seed,
+		StorageUsage:         seedIndex64(seed, "storage-usage", 2_000_000),
+		SessionObserverOwner: owner,
+		Seed:                 seed,
 	}
 }
 

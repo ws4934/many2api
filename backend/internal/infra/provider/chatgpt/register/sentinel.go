@@ -74,8 +74,7 @@ func authCookieHeader(client *http.Client) string {
 	return strings.Join(parts, "; ")
 }
 
-func buildAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow, sid string, onStep func(string)) (sentinelTokenResult, error) {
-	hw := hardwareIdentityForSeed(deviceID)
+func buildAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow, sid string, hw hardwareIdentity, onStep func(string)) (sentinelTokenResult, error) {
 	profile := sentinelProfileFor(hw, registerUserAgent, registerSentinelVersion)
 	profile.Cookie = authCookieHeader(client)
 	p := buildLegacyRequirementsTokenWithSID(hw, registerUserAgent, sid)
@@ -85,8 +84,7 @@ func buildAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow,
 // buildPasswordSentinelBundle reproduces the password page's three capability
 // probes. They share one requirements token, matching the current web client;
 // only the username_password_create result is consumed by user/register.
-func buildPasswordSentinelBundle(ctx context.Context, client *http.Client, deviceID, iframeSID string) (sentinelTokenResult, error) {
-	hw := hardwareIdentityForSeed(deviceID)
+func buildPasswordSentinelBundle(ctx context.Context, client *http.Client, deviceID, iframeSID string, hw hardwareIdentity) (sentinelTokenResult, error) {
 	profile := sentinelProfileFor(hw, registerUserAgent, registerSentinelVersion)
 	profile.Cookie = authCookieHeader(client)
 	p := buildLegacyRequirementsTokenWithSID(hw, registerUserAgent, iframeSID)

@@ -87,7 +87,7 @@ func sentinelProfileFor(hw hardwareIdentity, userAgent, buildNumber string) sent
 		MaxTextureSize:       hw.MaxTextureSize,
 		StorageQuota:         hw.StorageQuota,
 		StorageUsage:         hw.StorageUsage,
-		SessionObserverOwner: "145595fb-49b5-4aa6-afaf-79e04f09396d",
+		SessionObserverOwner: hw.SessionObserverOwner,
 		LocalStorageKeys: []string{
 			"STATSIG_LOCAL_STORAGE_INTERNAL_STORE_V4",
 			"STATSIG_LOCAL_STORAGE_STABLE_ID",
