@@ -104,7 +104,7 @@ export function ChatGPTRegisterPage() {
   useEffect(() => {
     const el = logsRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [task?.id, task?.logs.length]);
+  }, [task?.id, task?.logs.length, task?.updatedAt]);
 
   async function start() {
     setError("");
