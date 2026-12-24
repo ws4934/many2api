@@ -1277,10 +1277,10 @@ func (w *worker) fetchSession(ctx context.Context) (map[string]any, string, erro
 		return nil, "", fmt.Errorf("chatgpt session HTTP %d: %s", status, responseError(payload))
 	}
 	if errValue, ok := payload["error"]; ok && hasErrorValue(errValue) {
-		return nil, "", errors.New("chatgpt session returned business error")
+		return nil, "", fmt.Errorf("chatgpt session returned business error: %s", responseError(payload))
 	}
 	if success, ok := payload["success"].(bool); ok && !success {
-		return nil, "", errors.New("chatgpt session returned success=false")
+		return nil, "", fmt.Errorf("chatgpt session returned success=false: %s", responseError(payload))
 	}
 	access := cleanString(payload["accessToken"])
 	if access == "" {
@@ -1848,26 +1848,26 @@ func authResponseError(payload map[string]any, step string) error {
 }
 
 func responseError(payload map[string]any) string {
-	if errObj, ok := payload["error"].(map[string]any); ok {
-		code := cleanString(errObj["code"])
-		message := cleanString(errObj["message"])
-		if code != "" || message != "" {
-			return strings.TrimSpace(code + " " + message)
-		}
-	}
-	if message := cleanString(payload["error"]); message != "" {
-		return message
-	}
+	// Keep the upstream response intact so task logs show the original error
+	// payload instead of a lossy code/message summary. Truncate only to bound
+	// log size.
 	if body := cleanString(payload["body"]); body != "" {
 		return summarizeBody(body)
 	}
-	return ""
+	if len(payload) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	return summarizeBody(string(raw))
 }
 
 func summarizeBody(body string) string {
 	body = strings.TrimSpace(body)
-	if len(body) > 300 {
-		body = body[:300]
+	if len(body) > 4000 {
+		body = body[:4000] + "…(truncated)"
 	}
 	return body
 }

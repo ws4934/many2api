@@ -129,7 +129,7 @@ func fetchAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow,
 		status := resp.StatusCode
 		resp.Body.Close()
 		if status == http.StatusForbidden || status == http.StatusRequestTimeout || status == http.StatusTooEarly || status == http.StatusTooManyRequests || status >= 500 {
-			lastErr = fmt.Errorf("sentinel request HTTP %d", status)
+			lastErr = fmt.Errorf("sentinel request HTTP %d: %s", status, summarizeBody(string(raw)))
 			if attempt < 2 {
 				select {
 				case <-ctx.Done():
@@ -141,7 +141,7 @@ func fetchAuthSentinel(ctx context.Context, client *http.Client, deviceID, flow,
 			return sentinelTokenResult{}, lastErr
 		}
 		if status < 200 || status >= 300 {
-			return sentinelTokenResult{}, fmt.Errorf("sentinel request HTTP %d", status)
+			return sentinelTokenResult{}, fmt.Errorf("sentinel request HTTP %d: %s", status, summarizeBody(string(raw)))
 		}
 		var envelope map[string]any
 		if err := json.Unmarshal(raw, &envelope); err != nil {

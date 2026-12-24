@@ -371,7 +371,7 @@ export function ChatGPTRegisterPage() {
               </div>
             </fieldset>
             {error ? <div role="alert" className="mt-3 flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
-              <AlertCircle className="mt-0.5 size-4 shrink-0" /><span className="break-words">{error}</span>
+              <AlertCircle className="mt-0.5 size-4 shrink-0" /><pre className="min-w-0 whitespace-pre-wrap break-all font-mono text-xs leading-5">{error}</pre>
             </div> : null}
             <div className="mt-4 flex flex-wrap items-center gap-2">
               <Button onClick={() => void start()} disabled={busy || active || batchActive}>
@@ -401,7 +401,11 @@ export function ChatGPTRegisterPage() {
                     <div className="flex items-baseline gap-2"><span className="text-muted-foreground">{t("chatgptRegister.createdAt")}</span><span>{new Date(task.createdAt).toLocaleString()}</span></div>
                   </div>
                   {task.error ? <div role="alert" className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
-                    <AlertCircle className="mt-0.5 size-4 shrink-0" /><span className="break-words">{task.error}</span>
+                    <AlertCircle className="mt-0.5 size-4 shrink-0" />
+                    <div className="min-w-0 space-y-1">
+                      <div className="text-xs font-medium">{t("chatgptRegister.upstreamError")}</div>
+                      <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all font-mono text-xs leading-5">{task.error}</pre>
+                    </div>
                   </div> : null}
                   {task.state === "waiting_otp" && task.emailProvider === "manual" ? <div className="flex gap-2">
                     <Input value={otp} onChange={(e) => setOtp(e.target.value)} placeholder={t("chatgptRegister.otpPlaceholder")} />
@@ -413,7 +417,7 @@ export function ChatGPTRegisterPage() {
                       {!terminalStates.has(task.state) ? <span className="inline-flex items-center gap-1.5"><Spinner className="size-3" />{t("chatgptRegister.live")}</span> : null}
                     </div>
                     <div ref={logsRef} className="max-h-64 overflow-auto rounded-lg border border-border/60 bg-muted/30 p-3 font-mono text-xs leading-5">
-                      {task.logs.length ? task.logs.map((line, index) => <div key={`${index}-${line}`} className="break-words py-0.5">{line}</div>) : <span className="text-muted-foreground">{t("common.loading")}</span>}
+                      {task.logs.length ? task.logs.map((line, index) => <div key={`${index}-${line}`} className="whitespace-pre-wrap break-all py-0.5">{line}</div>) : <span className="text-muted-foreground">{t("common.loading")}</span>}
                     </div>
                   </div>
                 </div>
