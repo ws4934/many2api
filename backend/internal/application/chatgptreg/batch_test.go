@@ -94,3 +94,11 @@ func TestAutoReplenishSettingsPersistAndReload(t *testing.T) {
 		t.Fatalf("reloaded settings = %+v", status.Settings)
 	}
 }
+
+func TestSessionViewLogsIsEmptyArrayNotNull(t *testing.T) {
+	sess := &session{id: "test", state: "starting", step: "准备任务"}
+	view := sess.view()
+	if view.Logs == nil || len(view.Logs) != 0 {
+		t.Fatalf("logs = %#v, want non-nil empty slice", view.Logs)
+	}
+}

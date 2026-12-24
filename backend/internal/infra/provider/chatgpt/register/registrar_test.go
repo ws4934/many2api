@@ -22,6 +22,7 @@ type mockRoundTripper struct {
 	existingLogin      bool
 	passwordlessCalls  int
 	loginContinueCalls int
+	directOTPSend      bool
 }
 
 func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -67,9 +68,13 @@ func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/user/register":
 		response = `{"continue_url":"https://auth.openai.com/api/accounts/email-otp/send"}`
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/email-otp/send":
-		status = http.StatusFound
-		header.Set("Location", "https://auth.openai.com/email-verification")
-		response = ``
+		if m.directOTPSend {
+			response = `{"page":{"type":"email_otp_verification"}}`
+		} else {
+			status = http.StatusFound
+			header.Set("Location", "https://auth.openai.com/email-verification")
+			response = ``
+		}
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/email-verification":
 		response = `<html></html>`
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/email-otp/validate":
@@ -294,5 +299,22 @@ func TestAccountUnusableErrorClassification(t *testing.T) {
 	var unusable *accountUnusableError
 	if !errors.As(err, &unusable) || unusable.Code != "account_banned" {
 		t.Fatalf("authResponseError = %v", err)
+	}
+}
+
+func TestRegisterAcceptsDirectOTPSendNavigation(t *testing.T) {
+	transport := &mockRoundTripper{directOTPSend: true}
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Transport: transport, Jar: jar}
+	result, err := NewRegistrar().Register(context.Background(), Options{
+		Email: "test@example.com", Password: "Password123!", FirstName: "Test", LastName: "User", BirthDate: "1990-01-01",
+		DeviceID: "device-123", Client: client,
+		WaitOTP: func(context.Context, int) (string, error) { return "123456", nil },
+	})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if result.AccessToken == "" {
+		t.Fatal("missing access token")
 	}
 }

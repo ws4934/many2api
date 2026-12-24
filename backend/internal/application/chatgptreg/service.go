@@ -383,7 +383,7 @@ func (sess *session) setStep(step string) {
 func (sess *session) view() View {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	return View{ID: sess.id, State: sess.state, Step: sess.step, Email: sess.email, EmailProvider: sess.emailProvider, BatchID: sess.batchID, BatchIndex: sess.batchIndex, AccountID: sess.accountID, UserID: sess.userID, Plan: sess.plan, Error: sess.errText, Logs: append([]string(nil), sess.logs...), CreatedAt: sess.createdAt, UpdatedAt: sess.updatedAt}
+	return View{ID: sess.id, State: sess.state, Step: sess.step, Email: sess.email, EmailProvider: sess.emailProvider, BatchID: sess.batchID, BatchIndex: sess.batchIndex, AccountID: sess.accountID, UserID: sess.userID, Plan: sess.plan, Error: sess.errText, Logs: append([]string{}, sess.logs...), CreatedAt: sess.createdAt, UpdatedAt: sess.updatedAt}
 }
 
 func (sess *session) finish(state, errText string) {

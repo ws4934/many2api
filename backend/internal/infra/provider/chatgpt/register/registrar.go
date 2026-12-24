@@ -850,7 +850,21 @@ func (w *worker) sendOTP(ctx context.Context, continueURL string) error {
 	if status != http.StatusOK && status != http.StatusFound && status != http.StatusCreated {
 		return fmt.Errorf("email-otp/send HTTP %d: %s", status, responseError(payload))
 	}
-	if parsed, parseErr := url.Parse(finalURL); parseErr != nil || !strings.EqualFold(parsed.Hostname(), "auth.openai.com") || strings.TrimSuffix(parsed.Path, "/") != "/email-verification" {
+	if _, hasBody := payload["body"]; !hasBody {
+		if err := authResponseError(payload, "email-otp/send"); err != nil {
+			return err
+		}
+	}
+	parsed, parseErr := url.Parse(finalURL)
+	if parseErr != nil || !strings.EqualFold(parsed.Hostname(), "auth.openai.com") {
+		return fmt.Errorf("OTP 发送导航落点异常: %s", finalURL)
+	}
+	finalPath := strings.TrimSuffix(parsed.Path, "/")
+	// Current web builds sometimes answer the send navigation with HTTP 200
+	// directly (HTML or a JSON page) instead of redirecting to the verification
+	// page. The send request has already established the verification state in
+	// that case; accept it instead of failing on the missing redirect.
+	if finalPath != "/email-verification" && !(finalPath == "/api/accounts/email-otp/send" && status == http.StatusOK) {
 		return fmt.Errorf("OTP 发送导航落点异常: %s", finalURL)
 	}
 	w.rotateDocumentNavigationID()
