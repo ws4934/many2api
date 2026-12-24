@@ -188,7 +188,12 @@ const resources = {
           http_error: "HTTP 状态异常", transport_error: "网络异常", timeout: "发送超时", cancelled: "已取消",
           queue_full: "队列已满", expired: "排队超时", encoding_error: "事件格式或大小异常",
         },
-        events: { muse_telemetry: "Muse 注册上报", image_prepare_unavailable: "图片会话准备失败", image_background_mismatch: "图片背景校验失败", account_workspace_plan_sync_failed: "工作区套餐同步失败", chatgpt_image_stage_failed: "图片生成阶段失败", image_upstream_failed: "图片上游请求失败", video_generation_failed: "视频生成失败", quota_refresh_failed: "后台额度刷新失败", account_credential_rejected: "账号凭据被拒绝", image_quota_exhausted: "Codex 图片额度已用尽", egress_probe_failed: "出口节点探测失败", egress_failure_probe_failed: "出口节点复检失败", account_quota_sync_failed: "账号额度同步失败", account_quota_synced: "账号额度已同步", console_quota_egress_blocked: "额度查询出口被拦截", console_rate_limit_quota_probe_failed: "额度恢复探测失败", http_request: "HTTP 请求", deployment_topology: "服务已初始化" },
+        upstream: {
+          title: "上游响应", copy: "复制全部", loading: "正在读取上游响应…", missing: "未找到此任务的上游响应记录。",
+          empty: "响应正文为空", headers: "响应头", incomplete: "正文不完整",
+          stages: { video_workspace: "工作区", video_upload: "上传", video_submit: "提交", video_history: "查询", video_reply: "生成回复", video_download: "下载" },
+        },
+        events: { muse_telemetry: "Muse 注册上报", video_upstream_error: "视频上游响应异常", image_prepare_unavailable: "图片会话准备失败", image_background_mismatch: "图片背景校验失败", account_workspace_plan_sync_failed: "工作区套餐同步失败", chatgpt_image_stage_failed: "图片生成阶段失败", image_upstream_failed: "图片上游请求失败", video_generation_failed: "视频生成失败", quota_refresh_failed: "后台额度刷新失败", account_credential_rejected: "账号凭据被拒绝", image_quota_exhausted: "Codex 图片额度已用尽", egress_probe_failed: "出口节点探测失败", egress_failure_probe_failed: "出口节点复检失败", account_quota_sync_failed: "账号额度同步失败", account_quota_synced: "账号额度已同步", console_quota_egress_blocked: "额度查询出口被拦截", console_rate_limit_quota_probe_failed: "额度恢复探测失败", http_request: "HTTP 请求", deployment_topology: "服务已初始化" },
       },
       nav: {
         systemLogs: "系统日志",
@@ -1794,7 +1799,12 @@ const resources = {
           http_error: "Unexpected HTTP status", transport_error: "Network error", timeout: "Timed out", cancelled: "Cancelled",
           queue_full: "Queue full", expired: "Expired in queue", encoding_error: "Invalid or oversized payload",
         },
-        events: { muse_telemetry: "Muse registration telemetry", image_prepare_unavailable: "Image preparation failed", image_background_mismatch: "Image background validation failed", account_workspace_plan_sync_failed: "Workspace plan sync failed", chatgpt_image_stage_failed: "Image processing stage failed", image_upstream_failed: "Upstream image request failed", video_generation_failed: "Video generation failed", quota_refresh_failed: "Background quota refresh failed", account_credential_rejected: "Account credentials rejected", image_quota_exhausted: "Codex image quota exhausted", egress_probe_failed: "Egress node probe failed", egress_failure_probe_failed: "Egress node recheck failed", account_quota_sync_failed: "Account quota sync failed", account_quota_synced: "Account quota synced", console_quota_egress_blocked: "Quota egress blocked", console_rate_limit_quota_probe_failed: "Quota recovery probe failed", http_request: "HTTP request", deployment_topology: "Service initialized" },
+        upstream: {
+          title: "Upstream responses", copy: "Copy all", loading: "Loading upstream responses…", missing: "No upstream response records found for this job.",
+          empty: "Empty response body", headers: "Response headers", incomplete: "Incomplete body",
+          stages: { video_workspace: "Workspace", video_upload: "Upload", video_submit: "Submit", video_history: "History", video_reply: "Reply", video_download: "Download" },
+        },
+        events: { muse_telemetry: "Muse registration telemetry", video_upstream_error: "Video upstream error", image_prepare_unavailable: "Image preparation failed", image_background_mismatch: "Image background validation failed", account_workspace_plan_sync_failed: "Workspace plan sync failed", chatgpt_image_stage_failed: "Image processing stage failed", image_upstream_failed: "Upstream image request failed", video_generation_failed: "Video generation failed", quota_refresh_failed: "Background quota refresh failed", account_credential_rejected: "Account credentials rejected", image_quota_exhausted: "Codex image quota exhausted", egress_probe_failed: "Egress node probe failed", egress_failure_probe_failed: "Egress node recheck failed", account_quota_sync_failed: "Account quota sync failed", account_quota_synced: "Account quota synced", console_quota_egress_blocked: "Quota egress blocked", console_rate_limit_quota_probe_failed: "Quota recovery probe failed", http_request: "HTTP request", deployment_topology: "Service initialized" },
       },
       nav: {
         systemLogs: "System logs",

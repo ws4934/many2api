@@ -98,6 +98,67 @@ func TestProtocolVideoStartNoticeWaitsPastGrace(t *testing.T) {
 	}
 }
 
+func TestProtocolVideoStartupNotReady(t *testing.T) {
+	const cold = `{"ok":false,"error":{"code":"startup_not_ready","message":"chat.stream is not available until daemon startup completes"}}`
+	const absent = `{"ok":false,"error":{"code":"not_found","message":"session not found"}}`
+	for _, body := range []string{`{"error":{"code":"startup_not_ready"}}`, `{"ok":true,"error":{"code":"startup_not_ready"}}`, `{"ok":false,"message_id":"m","error":{"code":"startup_not_ready"}}`, cold + " broken", "startup_not_ready"} {
+		if explicitRejection([]byte(body), "startup_not_ready") {
+			t.Fatalf("ambiguous response authorized replay: %s", body)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		sends  int32
+	}{
+		{"confirmed cold start", 404, absent, 2},
+		{"existing thread", 200, `{"events":[{"event":"message.user"}]}`, 1},
+		{"unknown 404", 404, "not found", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sends, polls, uploads atomic.Int32
+			var original []byte
+			a, c, _ := protocolFixture(t, func(req *hatch.AppRequest) (int, []byte) {
+				switch {
+				case req.Path == "/fs/write":
+					uploads.Add(1)
+					return 200, nil
+				case req.Path == "/fs/delete":
+					return 200, nil
+				case req.Path == "/chat/stream":
+					if sends.Add(1) == 1 {
+						original = bytes.Clone(req.Body)
+						return 502, []byte(cold)
+					}
+					if !bytes.Equal(original, req.Body) {
+						t.Error("changed thread, node, or attachments")
+					}
+					return 200, []byte(`{"message_id":"m"}`)
+				case strings.HasPrefix(req.Path, "/chat/history?"):
+					if polls.Add(1) == 1 {
+						return tc.status, []byte(tc.body)
+					}
+					return 200, []byte(`{"events":[{"event":"message.user","message_id":"m"},{"event":"delta.presentation","payload":{"videos":[{"path":"workspace/movie.mp4"}]}},{"event":"turn.completed"}]}`)
+				case req.Path == "/media/raw/workspace/movie.mp4":
+					return 200, referenceMP4(6000, "isom")
+				}
+				t.Errorf("unexpected route %s", req.Path)
+				return 500, nil
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			var checkpoints []string
+			result, err := a.GenerateVideo(ctx, provider.VideoRequest{Credential: c, Prompt: "cafe", JobID: "startup",
+				ReferenceVideoURLs: []string{referenceURI("video/mp4", referenceMP4(3000, "isom"))},
+				SaveCheckpoint:     func(s string) error { checkpoints = append(checkpoints, s); return nil }})
+			if err != nil || result.Seconds != 6 || sends.Load() != tc.sends || uploads.Load() != 1 || len(checkpoints) != 2 || !strings.Contains(checkpoints[1], "/thread/") {
+				t.Fatalf("result=%+v err=%v sends=%d uploads=%d checkpoints=%v", result, err, sends.Load(), uploads.Load(), checkpoints)
+			}
+		})
+	}
+}
+
 func TestProtocolVideoGatewayRecovery(t *testing.T) {
 	plain := "Bad gateway\n" + strings.Repeat("服务异常", 1700) + "\ntrace-end\n"
 	for _, status := range []int{200, 502, 503, 504} {

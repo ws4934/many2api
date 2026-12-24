@@ -16,7 +16,7 @@ import (
 
 // NextJSON discards non-JSON lines (including plain text/HTML gateway
 // failures). Read the original video response before decoding a success.
-func videoAck(ctx context.Context, stream *hatch.Stream) []byte {
+func videoAck(ctx context.Context, stream *hatch.Stream) ([]byte, bool) {
 	first, err := stream.NextChunk(ctx)
 	if stream.Status() >= 300 {
 		return recordStreamFailure(ctx, stream, first, err, "video_submit", http.MethodPost, "/chat/stream")
@@ -24,10 +24,10 @@ func videoAck(ctx context.Context, stream *hatch.Stream) []byte {
 	var ack json.RawMessage
 	reader := &hatchReader{ctx: ctx, stream: stream, pending: first}
 	_ = json.NewDecoder(io.LimitReader(reader, provider.MaxDiagnosticBodyBytes)).Decode(&ack)
-	return ack
+	return ack, false
 }
 
-func recordStreamFailure(ctx context.Context, stream *hatch.Stream, first []byte, err error, stage, method, path string) []byte {
+func recordStreamFailure(ctx context.Context, stream *hatch.Stream, first []byte, err error, stage, method, path string) ([]byte, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	const limit = provider.MaxVideoDiagnosticBytes
@@ -40,7 +40,7 @@ func recordStreamFailure(ctx context.Context, stream *hatch.Stream, first []byte
 	truncated := len(data) > limit || !errors.Is(err, io.EOF)
 	data = data[:min(len(data), limit)]
 	recordHatchFailure(ctx, stage, method, path, stream.Status(), stream.Headers(), data, truncated)
-	return data
+	return data, truncated
 }
 
 func recordHatchFailure(ctx context.Context, stage, method, path string, status int, headers []hatch.Header, body []byte, truncated bool) {

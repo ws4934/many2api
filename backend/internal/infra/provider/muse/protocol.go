@@ -82,26 +82,11 @@ func (e protocolEngine) run(parent context.Context, s session, job mediaJob, onT
 	thread := strings.TrimPrefix(job.Thread, "/thread/")
 	if thread == "" {
 		thread = uuid.NewString()
-		stream, err := uploads.submit(ctx, conn, thread, s.Timezone, job)
+		stream, ack, err := uploads.submit(ctx, conn, thread, s.Timezone, job)
 		if err != nil {
 			return "", mediaFile{}, err
 		}
 		defer stream.Close()
-		// Never repeat a send after a lost acknowledgement. The client-generated
-		// session ID is enough to resume polling even if the first record is lost.
-		if job.OnThread != nil {
-			if err := job.OnThread("/thread/" + thread); err != nil {
-				return "", mediaFile{}, err
-			}
-		}
-		ackCtx, stop := context.WithTimeout(ctx, 25*time.Second)
-		var ack []byte
-		if job.Kind == mediaVideo {
-			ack = videoAck(ackCtx, stream)
-		} else {
-			ack, _ = stream.NextJSON(ackCtx)
-		}
-		stop()
 		if status := stream.Status(); status >= 300 {
 			err := protocolStatus(status, job.Kind, ack)
 			// A definite rejection of the submission is distinct from an

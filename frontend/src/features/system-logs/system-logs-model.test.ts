@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { logQuery, logReason, logReasonKey, logSummary, systemLogsSchema } from "./system-logs-model.ts";
+import { logQuery, logReason, logReasonKey, logSummary, systemLogsSchema, videoResponses, type SystemLog } from "./system-logs-model.ts";
 
 it("encodes literal log filters and cursor without inventing provider routes", () => {
   const query = new URLSearchParams(logQuery({ search: " CF & 100% ", level: "WARN", provider: "console", accountId: "1364", requestId: "request-1" }, "42"));
@@ -44,4 +44,46 @@ it("summarizes known image and browser failures while retaining raw detail", () 
     assert.equal(logReasonKey(entry), key);
     assert.equal(logReason(entry), error);
   }
+});
+
+const failure: SystemLog = {
+  id: 251815, createdAt: "2026-12-24T05:06:44Z", message: "video_generation_failed", level: "WARN", instanceId: "",
+  provider: "muse", requestId: "request", accountId: 1954, accountName: "demo", fields: { job_id: "video_test" },
+};
+function upstream(id: number, attempt: number, fields: Record<string, unknown> = {}): SystemLog {
+  return { ...failure, id, message: "video_upstream_error", fields: {
+    job_id: "video_test", attempt, stage: "video_submit", method: "POST", path: "/chat/stream", upstream_status: 502,
+    upstream_headers: { "Content-Type": ["application/json"] }, body_part: 1, body_more: false, body_truncated: false,
+    upstream_body: '{"ok":false,"error":{"code":"startup_not_ready"}}', ...fields,
+  } };
+}
+
+it("links the failed submission and each history response, excluding unrelated jobs and attempts", () => {
+  const submit = upstream(251793, 1);
+  const polls = [251794, 251800, 251809, 251814].map((id, i) => upstream(id, i + 2, {
+    stage: "video_history", method: "GET", path: "/chat/history", upstream_status: 404, upstream_body: "session not found",
+  }));
+  const entries = [upstream(1, 1), { ...failure, id: 2 }, submit, ...polls,
+    upstream(251795, 3, { job_id: "another" }), { ...upstream(251796, 4), accountId: 2 },
+    { ...upstream(251797, 5), requestId: "other" }, upstream(251820, 6)];
+  const result = videoResponses(failure, entries.reverse());
+  assert.deepEqual(result.map(r => r.status), [502, 404, 404, 404, 404]);
+  assert.equal(JSON.parse(result[0].body).error.code, "startup_not_ready");
+  assert.equal(result[4].body, "session not found");
+  assert.deepEqual(result[0].headers, submit.fields.upstream_headers);
+  assert.equal(logSummary(submit), "POST /chat/stream · HTTP 502");
+});
+
+it("assembles a response across log parts and reports gaps, truncation and missing history", () => {
+  const first = upstream(10, 1, { upstream_body: "第一段", body_more: true });
+  const last = upstream(12, 1, { upstream_body: "第二段", body_part: 2 });
+  const rows = [last, first];
+  const response = videoResponses(failure, rows)[0];
+  assert.equal(response.body, "第一段第二段");
+  assert.equal(response.incomplete, false);
+  assert.deepEqual(videoResponses(last, rows), [response]);
+  assert.equal(videoResponses(failure, [first])[0].incomplete, true);
+  assert.equal(videoResponses(failure, [last])[0].incomplete, true);
+  assert.equal(videoResponses(failure, [upstream(13, 2, { body_truncated: true })])[0].incomplete, true);
+  assert.deepEqual(videoResponses(failure, []), []);
 });

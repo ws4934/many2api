@@ -93,7 +93,7 @@ func (u *turnUploads) cleanup(ctx context.Context, conn *hatch.Conn) {
 	}
 }
 
-func (u *turnUploads) submit(ctx context.Context, conn *hatch.Conn, thread, zone string, job mediaJob) (*hatch.Stream, error) {
+func (u *turnUploads) submit(ctx context.Context, conn *hatch.Conn, thread, zone string, job mediaJob) (*hatch.Stream, []byte, error) {
 	node := uuid.NewString()
 	register, cancel := context.WithTimeout(ctx, 15*time.Second)
 	_, _ = conn.DoJSON(register, hatch.ServiceDaemon, http.MethodPost, "/api/nodes/register", map[string]any{
@@ -102,13 +102,13 @@ func (u *turnUploads) submit(ctx context.Context, conn *hatch.Conn, thread, zone
 	cancel()
 	items, err := attachmentItems(job.Inputs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for i, item := range items {
 		if remote := item.Path; remote != "" {
 			u.paths = append(u.paths, remote)
 			if err := uploadFile(ctx, conn, remote, job.Inputs[i].Data); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
@@ -117,16 +117,83 @@ func (u *turnUploads) submit(ctx context.Context, conn *hatch.Conn, thread, zone
 		"metadata":     map[string]bool{"thread_is_dictation_used": false},
 		"capabilities": []string{"chat_cancel", "delta_stream", "custom_reactions", "custom_reactions_facebook_thumbs_up_v1"}})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	u.inUse = true
 	if job.OnSent != nil {
 		job.OnSent()
 	}
-	return conn.OpenContext(ctx, hatch.Request{Method: http.MethodPost, Path: "/chat/stream", Body: body})
+	req := hatch.Request{Method: http.MethodPost, Path: "/chat/stream", Body: body}
+	for attempt := 0; ; attempt++ {
+		stream, err := conn.OpenContext(ctx, req)
+		if err != nil {
+			return nil, nil, err
+		}
+		// Save once, before reading the acknowledgement. A resumed worker
+		// only polls this thread; it never enters this submission loop.
+		if attempt == 0 && job.OnThread != nil {
+			if err := job.OnThread("/thread/" + thread); err != nil {
+				stream.Close()
+				return nil, nil, err
+			}
+		}
+		ackCtx, stop := context.WithTimeout(ctx, 25*time.Second)
+		if job.Kind != mediaVideo {
+			ack, _ := stream.NextJSON(ackCtx)
+			stop()
+			return stream, ack, nil
+		}
+		ack, truncated := videoAck(ackCtx, stream)
+		stop()
+		if truncated || stream.Status() != http.StatusBadGateway || !explicitRejection(ack, "startup_not_ready") {
+			return stream, ack, nil
+		}
+
+		// The daemon explicitly refused the method before dispatch. A 502
+		// or missing history alone never authorizes another generation.
+		if err := sleep(ctx, min(2*time.Second<<attempt, 12*time.Second)); err != nil {
+			stream.Close()
+			return nil, nil, err
+		}
+		if !sessionAbsent(ctx, conn, thread) {
+			// History exists or its state is ambiguous: follow it normally.
+			return stream, ack, nil
+		}
+		stream.Close()
+		if attempt >= 4 {
+			u.inUse = false
+			return nil, nil, &museError{status: http.StatusServiceUnavailable, code: "startup_not_ready",
+				message: "Muse 工作区仍在启动，视频请求未被接收，请稍后重试", requestScoped: true, cause: errPromptRejected}
+		}
+		// Reuse the same session, node and file references. Never append
+		// the uploads or create a second checkpoint.
+	}
+}
+
+func explicitRejection(body []byte, code string) bool {
+	var reply struct {
+		OK        *bool
+		MessageID string `json:"message_id"`
+		Error     struct{ Code string }
+	}
+	return json.Unmarshal(body, &reply) == nil && reply.OK != nil && !*reply.OK && reply.MessageID == "" && reply.Error.Code == code
+}
+
+func sessionAbsent(parent context.Context, conn *hatch.Conn, thread string) bool {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	// thread is the UUID generated for this submission, never caller input.
+	resp, err := conn.Do(ctx, hatch.Request{Method: http.MethodGet, Path: "/chat/history?limit=60&session_id=" + thread})
+	if err != nil {
+		return false
+	}
+	if resp.Status >= 400 {
+		recordHatchFailure(ctx, "video_history", http.MethodGet, "/chat/history", resp.Status, resp.Headers, resp.Body, false)
+	}
+	return resp.Status == http.StatusNotFound && explicitRejection(resp.Body, "not_found")
 }
 
 // Never retry an ambiguous append or send a reference to a partial upload.

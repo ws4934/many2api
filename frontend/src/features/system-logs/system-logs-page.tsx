@@ -18,8 +18,9 @@ import { PageHeader } from "@/shared/components/page-header";
 import { useDebouncedValue } from "@/shared/hooks/use-debounced-value";
 import { cn } from "@/shared/lib/cn";
 import { formatCompactDateTime, formatNumber } from "@/shared/lib/format";
-import { clearSystemLogs, getSystemLogs } from "./system-logs-api";
-import { logAccountLabel, logProbeNode, logReason, logReasonKey, logSummary, type LogFilters, type SystemLog } from "./system-logs-model";
+import { clearSystemLogs, getSystemLogs, getVideoResponses } from "./system-logs-api";
+import { VideoResponses } from "./video-responses";
+import { hasVideoDetail, logAccountLabel, logProbeNode, logReason, logReasonKey, logSummary, type LogFilters, type SystemLog } from "./system-logs-model";
 
 export function SystemLogsPage() {
   const { t, i18n } = useTranslation();
@@ -33,6 +34,12 @@ export function SystemLogsPage() {
   const cursor = cursors[cursors.length - 1];
   const [live, setLive] = useState(true);
   const [selected, setSelected] = useState<SystemLog | null>(null);
+  const video = selected && hasVideoDetail(selected) ? selected : null;
+  const upstream = useQuery({
+    queryKey: ["system-logs", "upstream", video?.id],
+    queryFn: ({ signal }) => getVideoResponses(video!, signal),
+    enabled: !!video, gcTime: 0, retry: 1, refetchOnWindowFocus: false,
+  });
   const queryClient = useQueryClient();
   const [clearOpen, setClearOpen] = useState(false);
   const clearLogs = useMutation({
@@ -76,7 +83,8 @@ export function SystemLogsPage() {
   ) : "—";
 
   async function copy(entry: SystemLog) {
-    try { await navigator.clipboard.writeText(JSON.stringify(entry, null, 2)); toast.success(t("common.copied")); }
+    const detail = video && upstream.data ? { ...entry, upstreamResponses: upstream.data } : entry;
+    try { await navigator.clipboard.writeText(JSON.stringify(detail, null, 2)); toast.success(t("common.copied")); }
     catch { toast.error(t("systemLogs.copyFailed")); }
   }
 
@@ -180,8 +188,11 @@ export function SystemLogsPage() {
       <DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto">
         <DialogHeader><DialogTitle>{t("systemLogs.detail")}{selected && ` #${selected.id}`}</DialogTitle><DialogDescription>{selected && formatCompactDateTime(selected.createdAt, i18n.language)}</DialogDescription></DialogHeader>
         {selected && <div className="min-w-0 space-y-5">
-          <div className="flex items-center justify-between gap-3"><div className="flex min-w-0 items-center gap-3"><LevelBadge level={selected.level} /><h2 className="break-all text-base font-medium">{eventLabel(selected)}</h2></div><Button variant="secondary" size="sm" onClick={() => void copy(selected)}><Copy />{t("common.copy")}</Button></div>
+          <div className="flex items-center justify-between gap-3"><div className="flex min-w-0 items-center gap-3"><LevelBadge level={selected.level} /><h2 className="break-all text-base font-medium">{eventLabel(selected)}</h2></div><Button variant="secondary" size="sm" disabled={!!video && upstream.isPending} onClick={() => void copy(selected)}><Copy />{t(video && upstream.data?.length ? "systemLogs.upstream.copy" : "common.copy")}</Button></div>
           {logReason(selected) && <p className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-secondary/50 p-4 text-sm">{logReason(selected)}</p>}
+          {video && (upstream.isPending ? <p role="status" className="text-sm text-muted-foreground">{t("systemLogs.upstream.loading")}</p>
+            : upstream.isError ? <ErrorState message={upstream.error.message} onRetry={() => void upstream.refetch()} />
+            : <VideoResponses key={video.id} responses={upstream.data} />)}
           <dl className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">{[
             [t("systemLogs.source"), [sourceLabel(selected), selected.instanceId].filter(Boolean).join(" · ")],
             [t("systemLogs.account"), logAccountLabel(selected)],
