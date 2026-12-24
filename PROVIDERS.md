@@ -108,6 +108,7 @@ Provider 的能力由 `Definition` 声明，再由可选接口实现：对话、
 1. **添加账号**（账号页 → ChatGPT 标签）：
    - **浏览器 OAuth**：打开授权链接并登录，把浏览器地址栏里的完整回调 URL（`https://platform.openai.com/auth/callback?code=…&state=…`）粘贴回来。会话 10 分钟内有效。
    - **导入**：JSON、JSONL，或每行一个 access token。只有 refresh token 的记录会在导入时换取 token。导入时会查询身份和套餐（plan）。
+   - **ChatGPT 网页 Cookie**：支持 Cookie 请求头（每行一个，如 `__Secure-next-auth.session-token=…; __Host-next-auth.session-token=…`）、Cookie-Editor JSON 数组，或带 `cookie` / `cookies` 字段的 JSON。导入时通过 `https://chatgpt.com/api/auth/session` 换取 access token，并在后台按到期时间重新调用该接口续期；会话 Cookie 失效后需重新导入。单独粘贴 `/api/auth/session` 返回的 JSON 通常只有 access token，不包含 Cookie，不能自动续期。
    - **sub2api / CPA**：直接上传 sub2api 导出的账号文件（只取其中的 OpenAI OAuth 账号，其他平台跳过），或 CLIProxyAPI 的 `codex-*.json` 凭据文件（可多选）。这些 token 由 Codex CLI 的 OAuth 客户端签发，账号同样走 ChatGPT 网页接口。refresh token 只交回签发它的客户端续期：客户端以 access token 的 `client_id`（或 ID token 的 `aud`）为准，文件里写的标记与之不符时以 token 为准；读不到时按这两个工具的默认值视为 Codex 客户端。CPA 文件夹里其他服务（Claude、Gemini、Kimi 等）的文件和没有 token 的记录会被跳过。
    - **同一份凭据不要两处同时使用**：refresh token 每次续期都会换新、旧的立即失效。在本服务续期后，留在 sub2api 或 CPA 里的那份就不能再续期了，反之亦然。
 2. **设置**（设置 → ChatGPT）：

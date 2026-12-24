@@ -25,6 +25,7 @@ type View struct {
 	BuildBotFlagSource int
 	CredentialKind     string
 	RefreshUnsupported bool
+	SessionExpiresAt   *time.Time
 	// EnabledChanged is request-scoped update metadata. It is not persisted or
 	// serialized directly; the HTTP layer uses it to avoid warning when a PATCH
 	// merely repeats the account's existing enabled value.
@@ -377,7 +378,7 @@ func (s *Service) credentialView(value accountdomain.Credential) View {
 	if metadata.WorkspaceID != "" || metadata.Plan != "" {
 		value.TeamID, value.Plan = metadata.WorkspaceID, metadata.Plan
 	}
-	return View{Credential: value, BuildBotFlagged: metadata.BuildBotFlagged, BuildBotFlagSource: metadata.BuildBotFlagSource, CredentialKind: metadata.CredentialKind, RefreshUnsupported: metadata.RefreshUnsupported}
+	return View{Credential: value, BuildBotFlagged: metadata.BuildBotFlagged, BuildBotFlagSource: metadata.BuildBotFlagSource, CredentialKind: metadata.CredentialKind, RefreshUnsupported: metadata.RefreshUnsupported, SessionExpiresAt: metadata.SessionExpiresAt}
 }
 
 func (s *Service) credentialMetadata(value accountdomain.Credential) provider.CredentialMetadata {

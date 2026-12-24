@@ -86,6 +86,9 @@ const resources = {
         noAutoRefresh: "不支持自动续期",
         needsReauth: "需重新授权",
         expiresAt: "凭据过期时间：{{time}}",
+        expiresAtShort: "过期：{{time}}",
+        sessionExpiresAt: "网页会话过期时间：{{time}}",
+        sessionExpiresAtShort: "会话过期：{{time}}",
         expiryUnknown: "凭据过期时间未知",
       },
       common: {
@@ -1780,6 +1783,9 @@ const resources = {
         noAutoRefresh: "No auto-renewal",
         needsReauth: "Reauthorization required",
         expiresAt: "Credential expires: {{time}}",
+        expiresAtShort: "Expires: {{time}}",
+        sessionExpiresAt: "Web session expires: {{time}}",
+        sessionExpiresAtShort: "Session expires: {{time}}",
         expiryUnknown: "Credential expiry is unknown",
       },
       common: { actions: "Actions", cancel: "Cancel", clear: "Clear", close: "Close", copy: "Copy", copied: "Copied", copyFailed: "Copy failed", create: "Create", delete: "Delete", disabled: "Disabled", disable: "Disable", edit: "Edit", enabled: "Enabled", enable: "Enable", loading: "Loading", importingProgress: "Importing, completed {{completed}} / {{total}}", syncingProgress: "Syncing initial data, completed {{completed}} / {{total}}", noData: "No data", pageOf: "Page {{page}}/{{pages}}", perPage: "Per page", rows: "rows", firstPage: "First page", lastPage: "Last page", previousPage: "Previous page", nextPage: "Next page", selectedCount: "{{count}} selected", selectPage: "Select this page", selectItem: "Select {{name}}", refresh: "Refresh", retry: "Retry", filter: "Filters", all: "All", clearFilters: "Clear filters", resetView: "Reset local view", save: "Save", reset: "Reset", sortAscending: "Sort {{column}} ascending", sortDescending: "Sort {{column}} descending" },
@@ -2979,21 +2985,23 @@ Object.assign(resources.en.translation.accountCredential as unknown as Record<st
 });
 // Credential kinds reported by the provider (credentialKind).
 Object.assign(resources["zh-CN"].translation.accountCredential as unknown as Record<string, unknown>, {
-  kinds: { "muse-cookie": "Muse Cookie", platform: "Platform OAuth", codex: "Codex OAuth", accessToken: "仅 Access Token", otherClient: "其他客户端" },
+  kinds: { "muse-cookie": "Muse Cookie", platform: "Platform OAuth", codex: "Codex OAuth", webSession: "ChatGPT 网页 Cookie", accessToken: "仅 Access Token", otherClient: "其他客户端" },
   kindHints: {
     "muse-cookie": "通过 Muse 登录 Cookie 续期；失效后需重新导入。",
     platform: "浏览器 OAuth 登录或 chatgpt2api 导出，由 Platform 客户端续期",
     codex: "由 Codex 客户端签发（如 sub2api / CPA 导入），由 Codex 客户端续期",
+    webSession: "通过 ChatGPT 网页会话 Cookie 调用 /api/auth/session 自动续期",
     accessToken: "没有 refresh token，过期后需重新导入",
     otherClient: "refresh token 来自不支持的客户端，无法续期",
   },
 });
 Object.assign(resources.en.translation.accountCredential as unknown as Record<string, unknown>, {
-  kinds: { "muse-cookie": "Muse Cookie", platform: "Platform OAuth", codex: "Codex OAuth", accessToken: "Access token only", otherClient: "Other client" },
+  kinds: { "muse-cookie": "Muse Cookie", platform: "Platform OAuth", codex: "Codex OAuth", webSession: "ChatGPT web cookie", accessToken: "Access token only", otherClient: "Other client" },
   kindHints: {
     "muse-cookie": "Renews with the Muse session cookie. Import a new cookie if the session is invalid.",
     platform: "Browser OAuth login or a chatgpt2api export; renewed by the Platform client",
     codex: "Issued to the Codex client (e.g. sub2api or CPA imports); renewed by the Codex client",
+    webSession: "Renews the access token through ChatGPT's web session endpoint /api/auth/session",
     accessToken: "No refresh token; import again after it expires",
     otherClient: "The refresh token was issued to an unsupported client and cannot be renewed",
   },
@@ -3081,9 +3089,9 @@ Object.assign(resources["zh-CN"].translation.accounts as unknown as Record<strin
       disableConfirm: "确认关闭以下 {{count}} 个账号的记忆？已保存的内容会保留。",
     },
     quickImport: "快速导入 Token",
-    quickImportDescription: "每行粘贴一个 Access Token，或粘贴导出的 JSON / JSONL 凭据；重复账号会更新凭据。",
-    tokens: "Token 或 JSON 凭据",
-    tokenPlaceholder: "access_token_1\naccess_token_2\n{\"access_token\":\"…\",\"refresh_token\":\"…\"}",
+    quickImportDescription: "每行粘贴一个 Access Token，或粘贴导出的 JSON / JSONL 凭据；也支持 ChatGPT 网页 Session Cookie（__Secure-next-auth.session-token）或 Cookie-Editor JSON，将通过 /api/auth/session 自动续期。重复账号会更新凭据。",
+    tokens: "Token、Cookie 或 JSON 凭据",
+    tokenPlaceholder: "access_token_1\naccess_token_2\n{\"access_token\":\"…\",\"refresh_token\":\"…\"}\n__Secure-next-auth.session-token=…; __Host-next-auth.session-token=…",
     authHelp: "回调页面可能显示无法访问，直接复制地址栏中的完整地址即可，形如：",
     importSub2api: "导入 sub2api 导出文件",
     importCPA: "导入 CPA 凭据文件",
@@ -3155,7 +3163,7 @@ Object.assign(resources.en.translation.accounts as unknown as Record<string, unk
       disableConfirm: "Disable memory for {{count}} account(s)? Saved memories will be retained.",
     },
     quickImport: "Quick import tokens",
-    quickImportDescription: "Paste one access token per line, or exported JSON / JSONL credentials. Duplicate accounts get their credentials updated.",
+    quickImportDescription: "Paste one access token per line, or exported JSON / JSONL credentials. ChatGPT web session cookies (__Secure-next-auth.session-token) or Cookie-Editor JSON are also accepted and renew through /api/auth/session. Duplicate accounts get their credentials updated.",
     tokens: "Tokens or JSON credentials",
     tokenPlaceholder: "access_token_1\naccess_token_2\n{\"access_token\":\"…\",\"refresh_token\":\"…\"}",
     authHelp: "The callback page may fail to load; copy the full address from the address bar. It looks like:",

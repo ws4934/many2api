@@ -58,6 +58,9 @@ func profileOfClient(id string) string {
 }
 
 func canRefresh(c credentials) bool {
+	if c.WebSession != "" {
+		return true
+	}
 	_, ok := oauthClients[c.ClientProfile]
 	return c.RefreshToken != "" && ok
 }
@@ -85,8 +88,15 @@ const defaultAccountName = "ChatGPT account"
 // credentials is a decrypted ChatGPT login: the tokens plus the provider state
 // stored encrypted beside them.
 type credentials struct {
-	AccessToken                string
-	RefreshToken               string
+	AccessToken  string
+	RefreshToken string
+	// WebSession is the canonical cookie jar for a ChatGPT web login. It is
+	// stored in the encrypted refresh credential slot and renewed through
+	// /api/auth/session instead of the OAuth token endpoint.
+	WebSession string
+	// SessionExpiresAt is the web session cookie expiry, separate from the
+	// short-lived access token expiry used by the refresh scheduler.
+	SessionExpiresAt           time.Time
 	IDToken                    string
 	ClientProfile              string
 	DeviceID                   string
@@ -103,6 +113,13 @@ func credentialsOf(accessToken, refreshToken string, state map[string]string) cr
 		IDToken: state["id_token"], ClientProfile: state["client_profile"], DeviceID: state["device_id"],
 		SessionID: state["session_id"], BrowserProfile: state["browser_profile"],
 	}
+	if state["auth_kind"] == webSessionAuthKind {
+		c.WebSession, c.RefreshToken = refreshToken, ""
+		if parsed, err := time.Parse(time.RFC3339, state["session_expires_at"]); err == nil {
+			c.SessionExpiresAt = parsed.UTC()
+		}
+		return c
+	}
 	// The tokens name the client that issued them; a stored or imported label
 	// may be missing or wrong, and another client can revoke the refresh token.
 	if id := tokenClientID(accessToken, c.IDToken); id != "" {
@@ -116,6 +133,12 @@ func (c credentials) state() map[string]string {
 	for key, value := range map[string]string{"id_token": c.IDToken, "client_profile": c.ClientProfile, "device_id": c.DeviceID, "session_id": c.SessionID, "browser_profile": c.BrowserProfile} {
 		if value != "" {
 			state[key] = value
+		}
+	}
+	if c.WebSession != "" {
+		state["auth_kind"] = webSessionAuthKind
+		if !c.SessionExpiresAt.IsZero() {
+			state["session_expires_at"] = c.SessionExpiresAt.UTC().Format(time.RFC3339)
 		}
 	}
 	return state
@@ -186,6 +209,10 @@ type importRecord struct {
 	Type             string          `json:"type,omitempty"`
 	UseSIWC          bool            `json:"use_siwc,omitempty"`
 	ClientID         string          `json:"client_id,omitempty"`
+	Cookie           string          `json:"cookie,omitempty"`
+	Cookies          json.RawMessage `json:"cookies,omitempty"`
+	SessionToken     string          `json:"sessionToken,omitempty"`
+	SessionToken2    string          `json:"session_token,omitempty"`
 }
 
 // ParseImportedCredentials reads one JSON object, a JSON array, {"accounts": [...]},
@@ -199,11 +226,26 @@ func (a *Adapter) ParseImportedCredentials(data []byte) ([]provider.CredentialSe
 		return nil, errors.New("empty import")
 	}
 	var values []json.RawMessage
+	var direct []provider.CredentialSeed
 	if data[0] == '[' {
+		if cookies, ok := parseWebCookieDocument(data); ok {
+			seed, err := webSessionSeed(cookies, "")
+			if err != nil {
+				return nil, err
+			}
+			return []provider.CredentialSeed{seed}, nil
+		}
 		if err := json.Unmarshal(data, &values); err != nil {
 			return nil, errors.New("invalid JSON array")
 		}
 	} else if json.Valid(data) {
+		if cookies, ok := parseWebCookieDocument(data); ok {
+			seed, err := webSessionSeed(cookies, "")
+			if err != nil {
+				return nil, err
+			}
+			return []provider.CredentialSeed{seed}, nil
+		}
 		var envelope struct {
 			Accounts []json.RawMessage `json:"accounts"`
 		}
@@ -224,7 +266,21 @@ func (a *Adapter) ParseImportedCredentials(data []byte) ([]provider.CredentialSe
 				continue
 			}
 			if line[0] == '{' {
+				if cookies, ok := parseWebCookieDocument(line); ok {
+					seed, err := webSessionSeed(cookies, "")
+					if err != nil {
+						return nil, err
+					}
+					direct = append(direct, seed)
+					continue
+				}
 				values = append(values, append([]byte(nil), line...))
+			} else if cookies, ok := parseWebCookieLine(string(line)); ok {
+				seed, err := webSessionSeed(cookies, "")
+				if err != nil {
+					return nil, err
+				}
+				direct = append(direct, seed)
 			} else {
 				b, _ := json.Marshal(map[string]string{"access_token": string(line)})
 				values = append(values, b)
@@ -234,13 +290,14 @@ func (a *Adapter) ParseImportedCredentials(data []byte) ([]provider.CredentialSe
 			return nil, errors.New("import line too large")
 		}
 	}
-	if len(values) > 10000 {
+	if len(values)+len(direct) > 10000 {
 		return nil, provider.ErrCredentialLimit
 	}
-	if len(values) == 0 {
+	if len(values)+len(direct) == 0 {
 		return nil, errors.New("empty import")
 	}
-	out := make([]provider.CredentialSeed, 0, len(values))
+	out := make([]provider.CredentialSeed, 0, len(values)+len(direct))
+	out = append(out, direct...)
 	for index, raw := range values {
 		seed, err := parseImportRecord(raw)
 		if errors.Is(err, errSkippedRecord) {
@@ -305,6 +362,28 @@ func parseImportRecord(raw json.RawMessage) (provider.CredentialSeed, error) {
 		AccessToken: provider.FirstNonEmptyFailure(v.AT, v.AT2, v.Token), RefreshToken: provider.FirstNonEmptyFailure(v.RT, v.RT2),
 		IDToken: provider.FirstNonEmptyFailure(v.IDToken, v.IDToken2), ClientProfile: v.Profile, DeviceID: provider.FirstNonEmptyFailure(v.Device, v.Device2), SessionID: provider.FirstNonEmptyFailure(v.Session, v.Session2),
 	}
+	if len(v.Cookies) > 0 || strings.TrimSpace(v.Cookie) != "" || strings.TrimSpace(provider.FirstNonEmptyFailure(v.SessionToken, v.SessionToken2)) != "" {
+		var cookies []browserprofile.Cookie
+		switch {
+		case len(v.Cookies) > 0:
+			cookies = rawWebCookies(v.Cookies)
+		case strings.TrimSpace(v.Cookie) != "":
+			cookies = parseWebCookieHeader(v.Cookie)
+		default:
+			cookies = []browserprofile.Cookie{{
+				Name: "__Secure-next-auth.session-token", Value: provider.FirstNonEmptyFailure(v.SessionToken, v.SessionToken2),
+				Path: "/", Secure: true, HTTPOnly: true,
+			}}
+		}
+		if !hasWebSessionCookie(cookies) {
+			return provider.CredentialSeed{}, errors.New("cookie record has no ChatGPT session cookie")
+		}
+		raw, err := canonicalWebSessionCookies(cookies)
+		if err != nil {
+			return provider.CredentialSeed{}, err
+		}
+		c.WebSession = raw
+	}
 	if len(v.Browser) > 0 && string(v.Browser) != "null" {
 		if v.Browser[0] == '"' {
 			_ = json.Unmarshal(v.Browser, &c.BrowserProfile)
@@ -317,22 +396,24 @@ func parseImportRecord(raw json.RawMessage) (provider.CredentialSeed, error) {
 			c.BrowserProfile = string(encoded)
 		}
 	}
-	if c.AccessToken == "" && c.RefreshToken == "" {
+	if c.AccessToken == "" && c.RefreshToken == "" && c.WebSession == "" {
 		if sub2api || cpa {
 			return provider.CredentialSeed{}, errSkippedRecord
 		}
-		return provider.CredentialSeed{}, errors.New("access_token or refresh_token is required")
+		return provider.CredentialSeed{}, errors.New("access_token, refresh_token or cookie is required")
 	}
-	if len(c.AccessToken) > 32000 || len(c.RefreshToken) > 16000 || len(c.IDToken) > 16000 {
+	if len(c.AccessToken) > 32000 || len(c.RefreshToken) > 16000 || len(c.IDToken) > 16000 || len(c.WebSession) > 128<<10 {
 		return provider.CredentialSeed{}, errors.New("credential exceeds size limit")
 	}
 	// The issuing client: the tokens' claim, else the record's client_id, else
 	// the given label; sub2api and CPA log in through the Codex client unless
 	// told otherwise (CPA SIWC files use their own client).
-	if clientID := provider.FirstNonEmptyFailure(tokenClientID(c.AccessToken, c.IDToken), v.ClientID); clientID != "" {
-		c.ClientProfile = profileOfClient(clientID)
-	} else if c.ClientProfile == "" && (sub2api || (cpa && !v.UseSIWC)) {
-		c.ClientProfile = codexProfile
+	if c.WebSession == "" {
+		if clientID := provider.FirstNonEmptyFailure(tokenClientID(c.AccessToken, c.IDToken), v.ClientID); clientID != "" {
+			c.ClientProfile = profileOfClient(clientID)
+		} else if c.ClientProfile == "" && (sub2api || (cpa && !v.UseSIWC)) {
+			c.ClientProfile = codexProfile
+		}
 	}
 	if _, err := wire(context.Background(), c); err != nil {
 		return provider.CredentialSeed{}, err
@@ -358,14 +439,18 @@ func newSeed(name string, c credentials, identity provider.AccountIdentity) prov
 	identity.UserID = provider.FirstNonEmptyFailure(identity.UserID, claims.UserID)
 	identity.Email = provider.FirstNonEmptyFailure(identity.Email, claims.Email)
 	identity.TeamID, identity.Plan = resolveWorkspace(claims, identity.TeamID, identity.Plan)
-	key := "chatgpt|" + provider.FirstNonEmptyFailure(c.RefreshToken, c.AccessToken)
+	key := "chatgpt|" + provider.FirstNonEmptyFailure(c.WebSession, c.RefreshToken, c.AccessToken)
 	if identity.UserID != "" {
 		key = "chatgpt|" + identity.UserID + "|" + identity.TeamID
+	}
+	refresh := c.RefreshToken
+	if c.WebSession != "" {
+		refresh = c.WebSession
 	}
 	return provider.CredentialSeed{
 		Provider: account.ProviderChatGPT, AuthType: account.AuthTypeOAuth,
 		Name: provider.FirstNonEmptyFailure(name, identity.Email, defaultAccountName), Email: identity.Email, UserID: identity.UserID, TeamID: identity.TeamID, Plan: identity.Plan,
-		SourceKey: "import:" + security.HashToken(key), AccessToken: c.AccessToken, RefreshToken: c.RefreshToken, ExpiresAt: c.ExpiresAt, State: c.state(),
+		SourceKey: "import:" + security.HashToken(key), AccessToken: c.AccessToken, RefreshToken: refresh, ExpiresAt: c.ExpiresAt, State: c.state(),
 	}
 }
 
@@ -375,7 +460,12 @@ func (a *Adapter) MarshalCredentials(values []provider.CredentialSeed) ([]byte, 
 	}{Accounts: make([]importRecord, 0, len(values))}
 	for _, value := range values {
 		c := credentialsOf(value.AccessToken, value.RefreshToken, value.State)
-		record := importRecord{ChatGPTAccountID: value.TeamID, Name: value.Name, AT: c.AccessToken, RT: c.RefreshToken, IDToken: c.IDToken, Profile: c.ClientProfile, Device: c.DeviceID, Session: c.SessionID}
+		record := importRecord{ChatGPTAccountID: value.TeamID, Name: value.Name, AT: c.AccessToken, IDToken: c.IDToken, Profile: c.ClientProfile, Device: c.DeviceID, Session: c.SessionID}
+		if c.WebSession != "" {
+			record.Cookies = json.RawMessage(c.WebSession)
+		} else {
+			record.RT = c.RefreshToken
+		}
 		if c.BrowserProfile != "" {
 			record.Browser, _ = json.Marshal(c.BrowserProfile)
 		}
@@ -402,6 +492,23 @@ func (a *Adapter) PrepareImportedCredential(ctx context.Context, seed provider.C
 	}
 	pending := pendingCredential(ctx, seed.SourceKey)
 	pending.TeamID = seed.TeamID
+	if c.WebSession != "" {
+		exchangeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), importExchangeTimeout)
+		next, err := a.fetchWebSession(exchangeCtx, pending, c)
+		cancel()
+		if err != nil {
+			return seed, err
+		}
+		identity, err := a.identity(ctx, pending, next)
+		if err != nil {
+			return seed, err
+		}
+		name := seed.Name
+		if name == defaultAccountName || name == seed.Email {
+			name = ""
+		}
+		return newSeed(name, next, identity), nil
+	}
 	refreshed := false
 	refresh := func() error {
 		// ChatGPT spends the submitted refresh token as it answers, so the
@@ -448,6 +555,13 @@ func (a *Adapter) RefreshCredential(ctx context.Context, credential account.Cred
 	if err != nil {
 		return provider.RefreshedCredential{}, &provider.CredentialRefreshError{Code: "credential_decrypt_failed", Message: "Stored credential could not be decrypted", Cause: err}
 	}
+	if c.WebSession != "" {
+		next, err := a.fetchWebSession(ctx, credential, c)
+		if err != nil {
+			return provider.RefreshedCredential{}, err
+		}
+		return a.encryptRefreshed(next, c)
+	}
 	if c.RefreshToken == "" {
 		return provider.RefreshedCredential{}, &provider.CredentialRefreshError{Code: "missing_refresh_token", Message: "Refresh token is missing", Permanent: true}
 	}
@@ -458,11 +572,19 @@ func (a *Adapter) RefreshCredential(ctx context.Context, credential account.Cred
 	if err != nil {
 		return provider.RefreshedCredential{}, err
 	}
+	return a.encryptRefreshed(next, c)
+}
+
+func (a *Adapter) encryptRefreshed(next, old credentials) (provider.RefreshedCredential, error) {
 	accessToken, err := a.cipher.Encrypt(next.AccessToken)
 	if err != nil {
 		return provider.RefreshedCredential{}, err
 	}
-	refreshToken, err := a.cipher.Encrypt(next.RefreshToken)
+	refreshValue := next.RefreshToken
+	if next.WebSession != "" {
+		refreshValue = next.WebSession
+	}
+	refreshToken, err := a.cipher.Encrypt(refreshValue)
 	if err != nil {
 		return provider.RefreshedCredential{}, err
 	}
@@ -470,7 +592,8 @@ func (a *Adapter) RefreshCredential(ctx context.Context, credential account.Cred
 	if err != nil {
 		return provider.RefreshedCredential{}, err
 	}
-	return provider.RefreshedCredential{EncryptedAccessToken: accessToken, EncryptedRefreshToken: refreshToken, EncryptedState: state, ExpiresAt: next.ExpiresAt, RefreshTokenRotated: next.RefreshToken != c.RefreshToken}, nil
+	rotated := next.RefreshToken != old.RefreshToken || next.WebSession != old.WebSession
+	return provider.RefreshedCredential{EncryptedAccessToken: accessToken, EncryptedRefreshToken: refreshToken, EncryptedState: state, ExpiresAt: next.ExpiresAt, RefreshTokenRotated: rotated}, nil
 }
 
 // exchange calls the OAuth token endpoint through the credential's egress.
@@ -647,6 +770,12 @@ func (a *Adapter) CredentialMetadata(credential account.Credential) provider.Cre
 	}
 	metadata := provider.CredentialMetadata{WorkspaceID: c.WorkspaceID, Plan: c.WorkspacePlan}
 	switch {
+	case c.WebSession != "":
+		metadata.CredentialKind = webSessionCredentialKind
+		if !c.SessionExpiresAt.IsZero() {
+			expires := c.SessionExpiresAt
+			metadata.SessionExpiresAt = &expires
+		}
 	case c.RefreshToken == "":
 		metadata.CredentialKind = "accessToken"
 	case c.ClientProfile == codexProfile:

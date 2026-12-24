@@ -33,16 +33,17 @@ type Config struct {
 }
 
 type Adapter struct {
-	mu       sync.RWMutex
-	cfg      Config
-	egress   *infraegress.Manager
-	cipher   *security.Cipher
-	assets   provider.ImageAssetStore
-	image    *OpenAIImage
-	oauth    *http.Client
-	authURL  string
-	tokenURL string
-	logger   *slog.Logger
+	mu            sync.RWMutex
+	cfg           Config
+	egress        *infraegress.Manager
+	cipher        *security.Cipher
+	assets        provider.ImageAssetStore
+	image         *OpenAIImage
+	oauth         *http.Client
+	authURL       string
+	tokenURL      string
+	webSessionURL string
+	logger        *slog.Logger
 
 	catalogMu sync.Mutex
 	// catalogs caches, per account, the conversation models whose image tool is enabled.
@@ -71,6 +72,7 @@ func NewAdapter(cfg Config, egress *infraegress.Manager, cipher *security.Cipher
 		image:   &OpenAIImage{BaseURL: "https://chatgpt.com", Client: client, RequestTimeout: 10 * time.Minute, browsers: map[string]*browserHTTP{}, pow: make(chan struct{}, 2)},
 		oauth:   client,
 		authURL: "https://auth.openai.com/api/accounts/authorize", tokenURL: "https://auth.openai.com/oauth/token",
+		webSessionURL: defaultWebSessionURL,
 	}
 }
 

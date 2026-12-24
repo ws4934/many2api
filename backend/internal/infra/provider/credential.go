@@ -67,7 +67,8 @@ func IsPermanentCredentialRefreshErrorCode(code string) bool {
 		"token_revoked",
 		"missing_refresh_token",
 		"refresh_token_invalidated",
-		"unsupported_client_profile":
+		"unsupported_client_profile",
+		"web_session_invalid":
 		return true
 	default:
 		return false
@@ -232,6 +233,9 @@ type CredentialMetadata struct {
 	CredentialKind string
 	// RefreshUnsupported: the stored refresh token cannot be renewed.
 	RefreshUnsupported bool
+	// SessionExpiresAt is the expiry of a web login session cookie when it is
+	// distinct from the short-lived access token expiry.
+	SessionExpiresAt *time.Time
 }
 
 type CredentialMetadataAdapter interface {

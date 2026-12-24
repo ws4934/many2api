@@ -239,7 +239,7 @@ pnpm dev
 | Build | 设备授权、JSON/JSONL | 可重新导入的账号文件 |
 | Web | 粘贴/TXT SSO、JSON/JSONL | 可重新导入的账号文件 |
 | Console | 粘贴/TXT SSO、JSON/JSONL | 可重新导入的账号文件 |
-| ChatGPT | 浏览器 OAuth、JSON/JSONL、每行一个 access token | 可重新导入的账号文件 |
+| ChatGPT | 浏览器 OAuth、JSON/JSONL、每行一个 access token、网页 Session Cookie | 可重新导入的账号文件 |
 | Adobe | 每行一个 firefly.adobe.com 的 Cookie、JSON/JSONL | 可重新导入的账号文件 |
 | Muse | Cookie-Editor 导出的 JSON（一个文件一个账号）、每行一个 Cookie、JSON/JSONL | 可重新导入的账号文件 |
 

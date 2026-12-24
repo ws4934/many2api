@@ -1186,9 +1186,14 @@ function AccountsWorkspace({ providers }: { providers: ProviderDTO[] }) {
                       {account.refreshable ? (
                         <Tooltip>
                           <TooltipTrigger asChild><span tabIndex={0} className="cursor-help font-medium text-emerald-700 dark:text-emerald-300">{t("accountCredential.autoRefresh")}</span></TooltipTrigger>
-                          <TooltipContent>{account.expiresAt ? t("accountCredential.expiresAt", { time: formatDateTime(account.expiresAt, i18n.language) }) : t("accountCredential.expiryUnknown")}</TooltipContent>
+                          <TooltipContent>
+                            <div>{account.expiresAt ? t("accountCredential.expiresAt", { time: formatDateTime(account.expiresAt, i18n.language) }) : t("accountCredential.expiryUnknown")}</div>
+                            {account.sessionExpiresAt ? <div>{t("accountCredential.sessionExpiresAt", { time: formatDateTime(account.sessionExpiresAt, i18n.language) })}</div> : null}
+                          </TooltipContent>
                         </Tooltip>
                       ) : <span className="font-medium text-amber-700 dark:text-amber-300">{t(account.authStatus === "reauthRequired" ? "accountCredential.needsReauth" : "accountCredential.noAutoRefresh")}</span>}
+                      {account.expiresAt ? <div className="mt-0.5 text-[11px] text-muted-foreground">{t("accountCredential.expiresAtShort", { time: formatDateTime(account.expiresAt, i18n.language) })}</div> : null}
+                      {account.sessionExpiresAt ? <div className="mt-0.5 text-[11px] text-muted-foreground">{t("accountCredential.sessionExpiresAtShort", { time: formatDateTime(account.sessionExpiresAt, i18n.language) })}</div> : null}
                     </TableCell> : null}
                     <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{formatDateTime(account.createdAt, i18n.language)}</TableCell>
                     <TableActionCell>

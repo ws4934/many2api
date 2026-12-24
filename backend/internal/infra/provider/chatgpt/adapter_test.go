@@ -72,6 +72,7 @@ func newTestAdapter(t *testing.T, server *httptest.Server) (*Adapter, *assetStub
 	a := NewAdapter(Config{ImageConversationModel: "gpt-5", OutputTokenLimit: 16384, VisionTokens: 256}, infraegress.NewManager(egressStub{}, cipher), cipher, assets)
 	a.image.BaseURL, a.image.Client, a.oauth = server.URL, server.Client(), server.Client()
 	a.authURL, a.tokenURL = server.URL+"/authorize", server.URL+"/token"
+	a.webSessionURL = server.URL + "/api/auth/session"
 	t.Cleanup(func() { _ = a.Close() })
 	return a, assets
 }
@@ -82,7 +83,11 @@ func testCredential(t *testing.T, a *Adapter, c credentials) account.Credential 
 	if err != nil {
 		t.Fatal(err)
 	}
-	refreshToken, err := a.cipher.Encrypt(c.RefreshToken)
+	refreshValue := c.RefreshToken
+	if c.WebSession != "" {
+		refreshValue = c.WebSession
+	}
+	refreshToken, err := a.cipher.Encrypt(refreshValue)
 	if err != nil {
 		t.Fatal(err)
 	}
