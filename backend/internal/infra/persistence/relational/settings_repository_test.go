@@ -204,3 +204,41 @@ func TestMuseSettingsRejectBrokenSecretBeforeMigration(t *testing.T) {
 		t.Fatal("failed read partially migrated credentials", err)
 	}
 }
+
+func TestChatGPTRegistrationSettingsRepositoryRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	database, err := OpenSQLite(ctx, filepath.Join(t.TempDir(), "chatgpt-settings.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.InitializeSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	repo := NewChatGPTRegistrationSettingsRepository(database)
+	if _, found, err := repo.Get(ctx); err != nil || found {
+		t.Fatalf("initial get found=%v err=%v", found, err)
+	}
+	want := settingsdomain.ChatGPTRegistrationSettings{
+		Enabled: true, TargetAvailable: 12, BatchSize: 3, IntervalSeconds: 45,
+		EmailProvider: "icloud", ProxyProfileID: 7, Domain: "example.test", LoginExisting: true,
+	}
+	if err := repo.Save(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := repo.Get(ctx)
+	if err != nil || !found {
+		t.Fatalf("get found=%v err=%v", found, err)
+	}
+	if got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	want.TargetAvailable = 20
+	if err := repo.Save(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err = repo.Get(ctx)
+	if err != nil || !found || got.TargetAvailable != 20 {
+		t.Fatalf("updated get = %+v found=%v err=%v", got, found, err)
+	}
+}

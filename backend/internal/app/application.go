@@ -310,6 +310,9 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (_ *Applic
 	museRegistrationService.SetLogger(logger)
 	chatgptRegistrationService := chatgptregapp.NewService(chatgptregister.NewRegistrar(), emailPoolRepo, egressRepo, accountService, egressManager, chatgptRegistrationConfig(cfg))
 	chatgptRegistrationService.SetLogger(logger)
+	if err := chatgptRegistrationService.AttachSettingsRepository(ctx, relational.NewChatGPTRegistrationSettingsRepository(database)); err != nil {
+		return nil, err
+	}
 	museAdapter.SetAccountProxy(museRegistrationService.AccountProxy)
 	if err := accountService.RebuildBuildBotFlagIndex(ctx); err != nil {
 		return nil, fmt.Errorf("重建 Build 风控路由索引: %w", err)

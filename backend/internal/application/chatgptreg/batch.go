@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
+	settingsdomain "github.com/chenyme/grok2api/backend/internal/domain/settings"
 )
 
 var ErrBatchNotFound = errors.New("ChatGPT 注册批次不存在或已过期")
@@ -128,6 +129,18 @@ func (s *Service) UpdateAutoReplenish(ctx context.Context, settings AutoReplenis
 		}
 		if _, err := s.profiles.GetEgressProxyProfile(ctx, settings.ProxyProfileID); err != nil {
 			return AutoReplenishStatus{}, errors.New("所选代理不存在或无法读取")
+		}
+	}
+	s.autoMu.Lock()
+	repo := s.settingsRepo
+	s.autoMu.Unlock()
+	if repo != nil {
+		if err := repo.Save(ctx, settingsdomain.ChatGPTRegistrationSettings{
+			Enabled: settings.Enabled, TargetAvailable: settings.TargetAvailable, BatchSize: settings.BatchSize,
+			IntervalSeconds: settings.IntervalSeconds, EmailProvider: settings.EmailProvider,
+			ProxyProfileID: settings.ProxyProfileID, Domain: settings.Domain, LoginExisting: settings.LoginExisting,
+		}); err != nil {
+			return AutoReplenishStatus{}, fmt.Errorf("保存自动补号设置失败: %w", err)
 		}
 	}
 	s.autoMu.Lock()

@@ -118,9 +118,10 @@ type Service struct {
 	batches  map[string]*batch
 	active   int
 
-	autoMu     sync.Mutex
-	auto       AutoReplenishSettings
-	autoStatus AutoReplenishStatus
+	autoMu       sync.Mutex
+	auto         AutoReplenishSettings
+	autoStatus   AutoReplenishStatus
+	settingsRepo repository.ChatGPTRegistrationSettingsRepository
 }
 
 func NewService(registrar *chatgptregister.Registrar, pool repository.EmailPoolRepository, profiles repository.EgressProxyProfileRepository, accounts *accountapp.Service, egress *infraegress.Manager, cfg Config) *Service {
@@ -142,6 +143,34 @@ func (s *Service) SetLogger(logger *slog.Logger) {
 	if logger != nil {
 		s.logger = logger
 	}
+}
+
+// AttachSettingsRepository wires durable auto-replenish settings and loads the
+// persisted snapshot when one exists. A nil repository keeps memory-only
+// behavior for unit tests and standalone service construction.
+func (s *Service) AttachSettingsRepository(ctx context.Context, repo repository.ChatGPTRegistrationSettingsRepository) error {
+	s.autoMu.Lock()
+	s.settingsRepo = repo
+	s.autoMu.Unlock()
+	if repo == nil {
+		return nil
+	}
+	saved, found, err := repo.Get(ctx)
+	if err != nil {
+		return fmt.Errorf("读取 ChatGPT 自动补号设置失败: %w", err)
+	}
+	if !found {
+		return nil
+	}
+	settings := normalizeAutoReplenish(AutoReplenishSettings{
+		Enabled: saved.Enabled, TargetAvailable: saved.TargetAvailable, BatchSize: saved.BatchSize,
+		IntervalSeconds: saved.IntervalSeconds, EmailProvider: saved.EmailProvider,
+		ProxyProfileID: saved.ProxyProfileID, Domain: saved.Domain, LoginExisting: saved.LoginExisting,
+	}, s.cfg)
+	s.autoMu.Lock()
+	s.auto = settings
+	s.autoMu.Unlock()
+	return nil
 }
 
 func normalizeConfig(cfg Config) Config {
