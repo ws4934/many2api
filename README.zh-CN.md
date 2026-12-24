@@ -344,6 +344,10 @@ Adobe 是纯媒体 Provider：图片生成与编辑（Nano Banana、GPT Image）
 
 新旧 ID 共用 Muse 网页通道，模型由网页自动选择。`muse-image-2` 和 `muse-video-2` 分别指向对应的 2.0 路由。
 
+纯协议提交视频遇到 502、503 或 504 时，网关只查询原会话，不自动重发。收到“正在制作”一类回复后仍会等待附件。排查时，在**系统日志**按任务 ID 搜索 `video_upstream_error`，或通过请求 ID 查看**请求审计**。恢复成功的错误也会保留。
+
+系统日志的 `upstream_body` 保存脱敏后的错误正文。同一次 `attempt` 的长正文按 `body_part` 从 1 开始排序拼接，`body_more=false` 表示最后一段。单次响应最多记录 1 MiB，超限或读取不完整时标记 `body_truncated=true`。请求审计每次保留最多 64 KiB，每个请求合计最多 256 KiB。
+
 所有 Muse 路由消费同一个每周用量窗口，两种模式均可同步周用量、重置时间和额外 Token 余额。每个账号固定一个桌面 Chrome 身份和一个美国时区；登录 Cookie 在过期前约一天自动续期，续期时顺带唤醒挂起的云端 VM。部署和限制见 [PROVIDERS.md](./PROVIDERS.md)。
 
 公开模型名通常不带 Provider。内部路由使用 `Build/`、`Web/`、`Console/`、`chatgpt/`、`adobe/` 或 `muse/` 前缀；带前缀名称可显式限定来源。

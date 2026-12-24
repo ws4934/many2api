@@ -20,12 +20,18 @@ var mediaFailureText = regexp.MustCompile(`(?i)(?:未|没(?:有)?|无法|不能|
 	`(?:生成|制作|渲染|处理|上传)[^。！？!?\n]{0,12}(?:失败|未成功)|` +
 	`\b(?:not|never|hasn['’]t|wasn['’]t|isn['’]t)\s+(?:(?:be|been|successfully)\s+){0,3}(?:generated|created|completed|ready)|` +
 	`\b(?:no|without)\s+(?:video|clip|image|picture|animation)\b[^.\n]{0,60}\b(?:generated|created|ready)|` +
-	`\b(?:failed|cannot|can['’]t|could not|couldn['’]t|unable to)\b[^.\n]{0,60}\b(?:generate|generated|generating|create|created|creating|render|provide|video|image|help)\b|` +
-	`\b(?:video|image|render|upload)\b[^.\n]{0,32}\bfailed\b`)
+	`\b(?:failed|cannot|can['’]t|could not|couldn['’]t|unable to)\b[^.\n]{0,60}\b(?:generate|generated|generating|create|created|creating|render|provide|make|video|clip|image|help)\b|` +
+	`\b(?:video|clip|image|render|upload)\b[^.\n]{0,32}\bfailed\b`)
 
 // Muse can acknowledge a brief long before the first attachment is mounted.
-var mediaStarted = regexp.MustCompile(`(?i)已开始使用内置视频通道生成|(?:^|[。！!\n])\s*(?:我)?(?:已(?:经)?)?按(?:照)?[^。！？!?\n]{0,64}(?:纯文本|純文字|brief)[^。！？!?\n]{0,30}(?:全新|重新)?生成(?:启动|啟動|中|[：:])`)
+var mediaStarted = regexp.MustCompile(`(?i)(?:^|[.!\n])\s*(?:i(?:['’]m| am)\s+)?(?:making|generating|creating|rendering)\s+` +
+	`[^.!?\n]{0,80}\b(?:clip|video|animation)\b(?:\s+(?:right\s+)?now)?\s*(?:[.!…,。！—]|$)|` +
+	`已开始使用内置视频通道生成|(?:^|[。！!\n])\s*(?:我)?(?:已(?:经)?)?按(?:照)?[^。！？!?\n]{0,64}(?:纯文本|純文字|brief)[^。！？!?\n]{0,30}(?:全新|重新)?生成(?:启动|啟動|中|[：:])`)
 var mediaQuestion = regexp.MustCompile(`[?？]|请(?:你)?(?:确认|提供)|是否|需要你|拒绝|不支持`)
+
+func mediaInProgress(text string) bool {
+	return mediaStarted.MatchString(text) && !mediaQuestion.MatchString(text) && !mediaFailureText.MatchString(text)
+}
 
 type mediaTextWait struct {
 	text          string
@@ -43,7 +49,7 @@ func (w *mediaTextWait) textOnly(st mediaState, now time.Time) bool {
 		return false
 	}
 	return w.text != "" && now.Sub(w.changed) >= mediaQuietPeriod &&
-		(mediaFailureText.MatchString(w.text) || (!mediaReport.MatchString(w.text) && (!mediaStarted.MatchString(w.text) || mediaQuestion.MatchString(w.text))))
+		(mediaFailureText.MatchString(w.text) || !mediaReport.MatchString(w.text) && !mediaInProgress(w.text))
 }
 
 const (

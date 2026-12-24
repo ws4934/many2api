@@ -1,10 +1,13 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -21,6 +24,8 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/domain/media"
 	"github.com/chenyme/grok2api/backend/internal/domain/model"
 	pricingdomain "github.com/chenyme/grok2api/backend/internal/domain/pricing"
+	"github.com/chenyme/grok2api/backend/internal/domain/systemlog"
+	"github.com/chenyme/grok2api/backend/internal/infra/observability"
 	"github.com/chenyme/grok2api/backend/internal/infra/persistence/relational"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 	"github.com/chenyme/grok2api/backend/internal/infra/runtime/memory"
@@ -29,6 +34,7 @@ import (
 // checkpointVideoAdapter persists an upstream ID like Console and resumes
 // from it instead of creating another job.
 type checkpointVideoAdapter struct {
+	diagnose        func(provider.VideoDiagnostics)
 	observed        func(provider.VideoRequest)
 	rejectedOutputs int
 	mu              sync.Mutex
@@ -48,7 +54,10 @@ func (a *checkpointVideoAdapter) Definition() provider.Definition {
 	return definition
 }
 
-func (a *checkpointVideoAdapter) GenerateVideo(_ context.Context, request provider.VideoRequest) (provider.VideoResult, error) {
+func (a *checkpointVideoAdapter) GenerateVideo(ctx context.Context, request provider.VideoRequest) (provider.VideoResult, error) {
+	if a.diagnose != nil {
+		a.diagnose(provider.VideoDiagnosticsFrom(ctx))
+	}
 	if a.observed != nil {
 		a.observed(request)
 	}
@@ -517,5 +526,75 @@ func TestRefreshSignedVideoLinkWithoutCreating(t *testing.T) {
 	r, err := s.persistRemoteVideo(t.Context(), &job, a, account.Credential{ID: 12}, provider.VideoResult{URL: "https://cdn.example/old"})
 	if err != nil || a.refresh != 1 || a.downloadCalls != 2 || a.generateCalls != 0 || r.URL != "https://cdn.example/fresh" || job.UpstreamURL != r.URL {
 		t.Fatal(r, err, a)
+	}
+}
+
+type videoLogSink struct{ entries []systemlog.Entry }
+
+func (s *videoLogSink) Enqueue(entry systemlog.Entry) {
+	if entry.Message == "video_upstream_error" {
+		s.entries = append(s.entries, entry)
+	}
+}
+
+func TestVideoRecoveredDiagnosticsReachAuditAndLogs(t *testing.T) {
+	f := newVideoJobFixture(t)
+	job := f.create(t, "video_diagnostics")
+	sink := &videoLogSink{}
+	var output bytes.Buffer
+	f.service.SetLogger(observability.WithSystemLogs(slog.New(slog.NewJSONHandler(&output, nil)), sink, "test"))
+	detail := strings.Repeat("渲染失败", 900) + " trace-end"
+	f.adapter.diagnose = func(record provider.VideoDiagnostics) {
+		if record == nil {
+			t.Fatal("no diagnostics attached")
+		}
+		record("video_submit", "POST", "/chat/stream?session_id=private-demo", provider.DiagnosticResponse{
+			StatusCode: 502, Header: http.Header{"X-Request-Id": {"trace-001"}, "Set-Cookie": {"private-demo"}},
+			Body: []byte(`{"error":{"message":"` + detail + `","url":"https://cdn.test/a?sig=private-demo","token":"private-demo","data_base64":"private-demo","session_id":"private-demo"}}`),
+		})
+	}
+	f.service.processMediaJob(t.Context(), job.ID)
+	record := f.videoAudit(t, job)
+	if record.StatusCode != 200 || len(record.Attempts) != 1 || len(sink.entries) != 1 {
+		t.Fatalf("status %d attempts %d logs %d", record.StatusCode, len(record.Attempts), len(sink.entries))
+	}
+	a := record.Attempts[0]
+	if a.Stage != "video_submit" || a.Method != "POST" || a.RequestPath != "/chat/stream" || a.UpstreamStatusCode == nil || *a.UpstreamStatusCode != 502 || a.ResponseBodyTruncated {
+		t.Fatalf("wrong audit stage=%s path=%s", a.Stage, a.RequestPath)
+	}
+	entry := sink.entries[0]
+	if entry.RequestID != job.RequestID || entry.Fields["job_id"] != job.ID || entry.Fields["upstream_body"] != string(a.ResponseBody) {
+		t.Fatal("system log lost upstream details")
+	}
+	for _, v := range []any{a, entry} {
+		data, err := json.Marshal(v)
+		if err != nil || bytes.Contains(data, []byte("private-demo")) || !bytes.Contains(data, []byte("trace-001")) {
+			t.Fatalf("unsafe or incomplete %T", v)
+		}
+	}
+	if !bytes.Contains(a.ResponseBody, []byte(detail)) || !strings.Contains(output.String(), detail) || strings.Contains(output.String(), "private-demo") {
+		t.Fatal("body lost details or leaked secrets")
+	}
+}
+
+func TestVideoDiagnosticLogPartsPreserveLargeResponse(t *testing.T) {
+	sink := &videoLogSink{}
+	service := &Service{logger: observability.WithSystemLogs(slog.New(slog.DiscardHandler), sink, "test")}
+	attempts := newFailureAttemptRecorder("POST", "/videos")
+	record := service.videoDiagnostics(attempts, media.Origin{JobID: "large"})
+	text := strings.Repeat("中", diagnosticBodyLimit/3-5) + "\nauth_token=private-test\n过界\nlast line"
+	record("video_submit", "POST", "/chat/stream", provider.DiagnosticResponse{StatusCode: 502, Body: []byte(text)})
+	if len(sink.entries) != 2 || len(attempts.attempts) != 1 || !attempts.attempts[0].ResponseBodyTruncated {
+		t.Fatalf("entries=%d attempts=%d", len(sink.entries), len(attempts.attempts))
+	}
+	var all strings.Builder
+	for i, entry := range sink.entries {
+		if fmt.Sprint(entry.Fields["body_part"]) != fmt.Sprint(i+1) || entry.Fields["body_more"] != (i == 0) || entry.Fields["body_truncated"] != false {
+			t.Fatal("missing part sequence or incorrect truncation flag")
+		}
+		all.WriteString(entry.Fields["upstream_body"].(string))
+	}
+	if all.String() != strings.Replace(text, "private-test", "[REDACTED]", 1) {
+		t.Fatal("log part boundary corrupted the response")
 	}
 }

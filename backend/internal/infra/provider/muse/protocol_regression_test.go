@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -67,6 +68,151 @@ func TestProtocolChatRejectionAndQuota(t *testing.T) {
 				t.Fatalf("submission count %d", sends.Load())
 			}
 		})
+	}
+}
+
+func TestProtocolVideoStartNoticeWaitsPastGrace(t *testing.T) {
+	const history = `{"events":[{"event":"message.user","message_id":"m"},{"event":"message.assistant","payload":{"status":"completed","text":"Making your 30-second cafe clip now."}}`
+	for _, end := range []string{"", `,{"event":"turn.completed"}`} {
+		reply, seen, err := readReply([]byte(history+end+`]}`), "m", mediaVideo)
+		if err != nil || !seen || !reply.done {
+			t.Fatalf("reply=%+v err=%v", reply, err)
+		}
+		var wait mediaTextWait
+		start := time.Now()
+		job := mediaJob{Kind: mediaVideo}
+		for _, sec := range []int{0, 15, 90, 105, 180} {
+			if err := wait.protocolFailure(t.Context(), job, reply, start, start.Add(time.Duration(sec)*time.Second)); err != nil {
+				t.Fatalf("turn completed=%t after %ds: %v", reply.completed, sec, err)
+			}
+		}
+		reply.text = "I cannot generate that video."
+		changed := start.Add(4 * time.Minute)
+		if err := wait.protocolFailure(t.Context(), job, reply, changed, changed); err != nil {
+			t.Fatal(err)
+		}
+		var refusal *textOnlyError
+		if err := wait.protocolFailure(t.Context(), job, reply, changed, changed.Add(mediaQuietPeriod)); !errors.As(err, &refusal) {
+			t.Fatalf("later refusal lost: %v", err)
+		}
+	}
+}
+
+func TestProtocolVideoGatewayRecovery(t *testing.T) {
+	plain := "Bad gateway\n" + strings.Repeat("服务异常", 1700) + "\ntrace-end\n"
+	for _, status := range []int{200, 502, 503, 504} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			var sends, polls atomic.Int32
+			var thread string
+			a, c, _ := protocolFixture(t, func(req *hatch.AppRequest) (int, []byte) {
+				switch {
+				case req.Path == "/chat/stream":
+					sends.Add(1)
+					var body struct {
+						Thread string `json:"session_id"`
+					}
+					if json.Unmarshal(req.Body, &body) != nil || body.Thread == "" {
+						t.Error("missing session id")
+					}
+					thread = body.Thread
+					if status == 502 {
+						return status, []byte(plain)
+					}
+					if status != 200 {
+						return status, []byte(`{"message_id":"not-a-receipt"}`)
+					}
+					return 200, []byte(`{"message_id":"m"}`)
+				case strings.HasPrefix(req.Path, "/chat/history?"):
+					if !strings.Contains(req.Path, "session_id="+thread) {
+						t.Error("polled another thread")
+					}
+					const history = `{"events":[{"event":"message.user","message_id":"m"},{"event":"message.assistant","payload":{"status":"completed","text":"Making your 30-second cafe clip now."}},{"event":"turn.completed"}`
+					switch polls.Add(1) {
+					case 1:
+						if status == 502 {
+							return 404, nil
+						}
+						return 502, nil
+					case 2:
+						return 200, []byte(history + `]}`)
+					default:
+						return 200, []byte(history + `,{"event":"delta.presentation","payload":{"videos":[{"path":"workspace/cafe.mp4"}]}}]}`)
+					}
+				case req.Path == "/media/raw/workspace/cafe.mp4":
+					return 200, referenceMP4(30000, "isom")
+				}
+				t.Errorf("unexpected path %s", req.Path)
+				return 500, nil
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+			defer cancel()
+			var stages []string
+			ctx = provider.WithVideoDiagnostics(ctx, func(stage, method, path string, resp provider.DiagnosticResponse) {
+				stages = append(stages, stage)
+				if stage == "video_submit" && (resp.StatusCode != status || method != "POST" || path != "/chat/stream" ||
+					resp.BodyTruncated || status == 502 && string(resp.Body) != plain) {
+					t.Errorf("submission status=%d path=%s length=%d truncated=%t", resp.StatusCode, path, len(resp.Body), resp.BodyTruncated)
+				}
+			})
+			var cp string
+			result, err := a.GenerateVideo(ctx, provider.VideoRequest{Credential: c, Prompt: "cafe", Duration: 30, JobID: "cafe", SaveCheckpoint: func(s string) error { cp = s; return nil }})
+			if err != nil || result.AssetID == "" || result.Seconds != 30 || sends.Load() != 1 || polls.Load() != 3 || !strings.Contains(cp, "/thread/") {
+				t.Fatalf("result=%+v err=%v sends=%d polls=%d checkpoint=%q", result, err, sends.Load(), polls.Load(), cp)
+			}
+			want := "video_history"
+			if status != 200 {
+				want = "video_submit,video_history"
+			}
+			if strings.Join(stages, ",") != want {
+				t.Fatalf("lost recovered diagnostics: %v", stages)
+			}
+		})
+	}
+}
+
+func TestProtocolVideoFailureOnlyRecordsUpstreamEvent(t *testing.T) {
+	a, c, _ := protocolFixture(t, func(req *hatch.AppRequest) (int, []byte) {
+		if req.Path == "/chat/stream" {
+			return 200, []byte(`{"message_id":"m"}`)
+		}
+		return 200, []byte(`{"events":[{"event":"message.user","message_id":"m","text":"private input"},{"event":"turn.failed","payload":{"error":{"code":"render_failure","details":"failed on frame 123"}}}]}`)
+	})
+	var body string
+	ctx := provider.WithVideoDiagnostics(t.Context(), func(stage, method, path string, resp provider.DiagnosticResponse) {
+		if stage != "video_reply" || resp.StatusCode != 200 || method != "GET" || path != "/chat/history" {
+			t.Errorf("reply: %s %s %s %d", stage, method, path, resp.StatusCode)
+		}
+		body = string(resp.Body)
+	})
+	_, err := a.GenerateVideo(ctx, provider.VideoRequest{Credential: c, Prompt: "private input"})
+	if err == nil || strings.Contains(err.Error(), "frame 123") || strings.Contains(body, "private input") ||
+		!strings.Contains(body, "render_failure") || !strings.Contains(body, "frame 123") {
+		t.Fatalf("err=%v body=%s", err, body)
+	}
+}
+
+func TestProtocolVideoUnconfirmedSubmission(t *testing.T) {
+	var sends, polls atomic.Int32
+	a, c, _ := protocolFixture(t, func(req *hatch.AppRequest) (int, []byte) {
+		switch {
+		case req.Path == "/chat/stream":
+			sends.Add(1)
+			return 502, nil
+		case strings.HasPrefix(req.Path, "/chat/history?"):
+			polls.Add(1)
+			return 503, nil
+		}
+		t.Errorf("unexpected request %s", req.Path)
+		return 500, nil
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	var cp string
+	_, err := a.GenerateVideo(ctx, provider.VideoRequest{Credential: c, Prompt: "test", SaveCheckpoint: func(s string) error { cp = s; return nil }})
+	stage, _ := provider.VideoErrorStage(err)
+	if stage != provider.VideoStageSubmitted || !provider.IsRequestScopedError(err) || provider.ErrorHTTPStatusOrZero(err) != 502 ||
+		!strings.Contains(cp, "/thread/") || sends.Load() != 1 || polls.Load() != 4 {
+		t.Fatalf("stage=%s err=%v checkpoint=%q sends=%d polls=%d", stage, err, cp, sends.Load(), polls.Load())
 	}
 }
 

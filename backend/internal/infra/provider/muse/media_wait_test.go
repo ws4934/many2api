@@ -26,6 +26,13 @@ func TestMediaTextWaitReportsAndRefusals(t *testing.T) {
 		{"已按你上传的那张图作为第一帧生成，但未能提供视频。", true},
 		{"verified generated artifact", false},
 		{"Generating your video now.", false},
+		{"Making your 30-second cafe clip now.", false},
+		{"I’m making your 30-second vertical café video now.", false},
+		{"Making your clip now. The render failed.", true},
+		{"Making your clip now. Sorry, I can't make the clip.", true},
+		{"Making your clip now. Do you want subtitles?", true},
+		{"I can help with making a video script instead.", true},
+		{"Making your video script now.", true},
 		{"Your image is ready.", false},
 		{"视频没有生成成功，请重新尝试。", true},
 		{"The video has not been generated successfully. Please try again.", true},
@@ -51,6 +58,14 @@ func TestMediaTextWaitReportsAndRefusals(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMediaRefusalMessage(t *testing.T) {
+	const reply = "I can't make this clip."
+	err := classify(&textOnlyError{Text: reply})
+	if err.Error() != "Muse 没有生成文件，回复："+reply || provider.ErrorHTTPStatusOrZero(err) != 422 {
+		t.Fatalf("unexpected refusal: %v", err)
 	}
 }
 

@@ -35,6 +35,7 @@ func resultStatus(status int) error {
 type hatchReader struct {
 	ctx     context.Context
 	stream  *hatch.Stream
+	path    string
 	pending []byte
 	total   *int64
 }
@@ -43,6 +44,9 @@ func (r *hatchReader) Read(dst []byte) (int, error) {
 	for len(r.pending) == 0 {
 		chunk, err := r.stream.NextChunk(r.ctx)
 		if status := r.stream.Status(); status != 0 && status != http.StatusOK {
+			if r.path != "" && provider.VideoDiagnosticsFrom(r.ctx) != nil {
+				recordStreamFailure(r.ctx, r.stream, chunk, err, "video_download", http.MethodGet, r.path)
+			}
 			return 0, resultStatus(status)
 		}
 		if err != nil {
@@ -107,7 +111,7 @@ func (e protocolEngine) download(ctx context.Context, conn *hatch.Conn, job medi
 				break
 			}
 			reader := &resultReader{limit: limit, report: job.OnTransfer}
-			reader.src = &hatchReader{ctx: ctx, stream: stream, total: &reader.total}
+			reader.src = &hatchReader{ctx: ctx, stream: stream, path: prefix, total: &reader.total}
 			file, err := readProtocolMedia(ctx, job, reader)
 			stream.Close()
 			var post *provider.MediaPostProcessingError
@@ -145,6 +149,7 @@ func (e protocolEngine) downloadPublic(ctx context.Context, job mediaJob, raw st
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		recordHTTPFailure(ctx, "video_download", http.MethodGet, "/cdn", resp)
 		return mediaFile{}, resultStatus(resp.StatusCode)
 	}
 	if resp.ContentLength > limit {

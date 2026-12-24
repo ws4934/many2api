@@ -267,7 +267,8 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 
 		lastProgress := job.Progress
 		origin := media.JobOrigin(job, string(audit.OperationVideo))
-		originCtx := media.WithOrigin(ctx, origin)
+		record := s.videoDiagnostics(failureAttempts, origin)
+		originCtx := provider.WithVideoDiagnostics(media.WithOrigin(ctx, origin), record)
 		if downloadOnly && job.ResultAssetID != "" && s.mediaAssets != nil {
 			// The prior worker may have committed the file immediately before
 			// losing its claim. Do not download a second copy.
@@ -293,7 +294,7 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 				err = provider.NewMediaPostProcessingError(provider.MediaPostProcessingDownload, err)
 			}
 		} else {
-			result, err = adapter.GenerateVideo(media.WithOrigin(generationCtx, origin), provider.VideoRequest{
+			result, err = adapter.GenerateVideo(provider.WithVideoDiagnostics(media.WithOrigin(generationCtx, origin), record), provider.VideoRequest{
 				OnTransfer: s.videoTransferReporter(originCtx, &job),
 				WaitingUpload: func() {
 					job.Phase = "waiting_upload"

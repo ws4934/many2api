@@ -34,6 +34,17 @@ func (e protocolEngine) Generate(ctx context.Context, s session, job mediaJob) (
 	return file, timedOut(ctx, err)
 }
 
+type protocolReceipt struct {
+	MessageID     string `json:"message_id"`
+	gatewayStatus int    // Missing acknowledgement; only history can confirm submission.
+}
+
+func transientGateway(err error) bool {
+	var upstream *protocolHTTPError
+	return errors.As(err, &upstream) && (upstream.status == http.StatusBadGateway ||
+		upstream.status == http.StatusServiceUnavailable || upstream.status == http.StatusGatewayTimeout)
+}
+
 func (e protocolEngine) run(parent context.Context, s session, job mediaJob, onText func(string) error) (string, mediaFile, error) {
 	timeout := chatTimeout
 	switch job.Kind {
@@ -62,7 +73,7 @@ func (e protocolEngine) run(parent context.Context, s session, job mediaJob, onT
 	}
 	defer conn.Close()
 	var uploads turnUploads
-	var messageID string
+	var receipt protocolReceipt
 	defer func() {
 		if !uploads.inUse {
 			uploads.cleanup(ctx, conn)
@@ -84,7 +95,12 @@ func (e protocolEngine) run(parent context.Context, s session, job mediaJob, onT
 			}
 		}
 		ackCtx, stop := context.WithTimeout(ctx, 25*time.Second)
-		ack, _ := stream.NextJSON(ackCtx)
+		var ack []byte
+		if job.Kind == mediaVideo {
+			ack = videoAck(ackCtx, stream)
+		} else {
+			ack, _ = stream.NextJSON(ackCtx)
+		}
 		stop()
 		if status := stream.Status(); status >= 300 {
 			err := protocolStatus(status, job.Kind, ack)
@@ -96,13 +112,15 @@ func (e protocolEngine) run(parent context.Context, s session, job mediaJob, onT
 					rejected.cause = errPromptRejected
 				}
 			}
-			return "", mediaFile{}, err
-		}
-		var receipt struct {
-			MessageID string `json:"message_id"`
-		}
-		if json.Unmarshal(ack, &receipt) == nil {
-			messageID = receipt.MessageID
+			if job.Kind != mediaVideo || !transientGateway(err) {
+				return "", mediaFile{}, err
+			}
+			// A gateway error can mask an accepted POST. Treat the saved thread
+			// like a resume; don't trust an error body's message ID or replay.
+			receipt.gatewayStatus = status
+			job.Thread = "/thread/" + thread
+		} else if json.Unmarshal(ack, &receipt) != nil {
+			receipt.MessageID = ""
 		}
 		go func() {
 			for {
@@ -113,7 +131,7 @@ func (e protocolEngine) run(parent context.Context, s session, job mediaJob, onT
 		}()
 	}
 	job.reportProgress(20)
-	text, file, err := e.follow(ctx, conn, thread, messageID, job, onText)
+	text, file, err := e.follow(ctx, conn, thread, receipt, job, onText)
 	if err == nil {
 		uploads.inUse = false
 	}
@@ -187,6 +205,9 @@ func (s *siteSession) do(ctx context.Context, method, path string, body io.Reade
 	if resp.Request != nil && resp.Request.URL.String() != req.URL.String() {
 		resp.Body.Close()
 		return nil, errors.New("Muse 会话请求被重定向")
+	}
+	if resp.StatusCode >= 400 && path != "/api/hatch/noise-notary-token" {
+		recordHTTPFailure(ctx, "video_workspace", method, path, resp)
 	}
 	if resp.StatusCode == http.StatusUnauthorized && path == "/api/session?vm_state=live" {
 		resp.Body.Close()

@@ -12,6 +12,7 @@ func TestTextRedactsCredentialsAndSignedURLs(t *testing.T) {
 		"sso=top-secret", "workosSession=top-secret", "cf_clearance=top-secret", "access_token=top-secret",
 		"GET https://user:top-secret@assets.test/image.png?signature=top-secret#top-secret",
 		"postgres://user:top-secret@database.test/app", "password='top-secret with spaces'",
+		`{"data_base64":"top-secret`, `{"auth_token":"top-secret","session_id":"top-secret"}`,
 		"data:image/png;base64,top-secret", "eyJabcdef.eyJtop-secret.abcdef",
 	} {
 		if got := Text(input, 4096); strings.Contains(got, "top-secret") || strings.Contains(got, "with spaces") {

@@ -88,7 +88,7 @@ func classify(err error) error {
 	case errors.As(err, &busy):
 		return &museError{status: http.StatusServiceUnavailable, code: "media_service_busy", message: "Muse 媒体生成服务暂时繁忙，请稍后重试", requestScoped: true}
 	case errors.As(err, &textOnly):
-		return &museError{status: http.StatusUnprocessableEntity, code: "no_media_generated", message: "Muse 没有生成文件，回复：" + truncate(textOnly.Text, 300), requestScoped: true, cause: err}
+		return &museError{status: http.StatusUnprocessableEntity, code: "no_media_generated", message: "Muse 没有生成文件，回复：" + truncate(textOnly.Text, 300), requestScoped: true}
 	case errors.Is(err, errLoggedOut):
 		return &museError{status: http.StatusUnauthorized, code: "invalid_credential", message: "Muse 网页未登录，需核验会话", cause: err}
 	case errors.Is(err, errQuotaExhausted):

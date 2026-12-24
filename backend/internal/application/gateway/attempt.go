@@ -351,14 +351,23 @@ func (r *failureAttemptRecorder) append(attempt audit.Attempt) {
 
 // captureBody 在单次和单请求预算内保留可读的脱敏正文片段。
 func (r *failureAttemptRecorder) captureBody(body []byte, alreadyTruncated bool) ([]byte, bool) {
+	result, truncated := diagnosticBody(body, alreadyTruncated, min(diagnosticBodyLimit, r.remainingBodyBudget))
+	r.remainingBodyBudget -= len(result)
+	return result, truncated
+}
+
+func diagnosticBody(body []byte, alreadyTruncated bool, limit int) ([]byte, bool) {
 	if len(body) == 0 {
 		return nil, alreadyTruncated
+	}
+	if alreadyTruncated && !utf8.Valid(body) {
+		// A bounded read can split the last UTF-8 rune.
+		body = bytes.TrimRightFunc(body, func(r rune) bool { return r == utf8.RuneError })
 	}
 	if !utf8.Valid(body) {
 		return nil, true
 	}
 	body = redactSensitiveDiagnosticJSON(body)
-	limit := min(diagnosticBodyLimit, r.remainingBodyBudget)
 	if limit <= 0 {
 		return nil, true
 	}
@@ -367,14 +376,15 @@ func (r *failureAttemptRecorder) captureBody(body []byte, alreadyTruncated bool)
 		body = body[:limit]
 	}
 	result := []byte(diagnosticpkg.Text(string(body), limit))
-	r.remainingBodyBudget -= len(result)
 	return result, truncated
 }
 
 // redactSensitiveDiagnosticJSON 递归替换诊断 JSON 中的密文与 opaque 会话状态。
 func redactSensitiveDiagnosticJSON(body []byte) []byte {
 	var payload any
-	if json.Unmarshal(body, &payload) != nil || !redactSensitiveDiagnosticValue(payload) {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber() // Preserve exact upstream request IDs during redaction.
+	if decoder.Decode(&payload) != nil || !redactSensitiveDiagnosticValue(payload) || !json.Valid(body) {
 		return body
 	}
 	redacted, err := json.Marshal(payload)

@@ -382,6 +382,10 @@ Adobe is a media-only Provider: image generation and editing (Nano Banana, GPT I
 
 Both generations of IDs use the same web agent. The shorthand IDs `muse-image-2` and `muse-video-2` resolve to the corresponding 2.0 routes.
 
+If a video submission returns 502, 503 or 504 in protocol mode, the gateway checks the original thread without resubmitting. A progress message does not end the wait for the video. Search **System logs** by job ID for `video_upstream_error` or open the **Request audit** by request ID. Recovered failures are recorded too.
+
+For each `attempt`, join the redacted `upstream_body` fields in ascending `body_part` order starting at 1. The last part has `body_more=false`. Incomplete reads or responses exceeding the 1 MiB log limit set `body_truncated=true`. The request audit retains up to 64 KiB per attempt and 256 KiB per request.
+
 All Muse routes spend one weekly usage window. Both modes sync weekly usage, reset time and the remaining extra tokens. Each account keeps a fixed desktop Chrome identity and a US timezone; the login cookie is renewed a day before it lapses, and a suspended cloud VM is woken at renewal. Setup and limits are described in [PROVIDERS.md](./PROVIDERS.md) (Chinese).
 
 Public names normally omit the Provider. Internally, routes use `Build/`, `Web/`, `Console/`, `chatgpt/`, `adobe/`, or `muse/`; qualified names can pin a request to one source.

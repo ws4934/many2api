@@ -76,7 +76,20 @@ func (w *logWriter) Write(data []byte) (int, error) {
 	delete(raw, "time")
 	delete(raw, "level")
 	delete(raw, "msg")
-	entry.Fields = boundedFields(raw)
+	// The gateway has already removed request data and credentials. Keep
+	// the error response separate from the 2 KiB metadata field limit.
+	if message == "video_upstream_error" {
+		body := stringField(raw, "upstream_body")
+		delete(raw, "upstream_body")
+		entry.Fields = boundedFields(raw)
+		const maxBody = 64 << 10
+		entry.Fields["upstream_body"] = diagnostic.Text(body, maxBody)
+		if len(body) > maxBody {
+			entry.Fields["body_truncated"] = true
+		}
+	} else {
+		entry.Fields = boundedFields(raw)
+	}
 	w.sink.Enqueue(entry)
 	return len(data), nil
 }

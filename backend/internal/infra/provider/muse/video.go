@@ -171,6 +171,7 @@ func (a *Adapter) runVideo(ctx context.Context, request provider.VideoRequest) (
 	if err != nil {
 		err = classify(err)
 		var limit *videoQuotaError
+		var failure *museError
 		rejected := checkpoint.Thread == "" && (errors.Is(err, errPromptRejected) ||
 			request.SaveCheckpoint != nil && errors.As(err, &limit) && limit.SafeToResubmit())
 		switch {
@@ -183,9 +184,9 @@ func (a *Adapter) runVideo(ctx context.Context, request provider.VideoRequest) (
 				}
 			}
 			return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStageCreate, 0, err)
-		case job.Thread == "":
-			// Sent but the thread is unknown: it cannot be resumed and must
-			// not be sent again. The checkpoint stays "submitting".
+		case job.Thread == "" || errors.As(err, &failure) && failure.code == "submission_uncertain":
+			// A locally generated thread ID alone does not prove acceptance.
+			// Keep the checkpoint and never automatically resend.
 			return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStageSubmitted, 0, err)
 		}
 		return provider.VideoResult{}, provider.WrapVideoStage(provider.VideoStagePoll, 0, err)

@@ -141,6 +141,7 @@ func uploadFile(ctx context.Context, conn *hatch.Conn, path string, data []byte)
 			return err
 		}
 		if err := protocolStatus(resp.Status, "", resp.Body); err != nil {
+			recordHatchFailure(ctx, "video_upload", http.MethodPost, "/fs/write", resp.Status, resp.Headers, resp.Body, false)
 			return err
 		}
 	}

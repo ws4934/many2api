@@ -27,6 +27,7 @@ type protocolReply struct {
 	active, done, completed bool
 	media                   []mediaRef
 	denial                  error
+	failureEvent            map[string]any
 	eventCount              int
 }
 
@@ -86,11 +87,11 @@ func readReply(data []byte, messageID string, kind mediaKind) (protocolReply, bo
 				text += " " + asText(data["text"])
 			}
 			if err := mediaLimitError(kind, text, false); err != nil {
-				reply.denial = err
+				reply.denial, reply.failureEvent = err, ev
 			} else if reply.denial == nil && name == "delta.presentation" && strings.HasPrefix(str(payload, "id"), "quota-notice-") &&
 				protocolQuota.MatchString(text) && !quotaRecovered.MatchString(text) &&
 				mediaLimitError(mediaVideo, text, false) == nil && mediaLimitError(mediaImage, text, false) == nil {
-				reply.denial = errQuotaExhausted
+				reply.denial, reply.failureEvent = errQuotaExhausted, ev
 			}
 		}
 		switch name {
@@ -108,6 +109,7 @@ func readReply(data []byte, messageID string, kind mediaKind) (protocolReply, bo
 			if reply.denial != nil {
 				return reply, true, reply.denial
 			}
+			reply.failureEvent = ev
 			failure := &museError{status: http.StatusBadGateway, code: "turn_failed", message: "Muse 生成失败，回复不完整", requestScoped: true}
 			if name != "turn.failed" {
 				failure.code = "turn_cancelled"
@@ -150,7 +152,7 @@ func readReply(data []byte, messageID string, kind mediaKind) (protocolReply, bo
 	return reply, true, nil
 }
 
-func (e protocolEngine) follow(ctx context.Context, conn *hatch.Conn, thread, messageID string, job mediaJob, onText func(string) error) (string, mediaFile, error) {
+func (e protocolEngine) follow(ctx context.Context, conn *hatch.Conn, thread string, receipt protocolReceipt, job mediaJob, onText func(string) error) (string, mediaFile, error) {
 	limit := 60
 	path := func() string {
 		return fmt.Sprintf("/chat/history?limit=%d&session_id=%s", limit, url.QueryEscape(thread))
@@ -159,6 +161,13 @@ func (e protocolEngine) follow(ctx context.Context, conn *hatch.Conn, thread, me
 	var last []byte
 	var reply protocolReply
 	var seen, delivered bool
+	unconfirmed := func(err error) error {
+		if delivered || receipt.gatewayStatus == 0 || ctx.Err() != nil {
+			return err
+		}
+		return &museError{status: receipt.gatewayStatus, code: "submission_uncertain", requestScoped: true,
+			message: fmt.Sprintf("Muse 视频提交返回 HTTP %d，未能从原会话确认是否接单，已停止自动重发", receipt.gatewayStatus)}
+	}
 	var nextApproval, changed time.Time
 	var textWait mediaTextWait
 	if job.Kind != "" && len(job.InputDigests) == 0 {
@@ -174,10 +183,26 @@ func (e protocolEngine) follow(ctx context.Context, conn *hatch.Conn, thread, me
 		poll, cancel := context.WithTimeout(ctx, 20*time.Second)
 		resp, err := conn.Do(poll, hatch.Request{Method: http.MethodGet, Path: path()})
 		cancel()
+		if err == nil {
+			err = protocolStatus(resp.Status, job.Kind, resp.Body)
+			if err != nil {
+				recordHatchFailure(ctx, "video_history", http.MethodGet, "/chat/history", resp.Status, resp.Headers, resp.Body, false)
+			}
+			// A new thread may not be visible yet after a lost submission
+			// acknowledgement. Only retry reads, never the original POST.
+			var upstream *protocolHTTPError
+			missing := !delivered && receipt.gatewayStatus != 0 && errors.As(err, &upstream) && upstream.status == http.StatusNotFound
+			if err != nil && !missing && !(job.Kind == mediaVideo && transientGateway(err)) {
+				return "", mediaFile{}, err
+			}
+		}
 		if err != nil {
 			failures++
 			if !conn.Alive() || failures >= 4 || ctx.Err() != nil {
-				return "", mediaFile{}, err
+				if transientGateway(err) {
+					err = fmt.Errorf("查询视频会话失败：%w", err)
+				}
+				return "", mediaFile{}, unconfirmed(err)
 			}
 			if err := sleep(ctx, time.Second); err != nil {
 				return "", mediaFile{}, err
@@ -185,13 +210,11 @@ func (e protocolEngine) follow(ctx context.Context, conn *hatch.Conn, thread, me
 			continue
 		}
 		failures = 0
-		if err := protocolStatus(resp.Status, job.Kind, resp.Body); err != nil {
-			return "", mediaFile{}, err
-		}
 		if last == nil || !bytes.Equal(resp.Body, last) {
 			prev := reply
-			reply, seen, err = readReply(resp.Body, messageID, job.Kind)
+			reply, seen, err = readReply(resp.Body, receipt.MessageID, job.Kind)
 			if err != nil {
+				reply.recordFailure(ctx, resp)
 				return "", mediaFile{}, err
 			}
 			// Long-running tools can push the user event out of the window.
@@ -223,7 +246,7 @@ func (e protocolEngine) follow(ctx context.Context, conn *hatch.Conn, thread, me
 		switch {
 		case !seen:
 			if !delivered && time.Since(start) > time.Minute {
-				return "", mediaFile{}, errNotDelivered
+				return "", mediaFile{}, unconfirmed(errNotDelivered)
 			}
 		case job.Kind == "":
 			if reply.text != "" && !reply.active && (reply.done || quiet >= 2*time.Second) {
@@ -250,23 +273,14 @@ func (e protocolEngine) follow(ctx context.Context, conn *hatch.Conn, thread, me
 				}
 				// An uploaded original is not a delivered result.
 				if reply.denial != nil {
+					reply.recordFailure(ctx, resp)
 					return "", mediaFile{}, reply.denial
 				}
 			}
 		default:
-			grace := 45 * time.Second
-			if job.Kind == mediaVideo {
-				grace = 90 * time.Second
-			}
-			// A completed assistant message can precede the actual artifact by a minute.
-			if reply.done && !reply.active && (reply.completed || quiet >= grace || mediaFailureText.MatchString(reply.text) || mediaLimitError(job.Kind, reply.text, false) != nil) {
-				state := mediaState{chatState: chatState{MD: reply.text}}
-				if err := textWait.failure(ctx, state, time.Now(), job, true); err != nil {
-					return "", mediaFile{}, err
-				}
-				if (reply.text == "" || reply.completed) && quiet >= grace {
-					return "", mediaFile{}, errors.New("Muse 会话已结束但未返回媒体文件")
-				}
+			if err := textWait.protocolFailure(ctx, job, reply, changed, time.Now()); err != nil {
+				reply.recordFailure(ctx, resp)
+				return "", mediaFile{}, err
 			}
 		}
 		delay := 350 * time.Millisecond
@@ -277,6 +291,33 @@ func (e protocolEngine) follow(ctx context.Context, conn *hatch.Conn, thread, me
 			return "", mediaFile{}, err
 		}
 	}
+}
+
+// The assistant can finish its message (even its turn) before an asynchronous
+// render attaches the video. A start notice is not a final delivery report.
+func (w *mediaTextWait) protocolFailure(ctx context.Context, job mediaJob, reply protocolReply, changed, now time.Time) error {
+	if !reply.done || reply.active {
+		return nil
+	}
+	grace := 45 * time.Second
+	if job.Kind == mediaVideo {
+		grace = 90 * time.Second
+	}
+	quiet := now.Sub(changed)
+	if !reply.completed && quiet < grace && !mediaFailureText.MatchString(reply.text) && mediaLimitError(job.Kind, reply.text, false) == nil {
+		return nil
+	}
+	state := mediaState{chatState: chatState{MD: reply.text}}
+	if err := w.failure(ctx, state, now, job, true); err != nil {
+		return err
+	}
+	if job.Kind == mediaVideo && mediaInProgress(reply.text) {
+		return nil
+	}
+	if (reply.text == "" || reply.completed) && quiet >= grace {
+		return errors.New("Muse 会话已结束但未返回媒体文件")
+	}
+	return nil
 }
 
 // Download the first non-input artifact. An all-echo response is provisional:

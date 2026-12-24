@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -152,6 +153,45 @@ func parseUpstreamStatusFromMessage(message string) int {
 		}
 	}
 	return 0
+}
+
+// Record each exchange before a retry or error translation loses its body.
+// Never derive these diagnostics from the public job error (a short summary).
+func (s *Service) videoDiagnostics(recorder *failureAttemptRecorder, origin media.Origin) provider.VideoDiagnostics {
+	logger := s.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return func(stage, method, path string, response provider.DiagnosticResponse) {
+		status := response.StatusCode
+		headers := sanitizeDiagnosticHeaders(response.Header)
+		path = sanitizeRequestPath(path)
+		// Keep an individual system log useful even after other exchanges
+		// consumed the per-request audit budget.
+		body, truncated := diagnosticBody(response.Body, response.BodyTruncated, provider.MaxVideoDiagnosticBytes)
+		detail := string(body)
+		auditBody := diagnosticpkg.Truncate(detail, min(diagnosticBodyLimit, recorder.remainingBodyBudget))
+		recorder.remainingBodyBudget -= len(auditBody)
+		recorder.append(audit.Attempt{
+			Source: audit.AttemptSourceUpstreamHTTP, Stage: stage, StartedAt: time.Now().UTC(),
+			AccountID: auditAccountID(origin.AccountID), AccountName: origin.AccountName,
+			Method: method, RequestPath: path, UpstreamStatusCode: &status, UpstreamStatus: http.StatusText(status),
+			ResponseHeaders: headers, ResponseBody: []byte(auditBody), ResponseBodyTruncated: truncated || len(auditBody) < len(body),
+		})
+		// Redact before splitting: secrets can span a log entry boundary.
+		for part := 1; ; part++ {
+			chunk := diagnosticpkg.Truncate(detail, diagnosticBodyLimit)
+			detail = detail[len(chunk):]
+			logger.Warn("video_upstream_error", "provider", origin.Provider, "account_id", origin.AccountID,
+				"job_id", origin.JobID, "request_id", origin.RequestID, "model", origin.UpstreamModel,
+				"attempt", len(recorder.attempts), "stage", stage, "method", method, "path", path,
+				"upstream_status", status, "upstream_headers", headers, "upstream_body", chunk,
+				"body_part", part, "body_more", detail != "", "body_truncated", truncated)
+			if detail == "" {
+				break
+			}
+		}
+	}
 }
 
 func captureVideoAttempt(recorder *failureAttemptRecorder, credential account.Credential, startedAt time.Time, err error) {

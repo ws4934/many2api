@@ -12,7 +12,7 @@ var (
 	keyNormalizer        = strings.NewReplacer("_", "", "-", "", ".", "", " ", "")
 	authorizationPattern = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`)
 	cookiePattern        = regexp.MustCompile(`(?i)\b(cookie|set-cookie)\b\s*[:=]\s*[^\r\n]+`)
-	secretPattern        = regexp.MustCompile(`(?i)(["']?(?:authorization|proxy-authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|sso(?:-rw)?|workos[_-]?(?:session|id)|password|client[_-]?secret|cf_clearance|hatch_(?:sess|gw|vml|native_auth_device))["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\"'\s,;}]+)`)
+	secretPattern        = regexp.MustCompile(`(?i)(["']?(?:authorization|proxy-authorization|x-api-key|api[_-]?key|data[_-]?base64|\bprompt|session[_-]?id|(?:auth|notary|csrf)[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|token|sso(?:-rw)?|workos[_-]?(?:session|id)|password|client[_-]?secret|cf_clearance|hatch_(?:sess|gw|vml|native_auth_device))["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\"'\s,;}]+)`)
 	opaqueFieldPattern   = regexp.MustCompile(`(?i)(["'](?:encrypted[_-]?content|compaction[_-]?(?:blob|state)|opaque[_-]?(?:state|data))["']\s*[:=]\s*["'])((?:\\.|[^"'\\])*)(["']|$)`)
 	urlPattern           = regexp.MustCompile(`(?i)(?:https?|postgres(?:ql)?|redis(?:s)?)://[^\s"'<>]+`)
 	credentialPattern    = regexp.MustCompile(`\b(?:eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|(?:sk-|xai-|g2a_)[A-Za-z0-9_-]{16,})\b`)
@@ -75,7 +75,7 @@ func SensitiveKey(key string) bool {
 		}
 	}
 	switch key {
-	case "hatchsess", "hatchgw", "hatchvml", "hatchnativeauthdevice", "rotationtoken", "internaltoken", "token", "accesstoken", "refreshtoken", "idtoken", "apikey", "xapikey", "sso", "ssorw", "workossession", "workosid", "cfclearance", "credentials", "credential", "sessiontoken":
+	case "prompt", "requestbody", "csrftoken", "database64", "sessionid", "authtoken", "notarytoken", "hatchsess", "hatchgw", "hatchvml", "hatchnativeauthdevice", "rotationtoken", "internaltoken", "token", "accesstoken", "refreshtoken", "idtoken", "apikey", "xapikey", "sso", "ssorw", "workossession", "workosid", "cfclearance", "credentials", "credential", "sessiontoken":
 		return true
 	}
 	return false

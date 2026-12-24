@@ -209,6 +209,25 @@ func (r *Registry) VideoQuotaUnits(value account.Provider, mode string, options 
 	return 0, false
 }
 
+// MaxVideoDiagnosticBytes bounds a single upstream error before splitting it
+// into system log entries. The request audit retains its own 64 KiB limit.
+const MaxVideoDiagnosticBytes = 1 << 20
+
+// VideoDiagnostics receives failed upstream exchanges synchronously, including
+// ones recovered inside a video adapter. Never pass a request body or signed URL.
+type VideoDiagnostics func(stage, method, path string, response DiagnosticResponse)
+
+type videoDiagnosticsKey struct{}
+
+func WithVideoDiagnostics(ctx context.Context, record VideoDiagnostics) context.Context {
+	return context.WithValue(ctx, videoDiagnosticsKey{}, record)
+}
+
+func VideoDiagnosticsFrom(ctx context.Context) VideoDiagnostics {
+	record, _ := ctx.Value(videoDiagnosticsKey{}).(VideoDiagnostics)
+	return record
+}
+
 type VideoRequest struct {
 	Credential account.Credential
 	// Billing is used only to determine XAI eligibility in Build auto mode; nil means the account tier is unknown.
