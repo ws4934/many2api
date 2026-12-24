@@ -12,12 +12,15 @@ import (
 )
 
 type mockRoundTripper struct {
-	mu             sync.Mutex
-	flows          []string
-	bodies         map[string]string
-	invalidOTPOnce bool
-	otpValidations int
-	resendCalls    int
+	mu                 sync.Mutex
+	flows              []string
+	bodies             map[string]string
+	invalidOTPOnce     bool
+	otpValidations     int
+	resendCalls        int
+	existingLogin      bool
+	passwordlessCalls  int
+	loginContinueCalls int
 }
 
 func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -44,6 +47,14 @@ func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 	case req.URL.Host == "sentinel.openai.com" && req.URL.Path == "/backend-api/sentinel/frame.html":
 		response = `<html></html>`
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/create-account/password":
+		if m.existingLogin {
+			status = http.StatusFound
+			header.Set("Location", "https://auth.openai.com/log-in/password")
+			response = ``
+		} else {
+			response = `<html></html>`
+		}
+	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/log-in/password":
 		response = `<html></html>`
 	case req.URL.Host == "sentinel.openai.com" && req.URL.Path == "/backend-api/sentinel/req":
 		var input map[string]string
@@ -65,9 +76,17 @@ func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 		if m.invalidOTPOnce && m.otpValidations == 1 {
 			status = http.StatusBadRequest
 			response = `{"error":{"code":"wrong_email_otp_code"}}`
+		} else if m.existingLogin {
+			response = `{"continue_url":"https://chatgpt.com/api/auth/callback/openai?code=existing"}`
 		} else {
 			response = `{"continue_url":"https://auth.openai.com/about-you"}`
 		}
+	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/passwordless/send-otp":
+		m.passwordlessCalls++
+		response = `{}`
+	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/authorize/continue":
+		m.loginContinueCalls++
+		response = `{"continue_url":"https://auth.openai.com/log-in/password"}`
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/email-otp/resend":
 		m.resendCalls++
 		response = `{}`
@@ -204,5 +223,43 @@ func TestNormalizeAuthURLRejectsUnexpectedOrigins(t *testing.T) {
 	}
 	if got, err := normalizeAuthURL("https://chatgpt.com/api/auth/callback/openai?code=x"); err != nil || got != "https://chatgpt.com/api/auth/callback/openai?code=x" {
 		t.Fatalf("callback URL = %q, err=%v", got, err)
+	}
+}
+
+func TestRegisterExistingEmailRequiresLoginSwitch(t *testing.T) {
+	transport := &mockRoundTripper{existingLogin: true}
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Transport: transport, Jar: jar}
+	_, err := NewRegistrar().Register(context.Background(), Options{
+		Email: "test@example.com", Password: "Password123!", DeviceID: "device-123", Client: client,
+		WaitOTP: func(context.Context, int) (string, error) { return "123456", nil },
+	})
+	if err == nil || !strings.Contains(err.Error(), "已注册") {
+		t.Fatalf("expected already-registered error, got %v", err)
+	}
+	if transport.passwordlessCalls != 0 {
+		t.Fatalf("passwordless should not be called when login switch is off")
+	}
+}
+
+func TestRegisterExistingEmailLogsInWithOTP(t *testing.T) {
+	transport := &mockRoundTripper{existingLogin: true}
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Transport: transport, Jar: jar}
+	result, err := NewRegistrar().Register(context.Background(), Options{
+		Email: "test@example.com", Password: "Password123!", DeviceID: "device-123", Client: client, LoginExisting: true,
+		WaitOTP: func(context.Context, int) (string, error) { return "123456", nil },
+	})
+	if err != nil {
+		t.Fatalf("Register existing login: %v", err)
+	}
+	if !result.LoggedInExisting || result.AccessToken == "" {
+		t.Fatalf("expected logged-in existing result, got %+v", result)
+	}
+	if transport.passwordlessCalls != 1 {
+		t.Fatalf("passwordlessCalls = %d, want 1", transport.passwordlessCalls)
+	}
+	if transport.otpValidations != 1 {
+		t.Fatalf("otpValidations = %d, want 1", transport.otpValidations)
 	}
 }

@@ -34,6 +34,7 @@ export type ChatGPTRegistrationInput = {
   domain?: string;
   mailbox?: string;
   proxyProfileId?: string;
+  loginExisting?: boolean;
   firstName?: string;
   lastName?: string;
   birthDate?: string;
@@ -63,6 +64,7 @@ export type ChatGPTAutoReplenishSettings = {
   emailProvider: string;
   proxyProfileId?: string;
   domain?: string;
+  loginExisting?: boolean;
 };
 
 export type ChatGPTAutoReplenishStatus = {
@@ -166,6 +168,7 @@ const autoSettingsShape = {
   emailProvider: isString,
   proxyProfileId: isOptional(isString),
   domain: isOptional(isString),
+  loginExisting: isOptional(isBoolean),
 };
 
 export function getChatGPTAutoReplenish(): Promise<ChatGPTAutoReplenishStatus> {

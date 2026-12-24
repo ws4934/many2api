@@ -584,6 +584,7 @@ func chatgptRegistrationConfig(cfg config.Config) chatgptregapp.Config {
 		AutoReplenish: c.AutoReplenish, AutoReplenishTarget: c.AutoReplenishTarget, AutoReplenishBatchSize: c.AutoReplenishBatchSize,
 		AutoReplenishInterval: c.AutoReplenishInterval.Value(), AutoReplenishEmailProvider: c.AutoReplenishEmailProvider,
 		AutoReplenishProxyProfileID: c.AutoReplenishProxyProfileID, AutoReplenishDomain: c.AutoReplenishDomain,
+		AutoReplenishLoginExisting: c.AutoReplenishLoginExisting,
 	}
 }
 

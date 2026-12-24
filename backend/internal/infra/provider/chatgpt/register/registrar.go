@@ -2,6 +2,7 @@ package register
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -26,30 +27,32 @@ import (
 // must carry the task's cookie jar and proxy transport; this package never
 // creates a direct fallback when a proxy is configured.
 type Options struct {
-	Email     string
-	Password  string
-	FirstName string
-	LastName  string
-	BirthDate string
-	DeviceID  string
-	Client    *http.Client
-	OnStep    func(string)
-	WaitOTP   func(context.Context, int) (string, error)
-	ResendOTP func(context.Context) error
+	Email         string
+	Password      string
+	FirstName     string
+	LastName      string
+	BirthDate     string
+	DeviceID      string
+	Client        *http.Client
+	OnStep        func(string)
+	WaitOTP       func(context.Context, int) (string, error)
+	ResendOTP     func(context.Context) error
+	LoginExisting bool
 }
 
 type Result struct {
-	Email        string
-	Password     string
-	AccessToken  string
-	RefreshToken string
-	IDToken      string
-	UserID       string
-	TeamID       string
-	Plan         string
-	ExpiresAt    time.Time
-	SessionJSON  map[string]any
-	Cookies      []*http.Cookie
+	Email            string
+	Password         string
+	AccessToken      string
+	RefreshToken     string
+	IDToken          string
+	UserID           string
+	TeamID           string
+	Plan             string
+	ExpiresAt        time.Time
+	SessionJSON      map[string]any
+	Cookies          []*http.Cookie
+	LoggedInExisting bool
 }
 
 const (
@@ -202,98 +205,164 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 	if err != nil {
 		return Result{}, err
 	}
-	if err := w.navigateCreateAccountPassword(ctx, authorizeFinalURL); err != nil {
-		return Result{}, err
-	}
-	w.step("提交注册邮箱和密码")
-	registerPayload, err := w.registerUser(ctx)
-	if err != nil {
-		return Result{}, err
-	}
-	continueURL, err := stepURL(registerPayload)
-	if err != nil {
-		return Result{}, err
-	}
-	w.step("发送邮箱验证码")
-	if err := w.sendOTP(ctx, continueURL); err != nil {
-		return Result{}, err
-	}
-	if opts.WaitOTP == nil {
-		return Result{}, errors.New("registration requires an OTP provider")
-	}
+	kind := landingKindFromURL(authorizeFinalURL)
+	existingLogin := false
 	var otpPayload map[string]any
-	for attempt := 0; attempt < 3; attempt++ {
-		if attempt > 0 {
-			w.step("重新发送邮箱验证码")
-			if err := w.resendOTP(ctx); err != nil {
-				return Result{}, err
-			}
-		}
-		w.step("等待邮箱验证码")
-		code, waitErr := opts.WaitOTP(ctx, attempt)
-		if waitErr != nil {
-			if ctx.Err() == nil && attempt < 2 && isOTPTimeoutError(waitErr) {
-				continue
-			}
-			return Result{}, waitErr
-		}
-		code = strings.TrimSpace(code)
-		if code == "" {
-			return Result{}, errors.New("email verification code is empty")
-		}
-		w.step("校验邮箱验证码")
-		otpPayload, err = w.validateOTP(ctx, code)
-		if err == nil {
-			break
-		}
-		var invalid *otpInvalidError
-		if !errors.As(err, &invalid) || attempt == 2 {
-			return Result{}, err
-		}
-	}
-	if otpPayload == nil {
-		return Result{}, errors.New("email verification was not completed")
-	}
-	nextURL, err := stepURL(otpPayload)
-	if err != nil {
-		return Result{}, err
-	}
+	nextURL := ""
+	pageType := ""
 	callbackReferer := registerAuthBase + "/email-verification"
-	// Some accounts go straight from OTP to the OAuth callback; most go to
-	// about-you first. Follow the server-provided landing page rather than
-	// assuming a profile form is always required.
-	if nextURL == "" || strings.Contains(strings.ToLower(nextURL), "about-you") {
-		callbackReferer = registerAuthBase + "/about-you"
-		w.step("填写账号资料")
-		if err := w.navigateAboutYou(ctx, nextURL); err != nil {
-			return Result{}, err
-		}
-		createPayload, err := w.createAccount(ctx)
-		if err != nil {
-			var disallowed *registrationDisallowedError
-			if !errors.As(err, &disallowed) {
+
+	if kind == "new" || kind == "unknown" {
+		finalURL, navErr := w.navigateCreateAccountPassword(ctx, authorizeFinalURL)
+		if navErr != nil {
+			landedKind := landingKindFromURL(finalURL)
+			if opts.LoginExisting && isExistingLoginKind(landedKind) {
+				kind = landedKind
+			} else if isExistingLoginKind(landedKind) {
+				return Result{}, fmt.Errorf("该邮箱已注册，未开启“已注册邮箱登录”开关，停止注册")
+			} else {
+				return Result{}, navErr
+			}
+		} else {
+			w.step("提交注册邮箱和密码")
+			registerPayload, registerErr := w.registerUser(ctx)
+			if registerErr != nil {
+				return Result{}, registerErr
+			}
+			continueURL, stepErr := stepURL(registerPayload)
+			if stepErr != nil {
+				return Result{}, stepErr
+			}
+			w.step("发送邮箱验证码")
+			if sendErr := w.sendOTP(ctx, continueURL); sendErr != nil {
+				return Result{}, sendErr
+			}
+			otpPayload, err = w.collectAndValidateOTP(ctx, false)
+			if err != nil {
 				return Result{}, err
+			}
+		}
+	}
+
+	if otpPayload == nil {
+		if !isExistingLoginKind(kind) {
+			return Result{}, fmt.Errorf("无法识别的认证落点: %s", authorizeFinalURL)
+		}
+		if !opts.LoginExisting {
+			return Result{}, fmt.Errorf("该邮箱已注册，未开启“已注册邮箱登录”开关，停止注册")
+		}
+		existingLogin = true
+		w.step("检测已有账号登录状态")
+		loginNextURL, loginPageType, needOTP, otpSent, loginErr := w.prepareExistingLogin(ctx, kind, authorizeFinalURL)
+		if loginErr != nil {
+			return Result{}, loginErr
+		}
+		nextURL, pageType = loginNextURL, loginPageType
+		if needOTP {
+			if !otpSent {
+				w.step("发送邮箱验证码")
+				if sendErr := w.resendOTPExisting(ctx); sendErr != nil {
+					return Result{}, sendErr
+				}
+			}
+			otpPayload, err = w.collectAndValidateOTP(ctx, true)
+			if err != nil {
+				return Result{}, err
+			}
+		}
+	}
+
+	if existingLogin {
+		if otpPayload != nil {
+			nextURL, err = stepURL(otpPayload)
+			if err != nil {
+				return Result{}, err
+			}
+			pageType = pageTypeFromPayload(otpPayload)
+		}
+		nextKind := landingKindFromURL(nextURL)
+		if pageType == "mfa_challenge" || pageType == "add_phone" || nextKind == "mfa_challenge" || nextKind == "add_phone" {
+			return Result{}, fmt.Errorf("该邮箱对应账号需要额外验证（%s），当前纯协议登录暂不支持", cmp.Or(pageType, nextKind))
+		}
+		needsAboutYou := pageType == "about_you" || pageType == "about-you" || nextKind == "about_you" || strings.Contains(strings.ToLower(nextURL), "about-you")
+		if !needsAboutYou && nextURL == "" {
+			if pageType == "external_url" {
+				return Result{}, errors.New("已有账号登录响应缺少可跟随 URL")
 			}
 			recovered, recoverErr := w.reauthorizeRegistrationSession(ctx)
 			if recoverErr != nil {
 				return Result{}, recoverErr
 			}
 			nextURL = recovered
-		} else if u, stepErr := stepURL(createPayload); stepErr != nil {
-			return Result{}, stepErr
-		} else if u != "" {
-			nextURL = u
 		}
-	}
-	if nextURL == "" {
-		if workspaceID := w.workspaceID("", registerAuthBase+"/about-you"); workspaceID != "" {
-			if selected, selectErr := w.selectWorkspace(ctx, registerAuthBase+"/about-you", ""); selectErr == nil && selected != "" {
-				nextURL = selected
+		if needsAboutYou {
+			callbackReferer = registerAuthBase + "/about-you"
+			w.step("填写账号资料")
+			if err := w.navigateAboutYou(ctx, nextURL); err != nil {
+				return Result{}, err
+			}
+			createPayload, createErr := w.createAccount(ctx)
+			if createErr != nil {
+				var disallowed *registrationDisallowedError
+				if !errors.As(createErr, &disallowed) {
+					return Result{}, createErr
+				}
+				recovered, recoverErr := w.reauthorizeRegistrationSession(ctx)
+				if recoverErr != nil {
+					return Result{}, recoverErr
+				}
+				nextURL = recovered
+			} else if u, stepErr := stepURL(createPayload); stepErr != nil {
+				return Result{}, stepErr
+			} else if u != "" {
+				nextURL = u
 			}
 		}
-	}
-	if nextURL == "" {
-		nextURL = registerAuthBase + "/sign-in-with-chatgpt/codex/consent"
+		if nextURL == "" {
+			nextURL = registerAuthBase + "/sign-in-with-chatgpt/codex/consent"
+		}
+	} else {
+		nextURL, err = stepURL(otpPayload)
+		if err != nil {
+			return Result{}, err
+		}
+		callbackReferer = registerAuthBase + "/email-verification"
+		// Some accounts go straight from OTP to the OAuth callback; most go to
+		// about-you first. Follow the server-provided landing page rather than
+		// assuming a profile form is always required.
+		if nextURL == "" || strings.Contains(strings.ToLower(nextURL), "about-you") {
+			callbackReferer = registerAuthBase + "/about-you"
+			w.step("填写账号资料")
+			if err := w.navigateAboutYou(ctx, nextURL); err != nil {
+				return Result{}, err
+			}
+			createPayload, createErr := w.createAccount(ctx)
+			if createErr != nil {
+				var disallowed *registrationDisallowedError
+				if !errors.As(createErr, &disallowed) {
+					return Result{}, createErr
+				}
+				recovered, recoverErr := w.reauthorizeRegistrationSession(ctx)
+				if recoverErr != nil {
+					return Result{}, recoverErr
+				}
+				nextURL = recovered
+			} else if u, stepErr := stepURL(createPayload); stepErr != nil {
+				return Result{}, stepErr
+			} else if u != "" {
+				nextURL = u
+			}
+		}
+		if nextURL == "" {
+			if workspaceID := w.workspaceID("", registerAuthBase+"/about-you"); workspaceID != "" {
+				if selected, selectErr := w.selectWorkspace(ctx, registerAuthBase+"/about-you", ""); selectErr == nil && selected != "" {
+					nextURL = selected
+				}
+			}
+		}
+		if nextURL == "" {
+			nextURL = registerAuthBase + "/sign-in-with-chatgpt/codex/consent"
+		}
 	}
 	w.step("完成登录回调")
 	finalURL, err := w.followCallback(ctx, nextURL, callbackReferer)
@@ -327,7 +396,7 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 	result := Result{
 		Email: opts.Email, Password: opts.Password, AccessToken: accessToken,
 		UserID: cleanString(user["id"]), TeamID: cleanString(account["id"]), Plan: cleanString(account["planType"]),
-		SessionJSON: session,
+		SessionJSON: session, LoggedInExisting: existingLogin,
 	}
 	result.ExpiresAt = tokenExpiry(accessToken)
 	if sessionToken := cleanString(session["sessionToken"]); sessionToken != "" {
@@ -484,9 +553,55 @@ func (w *worker) directAuthorize(ctx context.Context) (string, error) {
 	return finalURL, nil
 }
 
-func (w *worker) navigateCreateAccountPassword(ctx context.Context, currentURL string) error {
+func (w *worker) collectAndValidateOTP(ctx context.Context, existing bool) (map[string]any, error) {
+	if w.opts.WaitOTP == nil {
+		return nil, errors.New("registration requires an OTP provider")
+	}
+	var otpPayload map[string]any
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			w.step("重新发送邮箱验证码")
+			if existing {
+				err = w.resendOTPExisting(ctx)
+			} else {
+				err = w.resendOTP(ctx)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		w.step("等待邮箱验证码")
+		code, waitErr := w.opts.WaitOTP(ctx, attempt)
+		if waitErr != nil {
+			if ctx.Err() == nil && attempt < 2 && isOTPTimeoutError(waitErr) {
+				continue
+			}
+			return nil, waitErr
+		}
+		code = strings.TrimSpace(code)
+		if code == "" {
+			return nil, errors.New("email verification code is empty")
+		}
+		w.step("校验邮箱验证码")
+		otpPayload, err = w.validateOTP(ctx, code)
+		if err == nil {
+			return otpPayload, nil
+		}
+		var invalid *otpInvalidError
+		if !errors.As(err, &invalid) || attempt == 2 {
+			return nil, err
+		}
+	}
+	if otpPayload == nil {
+		return nil, errors.New("email verification was not completed")
+	}
+	return otpPayload, nil
+}
+
+func (w *worker) navigateCreateAccountPassword(ctx context.Context, currentURL string) (string, error) {
 	if parsed, err := url.Parse(currentURL); err == nil && strings.EqualFold(parsed.Hostname(), "auth.openai.com") && strings.TrimSuffix(parsed.Path, "/") == "/create-account/password" {
-		return nil
+		return currentURL, nil
 	}
 	target := registerAuthBase + "/create-account/password"
 	referer := registerAuthBase + "/"
@@ -498,16 +613,196 @@ func (w *worker) navigateCreateAccountPassword(ctx context.Context, currentURL s
 	headers["Sec-Fetch-User"] = "?1"
 	status, payload, _, finalURL, err := w.request(ctx, http.MethodGet, target, nil, headers, true)
 	if err != nil {
-		return err
+		return finalURL, err
 	}
 	if status != http.StatusOK {
-		return fmt.Errorf("create-account/password HTTP %d: %s", status, responseError(payload))
+		return finalURL, fmt.Errorf("create-account/password HTTP %d: %s", status, responseError(payload))
 	}
 	if parsed, parseErr := url.Parse(finalURL); parseErr != nil || !strings.EqualFold(parsed.Hostname(), "auth.openai.com") || strings.TrimSuffix(parsed.Path, "/") != "/create-account/password" {
-		return fmt.Errorf("无法进入注册密码页，最终落点: %s", finalURL)
+		return finalURL, fmt.Errorf("无法进入注册密码页，最终落点: %s", finalURL)
 	}
 	w.rotateDocumentNavigationID()
+	return finalURL, nil
+}
+
+func landingKindFromURL(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Hostname() == "" {
+		return "unknown"
+	}
+	host := strings.ToLower(parsed.Hostname())
+	path := strings.TrimSuffix(parsed.Path, "/")
+	if path == "" {
+		path = "/"
+	}
+	if host == "chatgpt.com" {
+		if path == "/" || path == "/api/auth/callback/openai" {
+			return "external_url"
+		}
+		return "unknown"
+	}
+	if host != "auth.openai.com" {
+		return "unknown"
+	}
+	switch {
+	case path == "/log-in/password":
+		return "login_password"
+	case path == "/log-in":
+		return "login"
+	case path == "/about-you":
+		return "about_you"
+	case path == "/add-phone":
+		return "add_phone"
+	case strings.HasPrefix(path, "/mfa-challenge/"):
+		return "mfa_challenge"
+	case path == "/create-account" || path == "/create-account/password" || path == "/email-verification":
+		return "new"
+	case path == "/authorize/continue" || path == "/workspace" || path == "/consent" || path == "/choose-an-account" || strings.HasPrefix(path, "/workspace/") || strings.HasPrefix(path, "/consent/") || strings.HasPrefix(path, "/sign-in-with-chatgpt/"):
+		return "external_url"
+	default:
+		return "unknown"
+	}
+}
+
+func pageTypeFromPayload(payload map[string]any) string {
+	page, _ := payload["page"].(map[string]any)
+	return cleanString(page["type"])
+}
+
+func emailVerificationModeFromPayload(payload map[string]any) string {
+	page, _ := payload["page"].(map[string]any)
+	body, _ := page["payload"].(map[string]any)
+	return cleanString(body["email_verification_mode"])
+}
+
+func isExistingLoginKind(kind string) bool {
+	switch kind {
+	case "login", "login_password", "existing_otp", "about_you", "external_url", "mfa_challenge", "add_phone":
+		return true
+	}
+	return false
+}
+
+func (w *worker) authSentinelHeaders(ctx context.Context, referer, flow string) (map[string]string, error) {
+	if err := w.ensureSentinelFrame(ctx, false); err != nil {
+		return nil, err
+	}
+	headers := w.jsonHeaders(referer)
+	delete(headers, "Origin")
+	sentinel, err := buildAuthSentinel(ctx, w.client, w.device, flow, w.topSID, w.hw, w.opts.OnStep)
+	if err != nil {
+		return nil, err
+	}
+	headers["openai-sentinel-token"] = sentinel.Header
+	if sentinel.SO != "" {
+		headers["openai-sentinel-so-token"] = sentinel.SO
+	}
+	return headers, nil
+}
+
+func (w *worker) authorizeContinueLogin(ctx context.Context, referer string) (map[string]any, error) {
+	headers, err := w.authSentinelHeaders(ctx, referer, "authorize_continue")
+	if err != nil {
+		return nil, err
+	}
+	status, payload, _, _, err := w.request(ctx, http.MethodPost, registerAuthBase+"/api/accounts/authorize/continue", map[string]any{
+		"username":    map[string]any{"value": w.opts.Email, "kind": "email"},
+		"screen_hint": "login",
+	}, headers, true)
+	if err != nil {
+		return nil, err
+	}
+	if code := accountUnusableCode(payload); code != "" {
+		return nil, &accountUnusableError{Code: code}
+	}
+	if status != http.StatusOK && status != http.StatusCreated {
+		return nil, fmt.Errorf("authorize/continue HTTP %d: %s", status, responseError(payload))
+	}
+	if err := authResponseError(payload, "authorize/continue"); err != nil {
+		return nil, err
+	}
+	return payload, nil
+}
+
+func (w *worker) sendExistingLoginOTP(ctx context.Context, referer string) error {
+	headers, err := w.authSentinelHeaders(ctx, referer, "authorize_continue")
+	if err != nil {
+		return err
+	}
+	status, payload, _, _, err := w.request(ctx, http.MethodPost, registerAuthBase+"/api/accounts/passwordless/send-otp", nil, headers, true)
+	if err != nil {
+		return err
+	}
+	if code := accountUnusableCode(payload); code != "" {
+		return &accountUnusableError{Code: code}
+	}
+	if status != http.StatusOK && status != http.StatusCreated {
+		return fmt.Errorf("passwordless/send-otp HTTP %d: %s", status, responseError(payload))
+	}
+	if err := authResponseError(payload, "passwordless/send-otp"); err != nil {
+		return err
+	}
 	return nil
+}
+
+func (w *worker) prepareExistingLogin(ctx context.Context, kind, currentURL string) (nextURL, pageType string, needOTP, otpSent bool, err error) {
+	switch kind {
+	case "login":
+		payload, authErr := w.authorizeContinueLogin(ctx, registerAuthBase+"/log-in")
+		if authErr != nil {
+			return "", "", false, false, authErr
+		}
+		nextURL, err = stepURL(payload)
+		if err != nil {
+			return "", "", false, false, err
+		}
+		pageType = pageTypeFromPayload(payload)
+		nextKind := landingKindFromURL(nextURL)
+		if pageType == "login_password" || nextKind == "login_password" {
+			if sendErr := w.sendExistingLoginOTP(ctx, registerAuthBase+"/log-in/password"); sendErr != nil {
+				return "", "", false, false, sendErr
+			}
+			return registerAuthBase + "/email-verification", "email_otp_verification", true, true, nil
+		}
+		if pageType == "mfa_challenge" || pageType == "add_phone" || nextKind == "mfa_challenge" || nextKind == "add_phone" {
+			return "", "", false, false, fmt.Errorf("该邮箱对应账号需要额外验证（%s），当前纯协议登录暂不支持", cmp.Or(pageType, nextKind))
+		}
+		if pageType == "about_you" || pageType == "about-you" || nextKind == "about_you" {
+			if nextURL == "" {
+				nextURL = currentURL
+			}
+			return nextURL, "about_you", false, false, nil
+		}
+		if pageType == "external_url" || nextKind == "external_url" {
+			if nextURL == "" {
+				nextURL = currentURL
+			}
+			return nextURL, "external_url", false, false, nil
+		}
+		if pageType == "passwordless_login" || pageType == "email_otp_verification" || nextKind == "existing_otp" || nextKind == "new" {
+			otpSent = pageType == "passwordless_login" || emailVerificationModeFromPayload(payload) == "passwordless_login"
+			return registerAuthBase + "/email-verification", "email_otp_verification", true, otpSent, nil
+		}
+		if nextURL != "" {
+			return nextURL, pageType, false, false, nil
+		}
+		return "", "", false, false, fmt.Errorf("已有账号登录未返回可继续的认证状态")
+	case "login_password":
+		if sendErr := w.sendExistingLoginOTP(ctx, registerAuthBase+"/log-in/password"); sendErr != nil {
+			return "", "", false, false, sendErr
+		}
+		return registerAuthBase + "/email-verification", "email_otp_verification", true, true, nil
+	case "existing_otp":
+		return registerAuthBase + "/email-verification", "email_otp_verification", true, false, nil
+	case "about_you":
+		return currentURL, "about_you", false, false, nil
+	case "external_url":
+		return currentURL, "external_url", false, false, nil
+	case "mfa_challenge", "add_phone":
+		return "", "", false, false, fmt.Errorf("该邮箱对应账号需要额外验证（%s），当前纯协议登录暂不支持", kind)
+	default:
+		return "", "", false, false, fmt.Errorf("无法识别的已有账号登录状态: %s", kind)
+	}
 }
 
 func (w *worker) registerUser(ctx context.Context) (map[string]any, error) {
@@ -580,6 +875,9 @@ func (w *worker) validateOTP(ctx context.Context, code string) (map[string]any, 
 	if err != nil {
 		return nil, err
 	}
+	if code := accountUnusableCode(payload); code != "" {
+		return nil, &accountUnusableError{Code: code}
+	}
 	codeName := responseErrorCode(payload)
 	if isInvalidOTPCode(codeName) || (status != http.StatusOK && (status == http.StatusBadRequest || status == http.StatusUnauthorized || status == http.StatusUnprocessableEntity) && looksLikeInvalidOTP(responseError(payload))) {
 		return nil, &otpInvalidError{message: fmt.Sprintf("email-otp/validate HTTP %d: %s", status, responseError(payload))}
@@ -594,7 +892,19 @@ func (w *worker) validateOTP(ctx context.Context, code string) (map[string]any, 
 }
 
 func (w *worker) resendOTP(ctx context.Context) error {
-	for _, path := range []string{"/api/accounts/email-otp/resend", "/api/accounts/passwordless/send-otp"} {
+	return w.resendOTPWithMode(ctx, false)
+}
+
+func (w *worker) resendOTPExisting(ctx context.Context) error {
+	return w.resendOTPWithMode(ctx, true)
+}
+
+func (w *worker) resendOTPWithMode(ctx context.Context, existing bool) error {
+	paths := []string{"/api/accounts/email-otp/resend"}
+	if !existing {
+		paths = append(paths, "/api/accounts/passwordless/send-otp")
+	}
+	for _, path := range paths {
 		headers := w.jsonHeaders(registerAuthBase + "/email-verification")
 		delete(headers, "Origin")
 		status, payload, _, _, err := w.request(ctx, http.MethodPost, registerAuthBase+path, nil, headers, true)
@@ -945,6 +1255,9 @@ func (w *worker) fetchSession(ctx context.Context) (map[string]any, string, erro
 	status, payload, _, _, err := w.request(ctx, http.MethodGet, "https://chatgpt.com/api/auth/session", nil, headers, true)
 	if err != nil {
 		return nil, "", err
+	}
+	if code := accountUnusableCode(payload); code != "" {
+		return nil, "", &accountUnusableError{Code: code}
 	}
 	if status != http.StatusOK {
 		return nil, "", fmt.Errorf("chatgpt session HTTP %d: %s", status, responseError(payload))
@@ -1462,7 +1775,42 @@ func looksLikeInvalidOTP(message string) bool {
 	return false
 }
 
+type accountUnusableError struct {
+	Code string
+}
+
+func (e *accountUnusableError) Error() string {
+	if e.Code != "" {
+		return "账号已废弃或封禁: " + e.Code
+	}
+	return "账号已废弃或封禁"
+}
+
+func accountUnusableCode(payload map[string]any) string {
+	code := strings.ToLower(strings.TrimSpace(responseErrorCode(payload)))
+	switch code {
+	case "account_deactivated", "account_deleted", "account_banned":
+		return code
+	}
+	text := strings.ToLower(responseError(payload))
+	for _, marker := range []string{"account_deactivated", "account_deleted", "account_banned", "account deactivated", "account deleted", "account banned", "your account has been deactivated", "your account was deactivated", "账号已停用", "账号已禁用", "账号已删除", "账户已停用", "账户已禁用", "账户已删除"} {
+		if strings.Contains(text, marker) {
+			if strings.Contains(marker, "delete") || strings.Contains(marker, "删除") {
+				return "account_deleted"
+			}
+			if strings.Contains(marker, "ban") || strings.Contains(marker, "封") {
+				return "account_banned"
+			}
+			return "account_deactivated"
+		}
+	}
+	return ""
+}
+
 func authResponseError(payload map[string]any, step string) error {
+	if code := accountUnusableCode(payload); code != "" {
+		return &accountUnusableError{Code: code}
+	}
 	if body := cleanString(payload["body"]); body != "" {
 		return fmt.Errorf("%s returned non-JSON response: %s", step, summarizeBody(body))
 	}

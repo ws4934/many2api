@@ -226,6 +226,7 @@ type ChatGPTRegistrationConfig struct {
 	AutoReplenishEmailProvider  string   `yaml:"autoReplenishEmailProvider"`
 	AutoReplenishProxyProfileID uint64   `yaml:"autoReplenishProxyProfileID"`
 	AutoReplenishDomain         string   `yaml:"autoReplenishDomain"`
+	AutoReplenishLoginExisting  bool     `yaml:"autoReplenishLoginExisting"`
 }
 
 const (

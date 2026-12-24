@@ -48,6 +48,7 @@ type Config struct {
 	AutoReplenishEmailProvider  string
 	AutoReplenishProxyProfileID uint64
 	AutoReplenishDomain         string
+	AutoReplenishLoginExisting  bool
 }
 
 type StartInput struct {
@@ -60,6 +61,7 @@ type StartInput struct {
 	LastName       string `json:"lastName,omitempty"`
 	BirthDate      string `json:"birthDate,omitempty"`
 	DeviceID       string `json:"deviceId,omitempty"`
+	LoginExisting  bool   `json:"loginExisting,omitempty"`
 	Count          int    `json:"count,omitempty"`
 }
 
@@ -131,7 +133,7 @@ func NewService(registrar *chatgptregister.Registrar, pool repository.EmailPoolR
 		Enabled: cfg.AutoReplenish, TargetAvailable: cfg.AutoReplenishTarget,
 		BatchSize: cfg.AutoReplenishBatchSize, IntervalSeconds: int(cfg.AutoReplenishInterval.Seconds()),
 		EmailProvider: cfg.AutoReplenishEmailProvider, ProxyProfileID: cfg.AutoReplenishProxyProfileID,
-		Domain: cfg.AutoReplenishDomain,
+		Domain: cfg.AutoReplenishDomain, LoginExisting: cfg.AutoReplenishLoginExisting,
 	}, cfg)
 	return svc
 }
@@ -438,6 +440,18 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 	sess.mu.Lock()
 	sess.email = email
 	sess.mu.Unlock()
+	if s.accounts != nil {
+		exists, existsErr := s.accountPoolHasEmail(ctx, email)
+		if existsErr != nil {
+			fail(fmt.Errorf("检查账号池失败: %w", existsErr))
+			return
+		}
+		if exists {
+			sess.appendLog("当前账号池已存在该邮箱，跳过")
+			fail(errors.New("当前账号池已存在该邮箱，已跳过"))
+			return
+		}
+	}
 	baseline, err := mail.Baseline(ctx, email, prepared.Mailbox)
 	if err != nil {
 		fail(fmt.Errorf("读取邮箱基线失败: %w", err))
@@ -479,7 +493,7 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 		return code, waitErr
 	}
 	result, err := s.registrar.Register(ctx, chatgptregister.Options{
-		Email: email, DeviceID: deviceID, Client: client,
+		Email: email, DeviceID: deviceID, Client: client, LoginExisting: input.LoginExisting,
 		FirstName: strings.TrimSpace(input.FirstName), LastName: strings.TrimSpace(input.LastName),
 		BirthDate: strings.TrimSpace(input.BirthDate),
 		OnStep: func(step string) {
@@ -519,15 +533,54 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 		fail(fmt.Errorf("保存账号失败: %w", err))
 		return
 	}
+	if result.LoggedInExisting {
+		if windows, quotaErr := s.accounts.RefreshQuota(ctx, stored.ID); quotaErr != nil {
+			sess.appendLog("登录后账号状态检测异常: " + quotaErr.Error())
+		} else {
+			remaining := 0
+			for _, window := range windows {
+				if window.Remaining > 0 {
+					remaining += window.Remaining
+				}
+			}
+			if len(windows) > 0 && remaining == 0 {
+				sess.appendLog("登录成功，但账号当前额度已用尽")
+			} else if len(windows) > 0 {
+				sess.appendLog("登录成功，账号额度状态已同步")
+			}
+		}
+	}
 	sess.mu.Lock()
 	sess.accountID = stored.ID
 	sess.userID = result.UserID
 	sess.plan = result.Plan
 	sess.state = "done"
-	sess.step = "注册完成"
+	if result.LoggedInExisting {
+		sess.step = "登录完成"
+		sess.appendLogLocked(fmt.Sprintf("已有账号登录成功，账号 ID %d", stored.ID))
+	} else {
+		sess.step = "注册完成"
+		sess.appendLogLocked(fmt.Sprintf("注册完成，账号 ID %d", stored.ID))
+	}
 	sess.updatedAt = time.Now().UTC()
-	sess.appendLogLocked(fmt.Sprintf("注册完成，账号 ID %d", stored.ID))
 	sess.mu.Unlock()
+}
+
+func (s *Service) accountPoolHasEmail(ctx context.Context, email string) (bool, error) {
+	email = strings.TrimSpace(email)
+	if email == "" || s.accounts == nil {
+		return false, nil
+	}
+	items, _, err := s.accounts.List(ctx, 1, 100, email, accountapp.ListFilter{Provider: string(accountdomain.ProviderChatGPT)})
+	if err != nil {
+		return false, err
+	}
+	for _, item := range items {
+		if strings.EqualFold(strings.TrimSpace(item.Credential.Email), email) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (s *Service) buildSeed(result chatgptregister.Result, deviceID string) (provider.CredentialSeed, error) {

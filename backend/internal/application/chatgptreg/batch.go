@@ -62,6 +62,7 @@ type AutoReplenishSettings struct {
 	EmailProvider   string `json:"emailProvider"`
 	ProxyProfileID  uint64 `json:"proxyProfileId,string,omitempty"`
 	Domain          string `json:"domain,omitempty"`
+	LoginExisting   bool   `json:"loginExisting,omitempty"`
 }
 
 type AutoReplenishStatus struct {
@@ -224,7 +225,7 @@ func (s *Service) checkAutoReplenish(ctx context.Context) {
 	}
 	input := StartInput{
 		EmailProvider: settings.EmailProvider, Domain: settings.Domain,
-		ProxyProfileID: settings.ProxyProfileID, Count: need,
+		ProxyProfileID: settings.ProxyProfileID, LoginExisting: settings.LoginExisting, Count: need,
 	}
 	view, err := s.StartBatch(ctx, 0, input, true)
 	if err != nil {

@@ -272,5 +272,7 @@ chatGPTRegistration:
   autoReplenishEmailProvider: "icloud"
   # 代理地址库 ID；0 表示直连
   autoReplenishProxyProfileID: 0
+  # 已注册邮箱是否尝试用邮箱验证码登录（仅当当前账号池没有该邮箱时）
+  autoReplenishLoginExisting: false
   # OmniMail 域名渠道可选指定域名，留空随机
   autoReplenishDomain: ""

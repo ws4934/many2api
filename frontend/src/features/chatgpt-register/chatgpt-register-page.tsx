@@ -29,7 +29,7 @@ import {
 
 const terminalStates = new Set(["done", "failed", "cancelled"]);
 const defaultAutoForm: ChatGPTAutoReplenishSettings = {
-  enabled: false, targetAvailable: 10, batchSize: 5, intervalSeconds: 60, emailProvider: "omnimail",
+  enabled: false, targetAvailable: 10, batchSize: 5, intervalSeconds: 60, emailProvider: "omnimail", loginExisting: false,
 };
 
 export function ChatGPTRegisterPage() {
@@ -40,6 +40,7 @@ export function ChatGPTRegisterPage() {
   const [email, setEmail] = useState("");
   const [domain, setDomain] = useState("");
   const [proxyProfileId, setProxyProfileId] = useState("");
+  const [loginExisting, setLoginExisting] = useState(false);
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [count, setCount] = useState(1);
@@ -116,6 +117,7 @@ export function ChatGPTRegisterPage() {
         email: batchCount > 1 ? undefined : email.trim() || undefined,
         domain: provider === "omnimail" ? domain.trim() || undefined : undefined,
         proxyProfileId: proxyProfileId || undefined,
+        loginExisting,
         firstName: firstName.trim() || undefined,
         lastName: lastName.trim() || undefined,
       };
@@ -239,6 +241,13 @@ export function ChatGPTRegisterPage() {
           <div className="space-y-1.5">
             <Label htmlFor="chatgpt-reg-email">{t("chatgptRegister.email")}</Label>
             <Input id="chatgpt-reg-email" value={email} disabled={count > 1} onChange={(e) => setEmail(e.target.value)} placeholder={provider === "manual" ? "name@example.com" : t("chatgptRegister.emailPlaceholder")} />
+          </div>
+          <div className="flex items-start justify-between gap-4 rounded-md border p-3 md:col-span-2">
+            <div className="space-y-1">
+              <Label htmlFor="chatgpt-reg-login-existing">{t("chatgptRegister.loginExisting")}</Label>
+              <p className="text-xs text-muted-foreground">{t("chatgptRegister.loginExistingHint")}</p>
+            </div>
+            <Switch id="chatgpt-reg-login-existing" checked={loginExisting} onCheckedChange={setLoginExisting} />
           </div>
           {provider === "omnimail" && <div className="space-y-1.5">
             <Label htmlFor="chatgpt-reg-domain">{t("chatgptRegister.domain")}</Label>
@@ -380,6 +389,13 @@ export function ChatGPTRegisterPage() {
               <ProxyProfilePicker id="chatgpt-auto-proxy" usage="task" emptyLabel={t("chatgptRegister.direct")} value={autoForm.proxyProfileId || ""}
                 onChange={(value) => setAutoForm((prev) => ({ ...prev, proxyProfileId: value || undefined }))}
                 onCreate={() => setProxyLibrary({ target: "auto", create: true })} />
+            </div>
+            <div className="flex items-start justify-between gap-4 rounded-md border p-3 md:col-span-3">
+              <div className="space-y-1">
+                <Label htmlFor="chatgpt-auto-login-existing">{t("chatgptRegister.loginExisting")}</Label>
+                <p className="text-xs text-muted-foreground">{t("chatgptRegister.loginExistingHint")}</p>
+              </div>
+              <Switch id="chatgpt-auto-login-existing" checked={autoForm.loginExisting === true} onCheckedChange={(checked) => setAutoForm((prev) => ({ ...prev, loginExisting: checked }))} />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="chatgpt-auto-domain">{t("chatgptRegister.domain")}</Label>
