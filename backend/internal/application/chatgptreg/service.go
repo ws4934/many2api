@@ -533,23 +533,6 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 		fail(fmt.Errorf("保存账号失败: %w", err))
 		return
 	}
-	if result.LoggedInExisting {
-		if windows, quotaErr := s.accounts.RefreshQuota(ctx, stored.ID); quotaErr != nil {
-			sess.appendLog("登录后账号状态检测异常: " + quotaErr.Error())
-		} else {
-			remaining := 0
-			for _, window := range windows {
-				if window.Remaining > 0 {
-					remaining += window.Remaining
-				}
-			}
-			if len(windows) > 0 && remaining == 0 {
-				sess.appendLog("登录成功，但账号当前额度已用尽")
-			} else if len(windows) > 0 {
-				sess.appendLog("登录成功，账号额度状态已同步")
-			}
-		}
-	}
 	sess.mu.Lock()
 	sess.accountID = stored.ID
 	sess.userID = result.UserID
