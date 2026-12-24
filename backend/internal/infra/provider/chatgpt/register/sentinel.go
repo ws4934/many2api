@@ -41,11 +41,11 @@ func sentinelRequestHeaders(deviceID string) map[string]string {
 		"sec-ch-ua":          registerSecCHUA,
 		"sec-ch-ua-mobile":   "?0",
 		"sec-ch-ua-platform": `"Windows"`,
+		"Accept-Language":    "en-US,en;q=0.9",
 		"sec-fetch-dest":     "empty",
 		"sec-fetch-mode":     "cors",
 		"sec-fetch-site":     "same-origin",
 		"priority":           "u=1, i",
-		"oai-device-id":      deviceID,
 	}
 }
 

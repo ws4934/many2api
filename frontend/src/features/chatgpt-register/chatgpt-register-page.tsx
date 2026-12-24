@@ -180,7 +180,7 @@ export function ChatGPTRegisterPage() {
             {task.plan ? <span>{t("chatgptRegister.plan")}: {task.plan}</span> : null}
           </div>
           {task.error ? <p className="rounded-md bg-destructive/10 p-2 text-sm text-destructive">{task.error}</p> : null}
-          {task.state === "waiting_otp" && provider === "manual" ? <div className="flex gap-2">
+          {task.state === "waiting_otp" && task.emailProvider === "manual" ? <div className="flex gap-2">
             <Input value={otp} onChange={(e) => setOtp(e.target.value)} placeholder={t("chatgptRegister.otpPlaceholder")} />
             <Button onClick={() => void submitOTP()} disabled={busy || !otp.trim()}>{t("chatgptRegister.submitOtp")}</Button>
           </div> : null}

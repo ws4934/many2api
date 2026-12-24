@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,8 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -132,7 +136,7 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 	if err != nil {
 		return Result{}, err
 	}
-	continueURL := cleanString(registerPayload["continue_url"])
+	continueURL := stepURL(registerPayload)
 	w.step("发送邮箱验证码")
 	if err := w.sendOTP(ctx, continueURL); err != nil {
 		return Result{}, err
@@ -154,7 +158,7 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 	if err != nil {
 		return Result{}, err
 	}
-	nextURL := cleanString(otpPayload["continue_url"])
+	nextURL := stepURL(otpPayload)
 	// Some accounts go straight from OTP to the OAuth callback; most go to
 	// about-you first. Follow the server-provided landing page rather than
 	// assuming a profile form is always required.
@@ -167,7 +171,7 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 		if err != nil {
 			return Result{}, err
 		}
-		if u := cleanString(createPayload["continue_url"]); u != "" {
+		if u := stepURL(createPayload); u != "" {
 			nextURL = u
 		}
 	}
@@ -211,6 +215,9 @@ func (w *worker) authorize(ctx context.Context) error {
 
 func (w *worker) signinAuthorize(ctx context.Context) error {
 	headers := w.nextAuthHeaders("https://chatgpt.com/auth/login")
+	// Warm the login page's NextAuth provider inventory first, matching the web
+	// client order. This is best-effort: csrf/signin still decide the outcome.
+	_, _, _, _, _ = w.request(ctx, http.MethodGet, "https://chatgpt.com/api/auth/providers", nil, headers, true)
 	status, payload, _, _, err := w.request(ctx, http.MethodGet, "https://chatgpt.com/api/auth/csrf", nil, headers, true)
 	if err != nil || status != http.StatusOK {
 		return fmt.Errorf("nextauth csrf failed")
@@ -260,7 +267,7 @@ func (w *worker) signinAuthorize(ctx context.Context) error {
 		}
 	}
 	parsed.RawQuery = params.Encode()
-	status, body, _, _, err := w.request(ctx, http.MethodGet, parsed.String(), nil, w.navigateHeaders("https://chatgpt.com/"), true)
+	status, body, _, _, err := w.request(ctx, http.MethodGet, parsed.String(), nil, w.navigateHeadersFor(parsed.String(), "https://chatgpt.com/"), true)
 	if err != nil {
 		return err
 	}
@@ -367,12 +374,15 @@ func (w *worker) navigateAboutYou(ctx context.Context, continueURL string) error
 		target = registerAuthBase + "/about-you"
 	}
 	target = resolveURL(registerAuthBase, target)
-	status, payload, _, _, err := w.request(ctx, http.MethodGet, target, nil, w.navigateHeaders(registerAuthBase+"/email-verification"), true)
+	status, payload, _, finalURL, err := w.request(ctx, http.MethodGet, target, nil, w.navigateHeaders(registerAuthBase+"/email-verification"), true)
 	if err != nil {
 		return err
 	}
 	if status != http.StatusOK {
 		return fmt.Errorf("about-you HTTP %d: %s", status, responseError(payload))
+	}
+	if parsed, parseErr := url.Parse(finalURL); parseErr != nil || strings.TrimSuffix(parsed.Path, "/") != "/about-you" {
+		return fmt.Errorf("about-you 导航落点异常: %s", finalURL)
 	}
 	return nil
 }
@@ -405,8 +415,9 @@ func (w *worker) createAccount(ctx context.Context) (map[string]any, error) {
 func (w *worker) followCallback(ctx context.Context, startURL string) (string, error) {
 	current := resolveURL(registerAuthBase, startURL)
 	referer := registerAuthBase + "/about-you"
+	selected := map[string]bool{}
 	for hop := 0; hop < 16; hop++ {
-		status, body, header, _, err := w.request(ctx, http.MethodGet, current, nil, w.navigateHeaders(referer), false)
+		status, body, header, _, err := w.request(ctx, http.MethodGet, current, nil, w.navigateHeadersFor(current, referer), false)
 		if err != nil {
 			return "", err
 		}
@@ -422,70 +433,212 @@ func (w *worker) followCallback(ctx context.Context, startURL string) (string, e
 		if status != http.StatusOK {
 			return "", fmt.Errorf("OAuth callback HTTP %d: %s", status, responseError(body))
 		}
-		if strings.HasPrefix(current, "https://chatgpt.com") {
+		parsed, err := url.Parse(current)
+		if err != nil {
+			return "", err
+		}
+		host := strings.ToLower(parsed.Hostname())
+		path := strings.TrimSuffix(parsed.Path, "/")
+		if host == "chatgpt.com" {
 			return current, nil
 		}
-		// Auth pages can require workspace/consent selection. Try the same
-		// workspace-select flow as the reference client before failing.
-		if strings.Contains(current, "workspace") || strings.Contains(current, "consent") || strings.Contains(current, "choose-an-account") {
-			if codeURL, selErr := w.selectWorkspace(ctx, current); selErr == nil && codeURL != "" {
-				current = codeURL
-				continue
-			}
+		if host != "auth.openai.com" {
+			return "", fmt.Errorf("OAuth callback stopped at %s", current)
 		}
-		return "", fmt.Errorf("OAuth callback stopped at %s", current)
+		if selected[current] {
+			return "", fmt.Errorf("认证页面选择后仍停留在 %s", path)
+		}
+		selected[current] = true
+		html := cleanString(body["body"])
+		switch {
+		case path == "/choose-an-account":
+			next, selectErr := w.selectAccount(ctx, current, html)
+			if selectErr != nil {
+				return "", selectErr
+			}
+			referer, current = current, next
+		case path == "/add-phone":
+			return "", errors.New("注册流程要求手机验证，当前纯协议实现未包含接码步骤")
+		case path == "/workspace" || path == "/consent" || strings.HasPrefix(path, "/workspace/") || strings.HasPrefix(path, "/consent/") || strings.HasPrefix(path, "/sign-in-with-chatgpt/"):
+			next, selectErr := w.selectWorkspace(ctx, current, html)
+			if selectErr != nil {
+				return "", selectErr
+			}
+			referer, current = current, next
+		default:
+			return "", fmt.Errorf("OAuth callback stopped at %s", current)
+		}
 	}
 	return "", errors.New("OAuth callback exceeded redirect limit")
 }
 
-func (w *worker) selectWorkspace(ctx context.Context, referer string) (string, error) {
-	workspaceID := w.workspaceID()
+func (w *worker) selectWorkspace(ctx context.Context, referer, html string) (string, error) {
+	workspaceID := w.workspaceID(html, referer)
 	if workspaceID == "" {
-		return "", nil
+		return "", errors.New("认证流程需要 workspace 选择，但未找到 workspace_id")
 	}
 	headers := w.jsonHeaders(referer)
 	status, payload, header, _, err := w.request(ctx, http.MethodPost, registerAuthBase+"/api/accounts/workspace/select", map[string]any{"workspace_id": workspaceID}, headers, false)
 	if err != nil {
 		return "", err
 	}
-	if code := oauthCode(header.Get("Location")); code != "" {
-		return header.Get("Location"), nil
+	if status >= 300 && status < 400 {
+		if location := strings.TrimSpace(header.Get("Location")); location != "" {
+			return resolveURL(referer, location), nil
+		}
 	}
-	if code := oauthCode(cleanString(payload["continue_url"])); code != "" {
-		return cleanString(payload["continue_url"]), nil
+	if next := stepURL(payload); next != "" {
+		return resolveURL(referer, next), nil
 	}
 	if status < 200 || status >= 400 {
-		return "", fmt.Errorf("workspace/select HTTP %d", status)
+		return "", fmt.Errorf("workspace/select HTTP %d: %s", status, responseError(payload))
 	}
-	return "", nil
-}
-
-func (w *worker) workspaceID() string {
-	if w.client == nil || w.client.Jar == nil {
-		return ""
-	}
-	authURL, _ := url.Parse(registerAuthBase)
-	for _, cookie := range w.client.Jar.Cookies(authURL) {
-		if cookie.Name != "oai-client-auth-session" {
-			continue
-		}
-		first := strings.Split(cookie.Value, ".")[0]
-		if pad := len(first) % 4; pad != 0 {
-			first += strings.Repeat("=", 4-pad)
-		}
-		raw, err := base64.URLEncoding.DecodeString(first)
-		if err != nil {
-			return ""
-		}
-		var payload map[string]any
-		if json.Unmarshal(raw, &payload) != nil {
-			return ""
-		}
-		if workspaces, ok := payload["workspaces"].([]any); ok && len(workspaces) > 0 {
-			if firstWS, ok := workspaces[0].(map[string]any); ok {
-				return cleanString(firstWS["id"])
+	// Some organization accounts return an org/project list after workspace
+	// selection. Select the first concrete org/project, matching the reference
+	// Go client, instead of guessing a URL.
+	data, _ := payload["data"].(map[string]any)
+	if orgs, ok := data["orgs"].([]any); ok && len(orgs) > 0 {
+		if first, ok := orgs[0].(map[string]any); ok {
+			orgBody := map[string]any{"org_id": cleanString(first["id"])}
+			if projects, ok := first["projects"].([]any); ok && len(projects) > 0 {
+				if project, ok := projects[0].(map[string]any); ok {
+					if projectID := cleanString(project["id"]); projectID != "" {
+						orgBody["project_id"] = projectID
+					}
+				}
+			}
+			if cleanString(orgBody["org_id"]) != "" {
+				orgReferer := resolveURL(referer, cleanString(payload["continue_url"]))
+				if orgReferer == "" || orgReferer == referer {
+					orgReferer = referer
+				}
+				status, orgPayload, orgHeader, _, err := w.request(ctx, http.MethodPost, registerAuthBase+"/api/accounts/organization/select", orgBody, w.jsonHeaders(orgReferer), false)
+				if err != nil {
+					return "", err
+				}
+				if status >= 300 && status < 400 {
+					if location := strings.TrimSpace(orgHeader.Get("Location")); location != "" {
+						return resolveURL(orgReferer, location), nil
+					}
+				}
+				if next := stepURL(orgPayload); next != "" {
+					return resolveURL(orgReferer, next), nil
+				}
+				if status < 200 || status >= 400 {
+					return "", fmt.Errorf("organization/select HTTP %d: %s", status, responseError(orgPayload))
+				}
 			}
 		}
+	}
+	return "", errors.New("workspace/select 未返回 continue_url")
+}
+
+func (w *worker) selectAccount(ctx context.Context, referer, html string) (string, error) {
+	matches := regexp.MustCompile(`\bus_[A-Za-z0-9]{16,}\b`).FindAllString(html, -1)
+	unique := map[string]bool{}
+	for _, id := range matches {
+		unique[id] = true
+	}
+	if len(unique) != 1 {
+		return "", errors.New("账号选择页缺少唯一 session_id，无法自动选择")
+	}
+	var sessionID string
+	for id := range unique {
+		sessionID = id
+	}
+	headers := w.jsonHeaders(referer)
+	status, payload, header, _, err := w.request(ctx, http.MethodPost, registerAuthBase+"/api/accounts/session/select", map[string]any{"session_id": sessionID}, headers, false)
+	if err != nil {
+		return "", err
+	}
+	if status >= 300 && status < 400 {
+		if location := strings.TrimSpace(header.Get("Location")); location != "" {
+			return resolveURL(referer, location), nil
+		}
+	}
+	if next := stepURL(payload); next != "" {
+		return resolveURL(referer, next), nil
+	}
+	if status == http.StatusNotFound || status == http.StatusMethodNotAllowed {
+		form := url.Values{}
+		form.Set("intent", "select")
+		form.Set("session_id", sessionID)
+		formHeaders := w.jsonHeaders(referer)
+		formHeaders["Content-Type"] = "application/x-www-form-urlencoded"
+		formHeaders["Accept"] = "application/json, text/html;q=0.9"
+		status, payload, header, _, err = w.requestRaw(ctx, http.MethodPost, registerAuthBase+"/choose-an-account", []byte(form.Encode()), formHeaders, false)
+		if err != nil {
+			return "", err
+		}
+		if status >= 300 && status < 400 {
+			if location := strings.TrimSpace(header.Get("Location")); location != "" {
+				return resolveURL(referer, location), nil
+			}
+		}
+		if next := stepURL(payload); next != "" {
+			return resolveURL(referer, next), nil
+		}
+	}
+	if status < 200 || status >= 400 {
+		return "", fmt.Errorf("session/select HTTP %d: %s", status, responseError(payload))
+	}
+	return "", errors.New("session/select 未返回 continue_url")
+}
+
+func (w *worker) workspaceID(html, referer string) string {
+	if w.client != nil && w.client.Jar != nil {
+		authURL, _ := url.Parse(registerAuthBase)
+		for _, cookie := range w.client.Jar.Cookies(authURL) {
+			if cookie.Name != "oai-client-auth-session" {
+				continue
+			}
+			segments := strings.Split(cookie.Value, ".")
+			if len(segments) > 2 {
+				segments = segments[:2]
+			}
+			for _, segment := range segments {
+				segment = strings.TrimSpace(segment)
+				if pad := len(segment) % 4; pad != 0 {
+					segment += strings.Repeat("=", 4-pad)
+				}
+				raw, err := base64.URLEncoding.DecodeString(segment)
+				if err != nil {
+					continue
+				}
+				var payload map[string]any
+				if json.Unmarshal(raw, &payload) != nil {
+					continue
+				}
+				if id := cleanString(payload["workspace_id"]); id != "" {
+					return id
+				}
+				if workspaces, ok := payload["workspaces"].([]any); ok && len(workspaces) > 0 {
+					if first, ok := workspaces[0].(map[string]any); ok {
+						if id := cleanString(first["id"]); id != "" {
+							return id
+						}
+					}
+				}
+			}
+		}
+	}
+	if u, err := url.Parse(referer); err == nil && strings.HasPrefix(u.Path, "/workspace") {
+		query := u.Query()
+		if id := strings.TrimSpace(query.Get("workspace_id")); id != "" {
+			return id
+		}
+		if id := strings.TrimSpace(query.Get("id")); id != "" {
+			return id
+		}
+	}
+	clean := strings.ReplaceAll(html, `\"`, `"`)
+	for _, pattern := range []string{`"(?:workspace_id|workspaceId)"\s*:\s*"([^"\s]+)"`, `"workspaces"\s*:\s*\[\s*\{\s*"id"\s*:\s*"([^"\s]+)"`} {
+		if match := regexp.MustCompile(pattern).FindStringSubmatch(clean); len(match) > 1 {
+			return match[1]
+		}
+	}
+	if match := regexp.MustCompile(`(?s)workspaces".{0,1600}?"id","([0-9a-fA-F-]{36})"`).FindStringSubmatch(clean); len(match) > 1 {
+		return match[1]
 	}
 	return ""
 }
@@ -580,10 +733,30 @@ func (w *worker) nextAuthHeaders(referer string) map[string]string {
 		"sec-ch-ua-platform": `"Windows"`, "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors",
 		"sec-fetch-dest": "empty", "priority": "u=1, i",
 	}
+	for key, value := range registerTraceHeaders() {
+		headers[key] = value
+	}
 	if referer != "" {
 		headers["Referer"] = referer
 	}
 	return headers
+}
+
+func registerTraceHeaders() map[string]string {
+	var trace [16]byte
+	var parent [8]byte
+	_, _ = rand.Read(trace[:])
+	_, _ = rand.Read(parent[:])
+	parentID := binary.BigEndian.Uint64(parent[:])
+	traceID := binary.BigEndian.Uint64(trace[8:])
+	return map[string]string{
+		"traceparent":                 "00-" + hex.EncodeToString(trace[:]) + "-" + fmt.Sprintf("%016x", parentID) + "-01",
+		"tracestate":                  "dd=s:1;o=rum",
+		"x-datadog-origin":            "rum",
+		"x-datadog-parent-id":         strconv.FormatUint(parentID, 10),
+		"x-datadog-sampling-priority": "1",
+		"x-datadog-trace-id":          strconv.FormatUint(traceID, 10),
+	}
 }
 
 func (w *worker) requestRaw(ctx context.Context, method, target string, bodyData []byte, headers map[string]string, followRedirects bool) (int, map[string]any, http.Header, string, error) {
@@ -632,15 +805,44 @@ func (w *worker) requestRaw(ctx context.Context, method, target string, bodyData
 	return 0, nil, nil, "", lastErr
 }
 
+func (w *worker) navigateHeadersFor(target, referer string) map[string]string {
+	headers := w.navigateHeaders(referer)
+	headers["Sec-Fetch-Site"] = secFetchSite(target, referer)
+	return headers
+}
+
+func secFetchSite(target, referer string) string {
+	if strings.TrimSpace(referer) == "" {
+		return "none"
+	}
+	t, err1 := url.Parse(target)
+	r, err2 := url.Parse(referer)
+	if err1 != nil || err2 != nil {
+		return "same-origin"
+	}
+	th, rh := strings.ToLower(t.Hostname()), strings.ToLower(r.Hostname())
+	if th == rh {
+		return "same-origin"
+	}
+	if strings.HasSuffix(th, ".openai.com") && strings.HasSuffix(rh, ".openai.com") {
+		return "same-site"
+	}
+	if strings.HasSuffix(th, ".chatgpt.com") && strings.HasSuffix(rh, ".chatgpt.com") {
+		return "same-site"
+	}
+	return "cross-site"
+}
+
 func (w *worker) navigateHeaders(referer string) map[string]string {
 	headers := map[string]string{
-		"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+		"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
 		"Accept-Language": "en-US,en;q=0.9", "Upgrade-Insecure-Requests": "1",
 		"User-Agent": registerUserAgent, "sec-ch-ua": registerSecCHUA,
 		"sec-ch-ua-arch": `"x86_64"`, "sec-ch-ua-bitness": `"64"`,
 		"sec-ch-ua-full-version-list": registerSecCHUAFullVersionList, "sec-ch-ua-mobile": "?0",
 		"sec-ch-ua-model": `""`, "sec-ch-ua-platform": `"Windows"`, "sec-ch-ua-platform-version": `"10.0.0"`,
 		"sec-fetch-dest": "document", "sec-fetch-mode": "navigate", "sec-fetch-site": "same-origin", "sec-fetch-user": "?1",
+		"priority": "u=0, i",
 	}
 	if referer != "" {
 		headers["Referer"] = referer
@@ -657,10 +859,40 @@ func (w *worker) jsonHeaders(referer string) map[string]string {
 		"sec-ch-ua-model": `""`, "sec-ch-ua-platform": `"Windows"`, "sec-ch-ua-platform-version": `"10.0.0"`,
 		"sec-fetch-dest": "empty", "sec-fetch-mode": "cors", "sec-fetch-site": "same-origin",
 	}
+	for key, value := range registerTraceHeaders() {
+		headers[key] = value
+	}
 	if referer != "" {
 		headers["Referer"] = referer
 	}
 	return headers
+}
+
+func stepURL(payload map[string]any) string {
+	for _, key := range []string{"continue_url", "external_url", "url"} {
+		if value := cleanString(payload[key]); value != "" {
+			return value
+		}
+	}
+	page, _ := payload["page"].(map[string]any)
+	if page == nil {
+		return ""
+	}
+	for _, key := range []string{"continue_url", "external_url", "url"} {
+		if value := cleanString(page[key]); value != "" {
+			return value
+		}
+	}
+	if cleanString(page["type"]) == "external_url" {
+		if body, ok := page["payload"].(map[string]any); ok {
+			for _, key := range []string{"continue_url", "external_url", "url"} {
+				if value := cleanString(body[key]); value != "" {
+					return value
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func resolveURL(base, ref string) string {

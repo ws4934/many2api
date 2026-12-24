@@ -56,36 +56,38 @@ type StartInput struct {
 }
 
 type View struct {
-	ID        string    `json:"id"`
-	State     string    `json:"state"`
-	Step      string    `json:"step"`
-	Email     string    `json:"email,omitempty"`
-	AccountID uint64    `json:"accountId,omitempty"`
-	UserID    string    `json:"userId,omitempty"`
-	Plan      string    `json:"plan,omitempty"`
-	Error     string    `json:"error,omitempty"`
-	Logs      []string  `json:"logs"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	ID            string    `json:"id"`
+	State         string    `json:"state"`
+	Step          string    `json:"step"`
+	Email         string    `json:"email,omitempty"`
+	EmailProvider string    `json:"emailProvider,omitempty"`
+	AccountID     uint64    `json:"accountId,omitempty"`
+	UserID        string    `json:"userId,omitempty"`
+	Plan          string    `json:"plan,omitempty"`
+	Error         string    `json:"error,omitempty"`
+	Logs          []string  `json:"logs"`
+	CreatedAt     time.Time `json:"createdAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
 type session struct {
-	mu        sync.Mutex
-	id        string
-	adminID   uint64
-	state     string
-	step      string
-	email     string
-	accountID uint64
-	userID    string
-	plan      string
-	errText   string
-	logs      []string
-	createdAt time.Time
-	updatedAt time.Time
-	cancel    context.CancelFunc
-	otpCh     chan string
-	password  string
+	mu            sync.Mutex
+	id            string
+	adminID       uint64
+	state         string
+	step          string
+	email         string
+	emailProvider string
+	accountID     uint64
+	userID        string
+	plan          string
+	errText       string
+	logs          []string
+	createdAt     time.Time
+	updatedAt     time.Time
+	cancel        context.CancelFunc
+	otpCh         chan string
+	password      string
 }
 
 type Service struct {
@@ -172,13 +174,14 @@ func (s *Service) Start(ctx context.Context, adminID uint64, input StartInput) (
 		return View{}, fmt.Errorf("手动邮箱需要填写邮箱地址")
 	}
 	s.mu.Lock()
+	s.pruneLocked(time.Now().UTC())
 	if s.active >= s.cfg.MaxConcurrent {
 		s.mu.Unlock()
 		return View{}, fmt.Errorf("当前同时进行的注册任务已达到上限")
 	}
 	id := uuid.NewString()
 	sess := &session{
-		id: id, adminID: adminID, state: "starting", step: "准备任务", email: strings.TrimSpace(input.Email),
+		id: id, adminID: adminID, state: "starting", step: "准备任务", email: strings.TrimSpace(input.Email), emailProvider: selection,
 		createdAt: time.Now().UTC(), updatedAt: time.Now().UTC(), otpCh: make(chan string, 1),
 	}
 	s.sessions[id] = sess
@@ -201,6 +204,7 @@ func maxDuration(a, b time.Duration) time.Duration {
 
 func (s *Service) Get(id string) (View, error) {
 	s.mu.Lock()
+	s.pruneLocked(time.Now().UTC())
 	sess := s.sessions[id]
 	s.mu.Unlock()
 	if sess == nil {
@@ -211,6 +215,7 @@ func (s *Service) Get(id string) (View, error) {
 
 func (s *Service) List() []View {
 	s.mu.Lock()
+	s.pruneLocked(time.Now().UTC())
 	values := make([]*session, 0, len(s.sessions))
 	for _, sess := range s.sessions {
 		values = append(values, sess)
@@ -229,6 +234,19 @@ func (s *Service) List() []View {
 	return out
 }
 
+func (s *Service) pruneLocked(now time.Time) {
+	ttl := maxDuration(s.cfg.SessionTTL, 15*time.Minute) + time.Hour
+	for id, sess := range s.sessions {
+		sess.mu.Lock()
+		terminal := sess.state == "done" || sess.state == "failed" || sess.state == "cancelled"
+		expired := now.Sub(sess.createdAt) > ttl
+		sess.mu.Unlock()
+		if terminal && expired {
+			delete(s.sessions, id)
+		}
+	}
+}
+
 func (s *Service) Cancel(id string) error {
 	s.mu.Lock()
 	sess := s.sessions[id]
@@ -237,6 +255,14 @@ func (s *Service) Cancel(id string) error {
 		return ErrSessionNotFound
 	}
 	sess.mu.Lock()
+	if sess.state == "done" || sess.state == "failed" || sess.state == "cancelled" {
+		sess.mu.Unlock()
+		return nil
+	}
+	sess.state = "cancelled"
+	sess.errText = "任务已取消"
+	sess.step = "已取消"
+	sess.updatedAt = time.Now().UTC()
 	if sess.cancel != nil {
 		sess.cancel()
 	}
@@ -273,7 +299,7 @@ func (sess *session) setStep(step string) {
 func (sess *session) view() View {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	return View{ID: sess.id, State: sess.state, Step: sess.step, Email: sess.email, AccountID: sess.accountID, UserID: sess.userID, Plan: sess.plan, Error: sess.errText, Logs: append([]string(nil), sess.logs...), CreatedAt: sess.createdAt, UpdatedAt: sess.updatedAt}
+	return View{ID: sess.id, State: sess.state, Step: sess.step, Email: sess.email, EmailProvider: sess.emailProvider, AccountID: sess.accountID, UserID: sess.userID, Plan: sess.plan, Error: sess.errText, Logs: append([]string(nil), sess.logs...), CreatedAt: sess.createdAt, UpdatedAt: sess.updatedAt}
 }
 
 func (sess *session) finish(state, errText string) {
@@ -336,6 +362,10 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 	}
 	since := time.Now().UTC().Add(-time.Second)
 
+	if s.egress == nil {
+		fail(errors.New("出口管理器不可用"))
+		return
+	}
 	lease, err := s.egress.AcquireStandalone(ctx, egressdomain.Scope(accountdomain.ProviderChatGPT), "chatgpt_register_"+sess.id, encryptedProxy)
 	if err != nil {
 		fail(fmt.Errorf("创建注册出口失败: %w", err))
@@ -388,10 +418,18 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 	sess.mu.Lock()
 	sess.password = result.Password
 	sess.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		fail(err)
+		return
+	}
 	sess.setStep("保存账号")
 	seed, err := s.buildSeed(result, deviceID)
 	if err != nil {
 		fail(fmt.Errorf("生成账号凭据失败: %w", err))
+		return
+	}
+	if s.accounts == nil {
+		fail(errors.New("账号服务不可用"))
 		return
 	}
 	stored, _, err := s.accounts.SaveCredentialSeed(ctx, seed)

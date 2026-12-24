@@ -15,6 +15,7 @@ export type ChatGPTRegistrationView = {
   state: string;
   step: string;
   email?: string;
+  emailProvider?: string;
   accountId?: number;
   userId?: string;
   plan?: string;
@@ -40,6 +41,7 @@ const viewShape = {
   state: isString,
   step: isString,
   email: isOptional(isString),
+  emailProvider: isOptional(isString),
   accountId: isOptional(isNumber),
   userId: isOptional(isString),
   plan: isOptional(isString),

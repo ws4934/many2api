@@ -110,3 +110,33 @@ func TestRegisterProtocolFlow(t *testing.T) {
 		t.Fatal("expected progress steps")
 	}
 }
+
+func TestStepURLSupportsNestedExternalURL(t *testing.T) {
+	payload := map[string]any{
+		"page": map[string]any{
+			"type": "external_url",
+			"payload": map[string]any{
+				"continue_url": "https://auth.openai.com/authorize/continue?foo=1",
+			},
+		},
+	}
+	if got := stepURL(payload); got != "https://auth.openai.com/authorize/continue?foo=1" {
+		t.Fatalf("stepURL = %q", got)
+	}
+	if got := stepURL(map[string]any{"page": map[string]any{"type": "about_you"}}); got != "" {
+		t.Fatalf("stepURL without URL = %q", got)
+	}
+}
+
+func TestWorkspaceIDFromHTML(t *testing.T) {
+	w := &worker{}
+	if got := w.workspaceID(`{"workspace_id":"ws-html-1"}`, "https://auth.openai.com/workspace"); got != "ws-html-1" {
+		t.Fatalf("workspaceID from HTML = %q", got)
+	}
+	if got := w.workspaceID(`{"workspaces":[{"id":"ws-html-2"}]}`, "https://auth.openai.com/workspace"); got != "ws-html-2" {
+		t.Fatalf("workspaceID from workspaces HTML = %q", got)
+	}
+	if got := w.workspaceID("", "https://auth.openai.com/workspace?workspace_id=ws-query"); got != "ws-query" {
+		t.Fatalf("workspaceID from query = %q", got)
+	}
+}
