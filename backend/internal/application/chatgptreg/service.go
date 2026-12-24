@@ -686,6 +686,14 @@ func (s *Service) persistSession(sess *session) {
 		return
 	}
 	s.taskMu.Lock()
+	s.mu.Lock()
+	current := s.sessions[view.ID] == sess
+	store = s.tasks
+	s.mu.Unlock()
+	if !current || store == nil {
+		s.taskMu.Unlock()
+		return
+	}
 	s.taskPending[view.ID] = view
 	s.taskMu.Unlock()
 	select {
@@ -827,6 +835,26 @@ func (s *Service) ClearFinished(ctx context.Context) (int64, error) {
 		}
 	}
 	store := s.tasks
+	// Remove finished batch views too; otherwise GetBatch would derive
+	// "pending" from deleted sessions and look like a new running batch.
+	for id, b := range s.batches {
+		b.mu.Lock()
+		live := false
+		for _, sid := range b.sessionIDs {
+			if sess := s.sessions[sid]; sess != nil {
+				sess.mu.Lock()
+				if sess.state != "done" && sess.state != "failed" && sess.state != "cancelled" {
+					live = true
+				}
+				sess.mu.Unlock()
+			}
+		}
+		finished := !live && (b.cancelled || len(b.sessionIDs) >= b.total)
+		b.mu.Unlock()
+		if finished {
+			delete(s.batches, id)
+		}
+	}
 	s.mu.Unlock()
 	if store != nil {
 		deleted, err := store.DeleteFinished(ctx)
