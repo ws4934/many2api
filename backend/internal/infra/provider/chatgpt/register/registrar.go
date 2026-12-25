@@ -257,19 +257,31 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 			w.step("提交注册邮箱和密码")
 			registerPayload, registerErr := w.registerUser(ctx)
 			if registerErr != nil {
-				return Result{}, registerErr
-			}
-			continueURL, stepErr := stepURL(registerPayload)
-			if stepErr != nil {
-				return Result{}, stepErr
-			}
-			w.step("发送邮箱验证码")
-			if sendErr := w.sendOTP(ctx, continueURL); sendErr != nil {
-				return Result{}, sendErr
-			}
-			otpPayload, err = w.collectAndValidateOTP(ctx, false)
-			if err != nil {
-				return Result{}, err
+				var existingErr *alreadyRegisteredError
+				if errors.As(registerErr, &existingErr) {
+					if !opts.LoginExisting {
+						return Result{}, fmt.Errorf("该邮箱已注册，未开启“已注册邮箱登录”开关，停止注册")
+					}
+					// user/register redirects an already-registered email to
+					// chatgpt.com/auth/login_with; continue through the existing
+					// login flow instead of treating it as a password failure.
+					kind = "login"
+				} else {
+					return Result{}, registerErr
+				}
+			} else {
+				continueURL, stepErr := stepURL(registerPayload)
+				if stepErr != nil {
+					return Result{}, stepErr
+				}
+				w.step("发送邮箱验证码")
+				if sendErr := w.sendOTP(ctx, continueURL); sendErr != nil {
+					return Result{}, sendErr
+				}
+				otpPayload, err = w.collectAndValidateOTP(ctx, false)
+				if err != nil {
+					return Result{}, err
+				}
 			}
 		}
 	}
@@ -1040,6 +1052,11 @@ func (w *worker) registerUser(ctx context.Context) (map[string]any, error) {
 	}, headers, true)
 	if err != nil {
 		return nil, err
+	}
+	if responseErrorCode(payload) == "invalid_auth_step" {
+		if redirect := errorRedirectURL(payload); isLoginRedirectURL(redirect) {
+			return nil, &alreadyRegisteredError{message: fmt.Sprintf("user/register HTTP %d: %s", status, responseError(payload)), redirectURL: redirect}
+		}
 	}
 	if status != http.StatusOK {
 		return nil, fmt.Errorf("user/register HTTP %d: %s", status, responseError(payload))
@@ -1995,6 +2012,41 @@ func oauthCode(target string) string {
 func cleanString(v any) string {
 	s, _ := v.(string)
 	return strings.TrimSpace(s)
+}
+
+type alreadyRegisteredError struct {
+	message     string
+	redirectURL string
+}
+
+func (e *alreadyRegisteredError) Error() string { return e.message }
+
+func errorRedirectURL(payload map[string]any) string {
+	if errObj, ok := payload["error"].(map[string]any); ok {
+		if value := cleanString(errObj["redirect_uri"]); value != "" {
+			return value
+		}
+	}
+	return cleanString(payload["redirect_uri"])
+}
+
+func isLoginRedirectURL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	path := strings.ToLower(strings.TrimSuffix(parsed.Path, "/"))
+	if strings.HasPrefix(path, "/auth/login_with") {
+		return true
+	}
+	if host == "chatgpt.com" && strings.HasPrefix(path, "/auth/login") {
+		return true
+	}
+	if host == "auth.openai.com" && (path == "/log-in" || path == "/log-in/password" || path == "/log-in-or-create-account") {
+		return true
+	}
+	return false
 }
 
 type registrationDisallowedError struct{ message string }

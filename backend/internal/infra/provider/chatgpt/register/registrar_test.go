@@ -25,6 +25,7 @@ type mockRoundTripper struct {
 	directOTPSend      bool
 	passwordlessLogin  bool
 	platformOAuth      bool
+	existingRegister   bool
 }
 
 func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -78,7 +79,12 @@ func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 			response = `<html></html>`
 		}
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/user/register":
-		response = `{"continue_url":"https://auth.openai.com/api/accounts/email-otp/send"}`
+		if m.existingRegister {
+			status = http.StatusBadRequest
+			response = `{"error":{"code":"invalid_auth_step","message":"Invalid authorization step.","redirect_uri":"https://chatgpt.com/auth/login_with?callback_path=/"}}`
+		} else {
+			response = `{"continue_url":"https://auth.openai.com/api/accounts/email-otp/send"}`
+		}
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/email-otp/send":
 		if m.directOTPSend {
 			response = `{"page":{"type":"email_otp_verification"}}`
@@ -94,7 +100,7 @@ func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 		if m.invalidOTPOnce && m.otpValidations == 1 {
 			status = http.StatusBadRequest
 			response = `{"error":{"code":"wrong_email_otp_code"}}`
-		} else if m.existingLogin {
+		} else if m.existingLogin || m.existingRegister {
 			response = `{"continue_url":"https://chatgpt.com/api/auth/callback/openai?code=existing"}`
 		} else {
 			response = `{"continue_url":"https://auth.openai.com/about-you"}`
@@ -433,5 +439,40 @@ func TestRegisterFallsBackToWebSessionWhenPlatformOAuthUnavailable(t *testing.T)
 	}
 	if result.AccessToken == "" || result.SessionJSON["sessionToken"] != "session-cookie" {
 		t.Fatalf("web session fallback missing: %+v", result)
+	}
+}
+
+func TestRegisterExistingEmailFromUserRegisterRequiresLoginSwitch(t *testing.T) {
+	transport := &mockRoundTripper{existingRegister: true}
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Transport: transport, Jar: jar}
+	_, err := NewRegistrar().Register(context.Background(), Options{
+		Email: "test@example.com", Password: "Password123!", DeviceID: "device-123", Client: client,
+		WaitOTP: func(context.Context, int) (string, error) { return "123456", nil },
+	})
+	if err == nil || !strings.Contains(err.Error(), "该邮箱已注册") {
+		t.Fatalf("expected already-registered error, got %v", err)
+	}
+	if transport.passwordlessCalls != 0 || transport.otpValidations != 0 {
+		t.Fatalf("existing login should not start with switch off: passwordless=%d otp=%d", transport.passwordlessCalls, transport.otpValidations)
+	}
+}
+
+func TestRegisterExistingEmailFromUserRegisterLogsInWithOTP(t *testing.T) {
+	transport := &mockRoundTripper{existingRegister: true}
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Transport: transport, Jar: jar}
+	result, err := NewRegistrar().Register(context.Background(), Options{
+		Email: "test@example.com", Password: "Password123!", DeviceID: "device-123", Client: client, LoginExisting: true,
+		WaitOTP: func(context.Context, int) (string, error) { return "123456", nil },
+	})
+	if err != nil {
+		t.Fatalf("Register existing account from user/register redirect: %v", err)
+	}
+	if !result.LoggedInExisting || result.AccessToken == "" {
+		t.Fatalf("expected existing login result, got %+v", result)
+	}
+	if transport.passwordlessCalls != 1 || transport.otpValidations != 1 {
+		t.Fatalf("passwordlessCalls=%d otpValidations=%d, want 1/1", transport.passwordlessCalls, transport.otpValidations)
 	}
 }
