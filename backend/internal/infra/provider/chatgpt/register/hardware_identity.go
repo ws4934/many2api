@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chenyme/grok2api/backend/internal/infra/provider/chatgpt/browserprofile"
 	"github.com/google/uuid"
 )
 
@@ -180,9 +181,15 @@ var localeProfiles = []localeProfile{
 	{"en-US", "en-US", "en-US,en;q=0.9", "America/Los_Angeles", "Pacific Standard Time"},
 	{"ja-JP", "ja-JP", "ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7", "Asia/Tokyo", "Japan Standard Time"},
 	{"en-SG", "en-SG", "en-SG,en-US;q=0.9,en;q=0.8", "Asia/Singapore", "Singapore Standard Time"},
-	{"en-GB", "en-GB", "en-GB,en-US;q=0.9,en;q=0.8", "Europe/London", "British Summer Time"},
-	{"de-DE", "de-DE", "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7", "Europe/Berlin", "Central European Summer Time"},
+	{"en-GB", "en-GB", "en-GB,en-US;q=0.9,en;q=0.8", "Europe/London", "Greenwich Mean Time"},
+	{"de-DE", "de-DE", "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7", "Europe/Berlin", "Central European Standard Time"},
 	{"zh-CN", "zh-CN", "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7", "Asia/Shanghai", "China Standard Time"},
+	{"en-AU", "en-AU", "en-AU,en-US;q=0.9,en;q=0.8", "Australia/Sydney", "Australian Eastern Standard Time"},
+	{"en-CA", "en-CA", "en-CA,en-US;q=0.9,en;q=0.8", "America/Toronto", "Eastern Standard Time"},
+	{"fr-FR", "fr-FR", "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7", "Europe/Paris", "Central European Standard Time"},
+	{"nl-NL", "nl-NL", "nl-NL,nl;q=0.9,en-US;q=0.8,en;q=0.7", "Europe/Amsterdam", "Central European Standard Time"},
+	{"es-ES", "es-ES", "es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7", "Europe/Madrid", "Central European Standard Time"},
+	{"it-IT", "it-IT", "it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7", "Europe/Rome", "Central European Standard Time"},
 }
 
 // storageQuotaPool holds the StorageManager.estimate() quota a desktop Chrome
@@ -199,9 +206,15 @@ var storageQuotaPool = []int64{
 // hardwareIdentityForSeed maps a stable seed onto one coherent machine/browser
 // identity. An empty seed yields a fixed identity for tests/defaults.
 func hardwareIdentityForSeed(seed string) hardwareIdentity {
+	return hardwareIdentityForSeedCountry(seed, "")
+}
+
+// hardwareIdentityForSeedCountry picks a locale/timezone consistent with the
+// proxy exit country so a US exit never presents zh-CN/Asia-Shanghai, etc.
+func hardwareIdentityForSeedCountry(seed, country string) hardwareIdentity {
 	seed = strings.TrimSpace(seed)
 	osP := osProfiles[seedIndex(seed, "os", len(osProfiles))]
-	loc := localeProfiles[seedIndex(seed, "locale", len(localeProfiles))]
+	loc := localeProfileForCountry(seed, country)
 	profile := osP.Profiles[seedIndex(seed, "profile:"+osP.Family, len(osP.Profiles))]
 	core := profile.Core
 	gpu := osP.GPUPool[0]
@@ -242,6 +255,132 @@ func hardwareIdentityForSeed(seed string) hardwareIdentity {
 		TimezoneName:           loc.TimezoneName,
 		OSFamily:               osP.Family,
 		Seed:                   seed,
+	}
+}
+
+func localeProfileForCountry(seed, country string) localeProfile {
+	switch strings.ToUpper(strings.TrimSpace(country)) {
+	case "US", "PR", "GU", "VI":
+		return localeProfiles[0]
+	case "JP":
+		return localeProfiles[1]
+	case "SG", "MY":
+		return localeProfiles[2]
+	case "GB", "IE":
+		return localeProfiles[3]
+	case "DE", "AT", "CH":
+		return localeProfiles[4]
+	case "CN", "HK", "TW", "MO":
+		return localeProfiles[5]
+	case "AU", "NZ":
+		return localeProfiles[6]
+	case "CA":
+		return localeProfiles[7]
+	case "FR", "BE", "LU":
+		return localeProfiles[8]
+	case "NL":
+		return localeProfiles[9]
+	case "ES", "PT":
+		return localeProfiles[10]
+	case "IT":
+		return localeProfiles[11]
+	}
+	// Unknown exit country: keep a coherent English locale instead of randomly
+	// presenting an unrelated language/timezone.
+	if strings.TrimSpace(country) != "" {
+		return localeProfiles[0]
+	}
+	return localeProfiles[seedIndex(seed, "locale", len(localeProfiles))]
+}
+
+var timezoneLongNames = map[string][2]string{
+	"America/Los_Angeles": {"Pacific Standard Time", "Pacific Daylight Time"},
+	"Asia/Tokyo":          {"Japan Standard Time", "Japan Standard Time"},
+	"Asia/Singapore":      {"Singapore Standard Time", "Singapore Standard Time"},
+	"Europe/London":       {"Greenwich Mean Time", "British Summer Time"},
+	"Europe/Berlin":       {"Central European Standard Time", "Central European Summer Time"},
+	"Asia/Shanghai":       {"China Standard Time", "China Standard Time"},
+	"Australia/Sydney":    {"Australian Eastern Standard Time", "Australian Eastern Daylight Time"},
+	"America/Toronto":     {"Eastern Standard Time", "Eastern Daylight Time"},
+	"Europe/Paris":        {"Central European Standard Time", "Central European Summer Time"},
+	"Europe/Amsterdam":    {"Central European Standard Time", "Central European Summer Time"},
+	"Europe/Madrid":       {"Central European Standard Time", "Central European Summer Time"},
+	"Europe/Rome":         {"Central European Standard Time", "Central European Summer Time"},
+}
+
+// timezoneLongName mirrors the long zone name Chrome puts in Date.toString(),
+// switching to the daylight name only while the location is actually in DST.
+func (h hardwareIdentity) timezoneLongName(now time.Time) string {
+	names, ok := timezoneLongNames[h.TimezoneIANA]
+	if !ok {
+		if h.TimezoneName != "" {
+			return h.TimezoneName
+		}
+		_, _ = now.In(h.timezoneLocation()).Zone()
+		return now.In(h.timezoneLocation()).Format("MST")
+	}
+	if len(names) > 1 && names[1] != "" && now.In(h.timezoneLocation()).IsDST() {
+		return names[1]
+	}
+	return names[0]
+}
+
+// browserProfile converts the registration machine identity into the stored
+// browser profile so subsequent account requests keep the same UA, client
+// hints, locale, timezone, screen and hardware values.
+func (h hardwareIdentity) browserProfile() browserprofile.Profile {
+	osName := "macOS"
+	switch h.OSFamily {
+	case "windows":
+		osName = "Windows"
+	case "linux":
+		osName = "Linux"
+	}
+	availWidth, availHeight := h.avail()
+	viewportWidth, viewportHeight := h.viewport()
+	languages := make([]string, 0, 2)
+	for _, part := range strings.Split(h.LocaleList, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			languages = append(languages, trimmed)
+		}
+	}
+	return browserprofile.Profile{
+		Name:                   "registration-" + h.OSFamily + "-chrome146",
+		TLSProfile:             "chrome_146",
+		BrowserFamily:          "chrome",
+		BrowserOS:              osName,
+		NavigatorPlatform:      h.Platform,
+		NavigatorVendor:        h.Vendor,
+		UserAgentDataPlatform:  h.SecCHUAPlatform,
+		ChromeMajor:            "146",
+		ChromeFullVersion:      "146.0.0.0",
+		UserAgent:              h.UserAgent,
+		SecCHUA:                h.SecCHUA,
+		SecCHUAFullVersionList: h.SecCHUAFullVersionList,
+		SecCHUAPlatform:        quotedHeader(h.SecCHUAPlatform),
+		SecCHUAPlatformVersion: quotedHeader(h.SecCHUAPlatformVersion),
+		SecCHUAMobile:          "?0",
+		SecCHUAArch:            quotedHeader(h.SecCHUAArch),
+		SecCHUABitness:         `"64"`,
+		SecCHUAModel:           `""`,
+		AcceptLanguage:         h.AcceptLanguage,
+		NavigatorLanguage:      h.LocaleTag,
+		NavigatorLanguages:     languages,
+		TimezoneIANA:           h.TimezoneIANA,
+		TimezoneName:           h.timezoneLongName(time.Now()),
+		TimezoneOffsetMinutes:  h.timezoneOffsetMinutes(time.Now()),
+		ScreenWidth:            h.Resolution[0],
+		ScreenHeight:           h.Resolution[1],
+		AvailWidth:             availWidth,
+		AvailHeight:            availHeight,
+		OuterWidth:             h.Resolution[0],
+		OuterHeight:            h.Resolution[1],
+		InnerWidth:             viewportWidth,
+		InnerHeight:            viewportHeight,
+		HardwareConcurrency:    h.Core,
+		DeviceMemory:           h.DeviceMemory,
+		JSHeapSizeLimit:        4294967296,
+		DevicePixelRatio:       h.PixelRatio,
 	}
 }
 

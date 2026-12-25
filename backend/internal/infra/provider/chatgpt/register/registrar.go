@@ -41,6 +41,12 @@ type Options struct {
 	// LoginOnly forbids creating a new upstream account. Used when refreshing
 	// an existing account's credentials from the accounts page.
 	LoginOnly bool
+	// ExitCountry is the proxy exit country (ISO code). It keeps locale and
+	// timezone aligned with the IP geolocation during registration.
+	ExitCountry string
+	// HumanPacing adds small randomized pauses between browser-like steps and
+	// bootstrap requests. Tests leave it off; the registration service enables it.
+	HumanPacing bool
 }
 
 type Result struct {
@@ -61,6 +67,15 @@ type Result struct {
 	// these credentials over the temporary web session cookies.
 	PlatformOAuth      *PlatformOAuth
 	PlatformOAuthError string
+	// BrowserProfile is the JSON browserprofile.Profile matching the
+	// registration identity, persisted so later account requests stay coherent.
+	BrowserProfile string
+	// ClientVersion/ClientBuild are the web build identifiers observed during
+	// registration so later requests send the same client headers.
+	ClientVersion string
+	ClientBuild   string
+	// SessionID is the browser oai-session-id used during registration.
+	SessionID string
 }
 
 // PlatformOAuth is the token set returned by auth.openai.com/oauth/token for
@@ -92,8 +107,28 @@ type worker struct {
 	clientBuildNumber string
 	clientVersion     string
 	hw                hardwareIdentity
+	traceIDHex        string
+	traceIDUint       uint64
 	frameLoadedIframe bool
 	frameLoadedTop    bool
+}
+
+func (w *worker) humanPause(ctx context.Context, min, max time.Duration) {
+	if !w.opts.HumanPacing || max <= 0 {
+		return
+	}
+	if max <= min {
+		max = min + time.Millisecond
+	}
+	var buf [8]byte
+	_, _ = rand.Read(buf[:])
+	delay := min + time.Duration(binary.BigEndian.Uint64(buf[:])%uint64(max-min))
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
 }
 
 func (w *worker) rotateDocumentNavigationID() {
@@ -204,7 +239,15 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 	if opts.DeviceID == "" {
 		opts.DeviceID = newRegisterUUID()
 	}
-	w := &worker{opts: opts, client: opts.Client, device: opts.DeviceID, iframeSID: newRegisterUUID(), topSID: newRegisterUUID(), docNavID: newRegisterUUID(), oaiSessionID: newRegisterUUID(), clientBuildNumber: registerOAIClientBuildNum, clientVersion: registerOAIBuildID, hw: hardwareIdentityForSeed(newRegisterUUID())}
+	var trace [16]byte
+	_, _ = rand.Read(trace[:])
+	w := &worker{
+		opts: opts, client: opts.Client, device: opts.DeviceID,
+		iframeSID: newRegisterUUID(), topSID: newRegisterUUID(), docNavID: newRegisterUUID(), oaiSessionID: newRegisterUUID(),
+		clientBuildNumber: registerOAIClientBuildNum, clientVersion: registerOAIBuildID,
+		hw:         hardwareIdentityForSeedCountry(newRegisterUUID(), opts.ExitCountry),
+		traceIDHex: hex.EncodeToString(trace[:]), traceIDUint: binary.BigEndian.Uint64(trace[8:]),
+	}
 	// Seed the device cookie on both auth hosts before the first navigation.
 	for _, host := range []string{"https://auth.openai.com", "https://chatgpt.com"} {
 		if u, err := url.Parse(host); err == nil {
@@ -217,6 +260,7 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 		return Result{}, err
 	}
 	w.anonymousBootstrap(ctx)
+	w.humanPause(ctx, 140*time.Millisecond, 420*time.Millisecond)
 	w.step("开始授权")
 	authorizeFinalURL, err := w.authorize(ctx)
 	if err != nil {
@@ -254,6 +298,7 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 			if opts.LoginOnly {
 				return Result{}, errors.New("该邮箱在上游未注册或需要创建新账号，无法重新登录")
 			}
+			w.humanPause(ctx, 180*time.Millisecond, 520*time.Millisecond)
 			w.step("提交注册邮箱和密码")
 			registerPayload, registerErr := w.registerUser(ctx)
 			if registerErr != nil {
@@ -274,6 +319,7 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 				if stepErr != nil {
 					return Result{}, stepErr
 				}
+				w.humanPause(ctx, 120*time.Millisecond, 360*time.Millisecond)
 				w.step("发送邮箱验证码")
 				if sendErr := w.sendOTP(ctx, continueURL); sendErr != nil {
 					return Result{}, sendErr
@@ -341,6 +387,7 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 			if opts.LoginOnly {
 				return Result{}, errors.New("该邮箱在上游未注册，无法重新登录（不会创建新账号）")
 			}
+			w.humanPause(ctx, 160*time.Millisecond, 460*time.Millisecond)
 			callbackReferer = registerAuthBase + "/about-you"
 			w.step("填写账号资料")
 			if err := w.navigateAboutYou(ctx, nextURL); err != nil {
@@ -379,6 +426,7 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 			if opts.LoginOnly {
 				return Result{}, errors.New("该邮箱在上游未注册，无法重新登录（不会创建新账号）")
 			}
+			w.humanPause(ctx, 160*time.Millisecond, 460*time.Millisecond)
 			callbackReferer = registerAuthBase + "/about-you"
 			w.step("填写账号资料")
 			if err := w.navigateAboutYou(ctx, nextURL); err != nil {
@@ -439,6 +487,7 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 		return Result{}, err
 	}
 	w.authenticatedBootstrap(ctx, accessToken)
+	w.humanPause(ctx, 220*time.Millisecond, 620*time.Millisecond)
 	w.step("Platform OAuth 授权")
 	var platformOAuth *PlatformOAuth
 	var platformOAuthErr string
@@ -458,6 +507,10 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 		PlatformOAuth: platformOAuth, PlatformOAuthError: platformOAuthErr,
 	}
 	result.ExpiresAt = tokenExpiry(accessToken)
+	result.ClientVersion, result.ClientBuild, result.SessionID = w.clientVersion, w.clientBuildNumber, w.oaiSessionID
+	if profile, marshalErr := json.Marshal(w.hw.browserProfile()); marshalErr == nil {
+		result.BrowserProfile = string(profile)
+	}
 	if sessionToken := cleanString(session["sessionToken"]); sessionToken != "" {
 		result.SessionJSON["sessionToken"] = sessionToken
 	}
@@ -655,6 +708,7 @@ func (w *worker) authorizePlatformOAuth(ctx context.Context) (*PlatformOAuth, er
 	if code == "" {
 		return nil, errors.New("Platform OAuth 回调缺少授权码")
 	}
+	w.humanPause(ctx, 200*time.Millisecond, 560*time.Millisecond)
 	return w.exchangePlatformOAuth(ctx, code, verifier)
 }
 
@@ -663,6 +717,9 @@ func (w *worker) followPlatformOAuth(ctx context.Context, startURL string) (stri
 	referer := registerPlatformBase + "/"
 	selected := map[string]bool{}
 	for hop := 0; hop < 16; hop++ {
+		if hop > 0 {
+			w.humanPause(ctx, 80*time.Millisecond, 220*time.Millisecond)
+		}
 		if parsed, parseErr := url.Parse(current); parseErr == nil && strings.EqualFold(parsed.Hostname(), "platform.openai.com") && strings.TrimSuffix(parsed.Path, "/") == "/auth/callback" {
 			return current, nil
 		}
@@ -795,6 +852,7 @@ func (w *worker) collectAndValidateOTP(ctx context.Context, existing bool) (map[
 		if code == "" {
 			return nil, errors.New("email verification code is empty")
 		}
+		w.humanPause(ctx, 180*time.Millisecond, 520*time.Millisecond)
 		w.step("校验邮箱验证码")
 		otpPayload, err = w.validateOTP(ctx, code)
 		if err == nil {
@@ -1450,6 +1508,7 @@ func (w *worker) selectAccount(ctx context.Context, referer, html string) (strin
 	if sessionID == "" {
 		return "", errors.New("账号选择页缺少唯一 session_id，无法自动选择")
 	}
+	w.humanPause(ctx, 180*time.Millisecond, 480*time.Millisecond)
 	headers, headerErr := w.authSentinelHeaders(ctx, referer, "authorize_continue")
 	if headerErr != nil {
 		headers = w.jsonHeaders(referer)
@@ -1696,7 +1755,7 @@ func (w *worker) chatgptHeaders(referer string) map[string]string {
 		"oai-client-version": w.clientVersion, "oai-device-id": w.device,
 		"oai-language": w.hw.LocaleTag, "oai-session-id": w.oaiSessionID,
 	}
-	for key, value := range registerTraceHeaders() {
+	for key, value := range w.registerTraceHeaders() {
 		headers[key] = value
 	}
 	if referer != "" {
@@ -1717,55 +1776,76 @@ func (w *worker) anonymousBootstrap(ctx context.Context) {
 		{"https://chatgpt.com/backend-anon/me", w.chatgptHeaders(referer)},
 	}
 	for _, check := range checks {
+		w.humanPause(ctx, 60*time.Millisecond, 180*time.Millisecond)
 		_, _, _, _, _ = w.request(ctx, http.MethodGet, check.target, nil, check.headers, true)
 	}
 }
 
 func (w *worker) authenticatedBootstrap(ctx context.Context, accessToken string) {
 	referer := "https://chatgpt.com/"
-	headers := w.chatgptHeaders(referer)
-	headers["Authorization"] = "Bearer " + accessToken
 	offset := -w.hw.timezoneOffsetMinutes(time.Now())
-	targets := []string{
+	get := func(target string) {
+		w.humanPause(ctx, 70*time.Millisecond, 220*time.Millisecond)
+		headers := w.chatgptHeaders(referer)
+		headers["Authorization"] = "Bearer " + accessToken
+		_, _, _, _, _ = w.request(ctx, http.MethodGet, target, nil, headers, true)
+	}
+	post := func(target string, payload any) (int, map[string]any) {
+		w.humanPause(ctx, 80*time.Millisecond, 240*time.Millisecond)
+		headers := w.chatgptHeaders(referer)
+		headers["Authorization"] = "Bearer " + accessToken
+		status, body, _, _, _ := w.request(ctx, http.MethodPost, target, payload, headers, true)
+		return status, body
+	}
+	for _, target := range []string{
 		"https://chatgpt.com/backend-api/user_granular_consent",
 		"https://chatgpt.com/backend-api/settings/is_adult",
 		"https://chatgpt.com/backend-api/accounts/optimized/check",
 		"https://chatgpt.com/backend-api/me",
 		fmt.Sprintf("https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27?timezone_offset_min=%d", offset),
 		"https://chatgpt.com/backend-api/settings/user",
-		"https://chatgpt.com/backend-api/system_hints?mode=basic",
-		"https://chatgpt.com/backend-api/system_hints?mode=plugins&suggestions=true",
-		"https://chatgpt.com/backend-api/system_hints?mode=custom_agents",
-		"https://chatgpt.com/backend-api/models?iim=false&is_gizmo=false&supports_model_picker_upgrade_presets=true",
-		"https://chatgpt.com/backend-api/calpico/chatgpt/rooms/summary?limit=10&include_pinned=true&include_magic_link=false",
-		"https://chatgpt.com/backend-api/pins",
-		"https://chatgpt.com/backend-api/conversations?offset=0&limit=28&order=updated&is_archived=false&is_starred=false",
-		"https://chatgpt.com/backend-api/aip/first-party/eligibility",
+	} {
+		get(target)
 	}
-	for _, target := range targets {
-		_, _, _, _, _ = w.request(ctx, http.MethodGet, target, nil, headers, true)
-	}
-	// Best-effort chat requirements handshake, matching the web bootstrap order.
+	// Best-effort chat requirements handshake, matching the web bootstrap order:
+	// prepare before model/hint requests and finalize after them.
 	p := buildLegacyRequirementsTokenWithSID(w.hw, w.hw.UserAgent, w.topSID)
-	status, prepare, _, _, err := w.request(ctx, http.MethodPost, "https://chatgpt.com/backend-api/sentinel/chat-requirements/prepare", map[string]any{"p": p}, headers, true)
-	if err == nil && status == http.StatusOK {
-		prepareToken := cleanString(prepare["prepare_token"])
+	status, prepare := post("https://chatgpt.com/backend-api/sentinel/chat-requirements/prepare", map[string]any{"p": p})
+	prepareToken := ""
+	if status == http.StatusOK {
+		prepareToken = cleanString(prepare["prepare_token"])
 		if prepareToken == "" {
 			prepareToken = cleanString(prepare["token"])
 		}
 		if prepareToken == "" {
 			prepareToken = cleanString(prepare["c"])
 		}
-		if prepareToken != "" {
-			finalize := map[string]any{"prepare_token": prepareToken}
-			if v, ok := prepare["proofofwork"]; ok && v != nil {
-				finalize["proofofwork"] = v
-			}
-			if v, ok := prepare["turnstile"]; ok && v != nil {
-				finalize["turnstile"] = v
-			}
-			_, _, _, _, _ = w.request(ctx, http.MethodPost, "https://chatgpt.com/backend-api/sentinel/chat-requirements/finalize", finalize, headers, true)
+	}
+	for _, target := range []string{
+		"https://chatgpt.com/backend-api/system_hints?mode=basic",
+		"https://chatgpt.com/backend-api/system_hints?mode=plugins&suggestions=true",
+		"https://chatgpt.com/backend-api/system_hints?mode=custom_agents",
+		"https://chatgpt.com/backend-api/models?iim=false&is_gizmo=false&supports_model_picker_upgrade_presets=true",
+	} {
+		get(target)
+	}
+	if prepareToken != "" {
+		finalize := map[string]any{"prepare_token": prepareToken}
+		if v, ok := prepare["proofofwork"]; ok && v != nil {
+			finalize["proofofwork"] = v
 		}
+		if v, ok := prepare["turnstile"]; ok && v != nil {
+			finalize["turnstile"] = v
+		}
+		_, _ = post("https://chatgpt.com/backend-api/sentinel/chat-requirements/finalize", finalize)
+	}
+	for _, target := range []string{
+		"https://chatgpt.com/backend-api/calpico/chatgpt/rooms/summary?limit=10&include_pinned=true&include_magic_link=false",
+		"https://chatgpt.com/backend-api/pins",
+		"https://chatgpt.com/backend-api/conversations?offset=0&limit=28&order=updated&is_archived=false&is_starred=false",
+		"https://chatgpt.com/backend-api/aip/first-party/eligibility",
+	} {
+		get(target)
 	}
 }
 
@@ -1778,7 +1858,7 @@ func (w *worker) nextAuthHeaders(referer string) map[string]string {
 		"sec-ch-ua-platform-version": quotedHeader(w.hw.SecCHUAPlatformVersion), "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors",
 		"sec-fetch-dest": "empty", "priority": "u=1, i",
 	}
-	for key, value := range registerTraceHeaders() {
+	for key, value := range w.registerTraceHeaders() {
 		headers[key] = value
 	}
 	if referer != "" {
@@ -1787,15 +1867,23 @@ func (w *worker) nextAuthHeaders(referer string) map[string]string {
 	return headers
 }
 
-func registerTraceHeaders() map[string]string {
-	var trace [16]byte
+// registerTraceHeaders keeps one Datadog trace id for the whole browser
+// session while each request gets a fresh parent span, matching RUM traces
+// instead of inventing an unrelated trace id on every request.
+func (w *worker) registerTraceHeaders() map[string]string {
 	var parent [8]byte
-	_, _ = rand.Read(trace[:])
 	_, _ = rand.Read(parent[:])
 	parentID := binary.BigEndian.Uint64(parent[:])
-	traceID := binary.BigEndian.Uint64(trace[8:])
+	traceHex := w.traceIDHex
+	traceID := w.traceIDUint
+	if traceHex == "" {
+		var trace [16]byte
+		_, _ = rand.Read(trace[:])
+		traceHex = hex.EncodeToString(trace[:])
+		traceID = binary.BigEndian.Uint64(trace[8:])
+	}
 	return map[string]string{
-		"traceparent":                 "00-" + hex.EncodeToString(trace[:]) + "-" + fmt.Sprintf("%016x", parentID) + "-01",
+		"traceparent":                 "00-" + traceHex + "-" + fmt.Sprintf("%016x", parentID) + "-01",
 		"tracestate":                  "dd=s:1;o=rum",
 		"x-datadog-origin":            "rum",
 		"x-datadog-parent-id":         strconv.FormatUint(parentID, 10),
@@ -1912,7 +2000,7 @@ func (w *worker) jsonHeaders(referer string) map[string]string {
 		"sec-ch-ua-model": `""`, "sec-ch-ua-platform": quotedHeader(w.hw.SecCHUAPlatform), "sec-ch-ua-platform-version": quotedHeader(w.hw.SecCHUAPlatformVersion),
 		"sec-fetch-dest": "empty", "sec-fetch-mode": "cors", "sec-fetch-site": "same-origin",
 	}
-	for key, value := range registerTraceHeaders() {
+	for key, value := range w.registerTraceHeaders() {
 		headers[key] = value
 	}
 	if referer != "" {

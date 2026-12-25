@@ -102,6 +102,7 @@ type credentials struct {
 	DeviceID                   string
 	SessionID                  string
 	BrowserProfile             string
+	ClientVersion, ClientBuild string
 	WorkspaceID, WorkspacePlan string // resolved for authenticated API calls, not persisted in credential state
 	// ExpiresAt is the access token expiry; it is not part of the state.
 	ExpiresAt time.Time
@@ -112,6 +113,7 @@ func credentialsOf(accessToken, refreshToken string, state map[string]string) cr
 		AccessToken: accessToken, RefreshToken: refreshToken, ExpiresAt: tokenExpiry(accessToken),
 		IDToken: state["id_token"], ClientProfile: state["client_profile"], DeviceID: state["device_id"],
 		SessionID: state["session_id"], BrowserProfile: state["browser_profile"],
+		ClientVersion: state["client_version"], ClientBuild: state["client_build_number"],
 	}
 	if state["auth_kind"] == webSessionAuthKind {
 		c.WebSession, c.RefreshToken = refreshToken, ""
@@ -130,7 +132,7 @@ func credentialsOf(accessToken, refreshToken string, state map[string]string) cr
 
 func (c credentials) state() map[string]string {
 	state := map[string]string{}
-	for key, value := range map[string]string{"id_token": c.IDToken, "client_profile": c.ClientProfile, "device_id": c.DeviceID, "session_id": c.SessionID, "browser_profile": c.BrowserProfile} {
+	for key, value := range map[string]string{"id_token": c.IDToken, "client_profile": c.ClientProfile, "device_id": c.DeviceID, "session_id": c.SessionID, "browser_profile": c.BrowserProfile, "client_version": c.ClientVersion, "client_build_number": c.ClientBuild} {
 		if value != "" {
 			state[key] = value
 		}

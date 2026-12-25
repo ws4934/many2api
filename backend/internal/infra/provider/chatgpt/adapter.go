@@ -118,6 +118,12 @@ func wire(ctx context.Context, c credentials) (wireAccount, error) {
 		}
 	}
 	fields := map[string]any{"browser_profile": p, "oai_device_id": c.DeviceID, "oai_session_id": c.SessionID}
+	if c.ClientVersion != "" {
+		fields["oai_client_version"] = c.ClientVersion
+	}
+	if c.ClientBuild != "" {
+		fields["oai_client_build"] = c.ClientBuild
+	}
 	if c.WorkspaceID != "" {
 		fields["workspace_id"] = c.WorkspaceID
 	}

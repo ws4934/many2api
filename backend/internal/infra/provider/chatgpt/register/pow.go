@@ -234,10 +234,7 @@ var powProcessStart = time.Now()
 func powLocalTimeString(now time.Time, hw hardwareIdentity) string {
 	local := now.In(hw.timezoneLocation())
 	_, offset := local.Zone()
-	label := hw.TimezoneName
-	if label == "" {
-		label = local.Format("MST")
-	}
+	label := hw.timezoneLongName(now)
 	return local.Format("Mon Jan 02 2006 15:04:05") + " " + formatGMTOffset(offset) + " (" + label + ")"
 }
 

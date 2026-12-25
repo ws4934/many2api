@@ -570,6 +570,7 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 		fail(errors.New("出口管理器不可用"))
 		return
 	}
+	exitCountry := ""
 	if strings.TrimSpace(encryptedProxy) != "" {
 		sess.setStep("检测代理")
 		probe := s.egress.ProbeProxyProfile(ctx, egressdomain.ProxyProfile{EncryptedProxyURL: encryptedProxy})
@@ -578,6 +579,7 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 			fail(fmt.Errorf("代理检测失败: %s", probe.ErrorCode))
 			return
 		}
+		exitCountry = strings.ToUpper(strings.TrimSpace(probe.Country))
 		detail := fmt.Sprintf("代理检测通过: 出口 %s", probe.ExitIP)
 		if probe.Country != "" {
 			detail += " (" + probe.Country + ")"
@@ -672,7 +674,7 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 		return code, waitErr
 	}
 	result, err := s.registrar.Register(ctx, chatgptregister.Options{
-		Email: email, DeviceID: deviceID, Client: client, LoginExisting: input.LoginExisting, LoginOnly: relogin != nil,
+		Email: email, DeviceID: deviceID, Client: client, LoginExisting: input.LoginExisting, LoginOnly: relogin != nil, ExitCountry: exitCountry, HumanPacing: true,
 		FirstName: strings.TrimSpace(input.FirstName), LastName: strings.TrimSpace(input.LastName),
 		BirthDate: strings.TrimSpace(input.BirthDate),
 		OnStep: func(step string) {
@@ -1036,7 +1038,16 @@ func (s *Service) buildSeed(result chatgptregister.Result, deviceID string) (pro
 	if result.PlatformOAuth != nil {
 		oauth := result.PlatformOAuth
 		state := map[string]string{
-			"client_profile": "platform_pkce_v1", "device_id": deviceID, "session_id": uuid.NewString(),
+			"client_profile": "platform_pkce_v1", "device_id": deviceID, "session_id": cmp.Or(result.SessionID, uuid.NewString()),
+		}
+		if result.BrowserProfile != "" {
+			state["browser_profile"] = result.BrowserProfile
+		}
+		if result.ClientVersion != "" {
+			state["client_version"] = result.ClientVersion
+		}
+		if result.ClientBuild != "" {
+			state["client_build_number"] = result.ClientBuild
 		}
 		if oauth.IDToken != "" {
 			state["id_token"] = oauth.IDToken
@@ -1077,7 +1088,16 @@ func (s *Service) buildSeed(result chatgptregister.Result, deviceID string) (pro
 		return provider.CredentialSeed{}, err
 	}
 	state := map[string]string{
-		"auth_kind": "web_session", "device_id": deviceID, "session_id": uuid.NewString(),
+		"auth_kind": "web_session", "device_id": deviceID, "session_id": cmp.Or(result.SessionID, uuid.NewString()),
+	}
+	if result.BrowserProfile != "" {
+		state["browser_profile"] = result.BrowserProfile
+	}
+	if result.ClientVersion != "" {
+		state["client_version"] = result.ClientVersion
+	}
+	if result.ClientBuild != "" {
+		state["client_build_number"] = result.ClientBuild
 	}
 	if expires, ok := result.SessionJSON["expires"].(string); ok && strings.TrimSpace(expires) != "" {
 		state["session_expires_at"] = expires

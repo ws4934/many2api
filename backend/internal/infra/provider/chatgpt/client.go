@@ -283,7 +283,15 @@ func setOpenAIHeaders(req *http.Request, path, token string, a map[string]any) {
 	for k, v := range fp.Profile.Headers() {
 		req.Header.Set(k, v)
 	}
-	for k, v := range map[string]string{"Authorization": "Bearer " + token, "Accept": "application/json", "Origin": "https://chatgpt.com", "Referer": "https://chatgpt.com/", "Cache-Control": "no-cache", "OAI-Device-Id": fp.DeviceID, "OAI-Session-Id": fp.SessionID, "OAI-Language": browserLanguage(fp.Profile), "OAI-Client-Version": openAIClientVersion, "OAI-Client-Build-Number": openAIClientBuild, "X-OpenAI-Target-Path": path, "X-OpenAI-Target-Route": path} {
+	clientVersion := aiString(a, "oai_client_version")
+	if clientVersion == "" {
+		clientVersion = openAIClientVersion
+	}
+	clientBuild := aiString(a, "oai_client_build")
+	if clientBuild == "" {
+		clientBuild = openAIClientBuild
+	}
+	for k, v := range map[string]string{"Authorization": "Bearer " + token, "Accept": "application/json", "Origin": "https://chatgpt.com", "Referer": "https://chatgpt.com/", "Cache-Control": "no-cache", "OAI-Device-Id": fp.DeviceID, "OAI-Session-Id": fp.SessionID, "OAI-Language": browserLanguage(fp.Profile), "OAI-Client-Version": clientVersion, "OAI-Client-Build-Number": clientBuild, "X-OpenAI-Target-Path": path, "X-OpenAI-Target-Route": path} {
 		req.Header.Set(k, v)
 	}
 }

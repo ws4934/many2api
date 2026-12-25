@@ -50,19 +50,19 @@ type Profile struct {
 	HardwareConcurrency    int      `json:"hardware_concurrency"`
 	DeviceMemory           int      `json:"device_memory"`
 	JSHeapSizeLimit        int64    `json:"js_heap_size_limit"`
-	DevicePixelRatio       int      `json:"device_pixel_ratio"`
+	DevicePixelRatio       float64  `json:"device_pixel_ratio"`
 }
 
 // Base contains the fields that Turb's protocol profile keeps
-// stable across its candidate desktop environments. tls-client v1.9.2 has a
-// Chrome 131 profile, so the HTTP and JavaScript versions intentionally stay
-// on Chrome 131 until a matching newer TLS profile is available locally.
+// stable across its candidate desktop environments. Registration now presents
+// Chrome 146, and tls-client has a matching Chrome_146 TLS profile, so the
+// default and stored profiles use the same browser major as registration.
 func Base(width, height, cores int, heap int64) Profile {
-	const chromeMajor = "131"
-	const chromeFullVersion = "131.0.0.0"
+	const chromeMajor = "146"
+	const chromeFullVersion = "146.0.0.0"
 	return Profile{
 		Name:                   fmt.Sprintf("mac-chrome%s-%dx%d-%dc", chromeMajor, width, height, cores),
-		TLSProfile:             "chrome_131",
+		TLSProfile:             "chrome_146",
 		BrowserFamily:          "chrome",
 		BrowserOS:              "macOS",
 		NavigatorPlatform:      "MacIntel",
@@ -114,23 +114,26 @@ var browserProfilePool = []Profile{
 }
 
 func (p Profile) Valid() bool {
-	return p.TLSProfile == "chrome_131" &&
-		p.BrowserFamily == "chrome" &&
-		p.BrowserOS == "macOS" &&
-		p.UserAgent != "" && p.SecCHUA != "" &&
-		p.NavigatorPlatform != "" && p.UserAgentDataPlatform != "" &&
+	browserOS := p.BrowserOS == "macOS" || p.BrowserOS == "Windows" || p.BrowserOS == "Linux"
+	chromeMajor := p.ChromeMajor == "131" || p.ChromeMajor == "146"
+	return p.BrowserFamily == "chrome" && browserOS && chromeMajor &&
+		p.TLSProfile == "chrome_"+p.ChromeMajor &&
+		p.ChromeFullVersion != "" && strings.HasPrefix(p.ChromeFullVersion, p.ChromeMajor+".") &&
+		strings.Contains(p.UserAgent, "Chrome/"+p.ChromeFullVersion) &&
+		p.SecCHUA != "" && p.NavigatorPlatform != "" && p.UserAgentDataPlatform != "" &&
 		p.ScreenWidth > 0 && p.ScreenHeight > 0 &&
 		p.HardwareConcurrency > 0 && p.DeviceMemory > 0 &&
 		p.JSHeapSizeLimit > 0 && p.DevicePixelRatio > 0
 }
 
 func (p Profile) TLSClientProfile() profiles.ClientProfile {
-	// Stored profiles are always chrome_131 (see Valid). Only ForUserAgent
-	// produces another version, together with matching UA and client hints.
 	if profile, ok := profiles.MappedTLSClients[p.TLSProfile]; ok && p.TLSProfile != "" {
 		return profile
 	}
-	return profiles.Chrome_131
+	if p.ChromeMajor == "131" {
+		return profiles.Chrome_131
+	}
+	return profiles.Chrome_146
 }
 
 func (p Profile) NavigatorLanguagesValue() string {
@@ -153,10 +156,6 @@ func Parse(value any) (Profile, bool) {
 	raw, err := json.Marshal(value)
 	var profile Profile
 	if err != nil || json.Unmarshal(raw, &profile) != nil || !profile.Valid() {
-		return Profile{}, false
-	}
-	if profile.ChromeMajor != "131" || !strings.HasPrefix(profile.ChromeFullVersion, "131.") ||
-		!strings.Contains(profile.UserAgent, "Chrome/"+profile.ChromeFullVersion) {
 		return Profile{}, false
 	}
 	return profile, true

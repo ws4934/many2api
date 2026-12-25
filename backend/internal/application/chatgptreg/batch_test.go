@@ -239,7 +239,8 @@ func TestBuildSeedPrefersPlatformOAuth(t *testing.T) {
 	result := chatgptregister.Result{
 		Email: "a@example.com", UserID: "user-1", TeamID: "ws-1", Plan: "plus",
 		AccessToken: "web-AT", ExpiresAt: now.Add(time.Hour),
-		Cookies:       []*http.Cookie{{Name: "__Secure-next-auth.session-token", Value: "cookie"}},
+		Cookies:        []*http.Cookie{{Name: "__Secure-next-auth.session-token", Value: "cookie"}},
+		BrowserProfile: `{"name":"registration-macos-chrome146"}`, ClientVersion: "prod-registration", ClientBuild: "1234567", SessionID: "session-registration",
 		PlatformOAuth: &chatgptregister.PlatformOAuth{AccessToken: "oauth-AT", RefreshToken: "oauth-RT", IDToken: "oauth-ID", ExpiresAt: now.Add(2 * time.Hour)},
 	}
 	seed, err := svc.buildSeed(result, "device-1")
@@ -248,6 +249,9 @@ func TestBuildSeedPrefersPlatformOAuth(t *testing.T) {
 	}
 	if seed.AccessToken != "oauth-AT" || seed.RefreshToken != "oauth-RT" || seed.State["client_profile"] != "platform_pkce_v1" || seed.State["auth_kind"] != "" || seed.State["id_token"] != "oauth-ID" || seed.State["device_id"] != "device-1" {
 		t.Fatalf("seed = %+v state=%v", seed, seed.State)
+	}
+	if seed.State["browser_profile"] == "" || seed.State["client_version"] != "prod-registration" || seed.State["client_build_number"] != "1234567" || seed.State["session_id"] != "session-registration" {
+		t.Fatalf("registration browser/client state missing: %v", seed.State)
 	}
 	if !seed.ExpiresAt.Equal(now.Add(2 * time.Hour)) {
 		t.Fatalf("expiresAt = %v", seed.ExpiresAt)
@@ -259,5 +263,8 @@ func TestBuildSeedPrefersPlatformOAuth(t *testing.T) {
 	}
 	if seed.State["auth_kind"] != "web_session" || seed.AccessToken != "web-AT" || seed.RefreshToken == "oauth-RT" {
 		t.Fatalf("fallback seed = %+v state=%v", seed, seed.State)
+	}
+	if seed.State["browser_profile"] == "" || seed.State["client_version"] != "prod-registration" {
+		t.Fatalf("fallback registration state missing: %v", seed.State)
 	}
 }
