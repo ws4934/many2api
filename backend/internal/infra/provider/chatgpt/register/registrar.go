@@ -38,6 +38,9 @@ type Options struct {
 	WaitOTP       func(context.Context, int) (string, error)
 	ResendOTP     func(context.Context) error
 	LoginExisting bool
+	// LoginOnly forbids creating a new upstream account. Used when refreshing
+	// an existing account's credentials from the accounts page.
+	LoginOnly bool
 }
 
 type Result struct {
@@ -53,6 +56,20 @@ type Result struct {
 	SessionJSON      map[string]any
 	Cookies          []*http.Cookie
 	LoggedInExisting bool
+	// PlatformOAuth is present when the freshly registered account was also
+	// authorized through the Platform OAuth PKCE client. Callers should prefer
+	// these credentials over the temporary web session cookies.
+	PlatformOAuth      *PlatformOAuth
+	PlatformOAuthError string
+}
+
+// PlatformOAuth is the token set returned by auth.openai.com/oauth/token for
+// the Platform OAuth PKCE client.
+type PlatformOAuth struct {
+	AccessToken  string
+	RefreshToken string
+	IDToken      string
+	ExpiresAt    time.Time
 }
 
 const (
@@ -206,6 +223,16 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 		return Result{}, err
 	}
 	kind := landingKindFromURL(authorizeFinalURL)
+	if opts.LoginOnly && kind == "new" && authLandingPath(authorizeFinalURL) == "/email-verification" {
+		// Passwordless accounts sign in straight from /email-verification.
+		kind = "existing_otp"
+	}
+	if opts.LoginOnly && (kind == "new" || kind == "unknown") {
+		// Existing accounts may initially land on the shared create-account
+		// password page. Ask authorize/continue for the login screen instead of
+		// attempting user/register (which would return invalid_auth_step).
+		kind = "login"
+	}
 	existingLogin := false
 	var otpPayload map[string]any
 	nextURL := ""
@@ -224,6 +251,9 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 				return Result{}, navErr
 			}
 		} else {
+			if opts.LoginOnly {
+				return Result{}, errors.New("该邮箱在上游未注册或需要创建新账号，无法重新登录")
+			}
 			w.step("提交注册邮箱和密码")
 			registerPayload, registerErr := w.registerUser(ctx)
 			if registerErr != nil {
@@ -296,6 +326,9 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 			nextURL = recovered
 		}
 		if needsAboutYou {
+			if opts.LoginOnly {
+				return Result{}, errors.New("该邮箱在上游未注册，无法重新登录（不会创建新账号）")
+			}
 			callbackReferer = registerAuthBase + "/about-you"
 			w.step("填写账号资料")
 			if err := w.navigateAboutYou(ctx, nextURL); err != nil {
@@ -331,6 +364,9 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 		// about-you first. Follow the server-provided landing page rather than
 		// assuming a profile form is always required.
 		if nextURL == "" || strings.Contains(strings.ToLower(nextURL), "about-you") {
+			if opts.LoginOnly {
+				return Result{}, errors.New("该邮箱在上游未注册，无法重新登录（不会创建新账号）")
+			}
 			callbackReferer = registerAuthBase + "/about-you"
 			w.step("填写账号资料")
 			if err := w.navigateAboutYou(ctx, nextURL); err != nil {
@@ -391,12 +427,23 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 		return Result{}, err
 	}
 	w.authenticatedBootstrap(ctx, accessToken)
+	w.step("Platform OAuth 授权")
+	var platformOAuth *PlatformOAuth
+	var platformOAuthErr string
+	if oauth, oauthErr := w.authorizePlatformOAuth(ctx); oauthErr != nil {
+		platformOAuthErr = oauthErr.Error()
+		w.step("Platform OAuth 授权失败，回退网页 Session")
+	} else {
+		platformOAuth = oauth
+		w.step("Platform OAuth 授权完成")
+	}
 	user, _ := session["user"].(map[string]any)
 	account, _ := session["account"].(map[string]any)
 	result := Result{
 		Email: opts.Email, Password: opts.Password, AccessToken: accessToken,
 		UserID: cleanString(user["id"]), TeamID: cleanString(account["id"]), Plan: cleanString(account["planType"]),
 		SessionJSON: session, LoggedInExisting: existingLogin,
+		PlatformOAuth: platformOAuth, PlatformOAuthError: platformOAuthErr,
 	}
 	result.ExpiresAt = tokenExpiry(accessToken)
 	if sessionToken := cleanString(session["sessionToken"]); sessionToken != "" {
@@ -553,6 +600,159 @@ func (w *worker) directAuthorize(ctx context.Context) (string, error) {
 	return finalURL, nil
 }
 
+// authorizePlatformOAuth completes the Platform OAuth PKCE authorization using
+// the authenticated session created by registration, then exchanges the code
+// for Platform tokens. No browser interaction is needed when the auth session
+// is still valid; if upstream requires extra confirmation the caller falls back
+// to the web session.
+func (w *worker) authorizePlatformOAuth(ctx context.Context) (*PlatformOAuth, error) {
+	verifier, challenge := generatePKCE()
+	state := randomToken(24)
+	nonce := randomToken(24)
+	values := url.Values{}
+	values.Set("issuer", registerAuthBase)
+	values.Set("client_id", registerPlatformOAuthClientID)
+	values.Set("audience", registerPlatformAudience)
+	values.Set("redirect_uri", registerPlatformOAuthRedirect)
+	values.Set("device_id", w.device)
+	values.Set("scope", "openid profile email offline_access")
+	values.Set("response_type", "code")
+	values.Set("response_mode", "query")
+	values.Set("state", state)
+	values.Set("nonce", nonce)
+	values.Set("code_challenge", challenge)
+	values.Set("code_challenge_method", "S256")
+	values.Set("auth0Client", registerPlatformAuth0Client)
+	target := registerAuthBase + "/api/accounts/authorize?" + values.Encode()
+	callback, err := w.followPlatformOAuth(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := url.Parse(callback)
+	if err != nil {
+		return nil, err
+	}
+	q := parsed.Query()
+	if errCode := cleanString(q.Get("error")); errCode != "" {
+		return nil, fmt.Errorf("Platform OAuth 授权被拒绝: %s", errCode)
+	}
+	if q.Get("state") != state {
+		return nil, errors.New("Platform OAuth 回调 state 不匹配")
+	}
+	code := cleanString(q.Get("code"))
+	if code == "" {
+		return nil, errors.New("Platform OAuth 回调缺少授权码")
+	}
+	return w.exchangePlatformOAuth(ctx, code, verifier)
+}
+
+func (w *worker) followPlatformOAuth(ctx context.Context, startURL string) (string, error) {
+	current := startURL
+	referer := registerPlatformBase + "/"
+	selected := map[string]bool{}
+	for hop := 0; hop < 16; hop++ {
+		if parsed, parseErr := url.Parse(current); parseErr == nil && strings.EqualFold(parsed.Hostname(), "platform.openai.com") && strings.TrimSuffix(parsed.Path, "/") == "/auth/callback" {
+			return current, nil
+		}
+		status, body, header, _, err := w.request(ctx, http.MethodGet, current, nil, w.navigateHeadersFor(current, referer, false), false)
+		if err != nil {
+			return "", err
+		}
+		if status >= 300 && status < 400 {
+			location := strings.TrimSpace(header.Get("Location"))
+			if location == "" {
+				return "", errors.New("Platform OAuth 重定向缺少 Location")
+			}
+			next := resolveURL(current, location)
+			parsed, parseErr := url.Parse(next)
+			if parseErr != nil {
+				return "", parseErr
+			}
+			host := strings.ToLower(parsed.Hostname())
+			if host == "platform.openai.com" && strings.TrimSuffix(parsed.Path, "/") == "/auth/callback" {
+				return next, nil
+			}
+			if parsed.Scheme != "https" || (host != "auth.openai.com" && host != "chatgpt.com") || parsed.User != nil {
+				return "", fmt.Errorf("Platform OAuth 跳转到非预期域名: %s", parsed.Host)
+			}
+			referer, current = current, next
+			continue
+		}
+		if status != http.StatusOK {
+			return "", fmt.Errorf("Platform OAuth HTTP %d: %s", status, responseError(body))
+		}
+		parsed, err := url.Parse(current)
+		if err != nil {
+			return "", err
+		}
+		host := strings.ToLower(parsed.Hostname())
+		path := strings.TrimSuffix(parsed.Path, "/")
+		if host == "platform.openai.com" && path == "/auth/callback" {
+			return current, nil
+		}
+		if host != "auth.openai.com" {
+			return "", fmt.Errorf("Platform OAuth 停留在非预期页面: %s", current)
+		}
+		if selected[current] {
+			return "", fmt.Errorf("Platform OAuth 页面选择后仍停留在 %s", path)
+		}
+		selected[current] = true
+		html := cleanString(body["body"])
+		switch {
+		case path == "/choose-an-account":
+			next, selectErr := w.selectAccount(ctx, current, html)
+			if selectErr != nil {
+				return "", selectErr
+			}
+			referer, current = current, next
+		case path == "/workspace" || path == "/consent" || strings.HasPrefix(path, "/workspace/") || strings.HasPrefix(path, "/consent/") || strings.HasPrefix(path, "/sign-in-with-chatgpt/"):
+			next, selectErr := w.selectWorkspace(ctx, current, html)
+			if selectErr != nil {
+				return "", selectErr
+			}
+			referer, current = current, next
+		default:
+			return "", fmt.Errorf("Platform OAuth 需要人工确认或登录（页面 %s）", path)
+		}
+	}
+	return "", errors.New("Platform OAuth 重定向次数过多")
+}
+
+func (w *worker) exchangePlatformOAuth(ctx context.Context, code, verifier string) (*PlatformOAuth, error) {
+	raw, err := json.Marshal(map[string]string{
+		"client_id": registerPlatformOAuthClientID, "grant_type": "authorization_code",
+		"code": code, "redirect_uri": registerPlatformOAuthRedirect, "code_verifier": verifier,
+	})
+	if err != nil {
+		return nil, err
+	}
+	headers := w.nextAuthHeaders(registerPlatformBase + "/")
+	headers["Content-Type"] = "application/json"
+	headers["Accept"] = "application/json"
+	headers["Origin"] = registerPlatformBase
+	headers["Referer"] = registerPlatformBase + "/"
+	status, payload, _, _, err := w.requestRaw(ctx, http.MethodPost, registerAuthBase+"/oauth/token", raw, headers, false)
+	if err != nil {
+		return nil, err
+	}
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("Platform OAuth token HTTP %d: %s", status, responseError(payload))
+	}
+	access := cleanString(payload["access_token"])
+	refresh := cleanString(payload["refresh_token"])
+	if access == "" {
+		return nil, errors.New("Platform OAuth token 响应缺少 access_token")
+	}
+	if refresh == "" {
+		return nil, errors.New("Platform OAuth token 响应缺少 refresh_token")
+	}
+	expiresAt := tokenExpiry(access)
+	if exp, ok := payload["expires_in"].(float64); ok && exp > 0 {
+		expiresAt = time.Now().UTC().Add(time.Duration(exp) * time.Second)
+	}
+	return &PlatformOAuth{AccessToken: access, RefreshToken: refresh, IDToken: cleanString(payload["id_token"]), ExpiresAt: expiresAt}, nil
+}
+
 func (w *worker) collectAndValidateOTP(ctx context.Context, existing bool) (map[string]any, error) {
 	if w.opts.WaitOTP == nil {
 		return nil, errors.New("registration requires an OTP provider")
@@ -623,6 +823,14 @@ func (w *worker) navigateCreateAccountPassword(ctx context.Context, currentURL s
 	}
 	w.rotateDocumentNavigationID()
 	return finalURL, nil
+}
+
+func authLandingPath(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(parsed.Path, "/")
 }
 
 func landingKindFromURL(raw string) string {
@@ -729,6 +937,11 @@ func (w *worker) sendExistingLoginOTP(ctx context.Context, referer string) error
 	if err != nil {
 		return err
 	}
+	// Match the browser's body-less fetch from /email-verification: no
+	// Content-Type, with Origin and an accept-all header.
+	headers["Accept"] = "*/*"
+	headers["Origin"] = registerAuthBase
+	delete(headers, "Content-Type")
 	status, payload, _, _, err := w.request(ctx, http.MethodPost, registerAuthBase+"/api/accounts/passwordless/send-otp", nil, headers, true)
 	if err != nil {
 		return err
@@ -793,7 +1006,10 @@ func (w *worker) prepareExistingLogin(ctx context.Context, kind, currentURL stri
 		}
 		return registerAuthBase + "/email-verification", "email_otp_verification", true, true, nil
 	case "existing_otp":
-		return registerAuthBase + "/email-verification", "email_otp_verification", true, false, nil
+		if sendErr := w.sendExistingLoginOTP(ctx, registerAuthBase+"/email-verification"); sendErr != nil {
+			return "", "", false, false, sendErr
+		}
+		return registerAuthBase + "/email-verification", "email_otp_verification", true, true, nil
 	case "about_you":
 		return currentURL, "about_you", false, false, nil
 	case "external_url":
@@ -1147,20 +1363,81 @@ func (w *worker) selectWorkspace(ctx context.Context, referer, html string) (str
 	return "", errors.New("workspace/select 未返回 continue_url")
 }
 
-func (w *worker) selectAccount(ctx context.Context, referer, html string) (string, error) {
-	matches := regexp.MustCompile(`\bus_[A-Za-z0-9]{16,}\b`).FindAllString(html, -1)
-	unique := map[string]bool{}
-	for _, id := range matches {
-		unique[id] = true
+func (w *worker) fetchClientAuthSession(ctx context.Context) (map[string]any, error) {
+	headers := w.jsonHeaders(registerAuthBase + "/email-verification")
+	delete(headers, "Origin")
+	headers["Accept"] = "application/json"
+	headers["Referer"] = registerAuthBase + "/email-verification"
+	headers["oai-device-id"] = w.device
+	headers["oai-session-id"] = w.oaiSessionID
+	headers["oai-language"] = w.hw.LocaleTag
+	headers["oai-client-build-number"] = w.clientBuildNumber
+	headers["oai-client-version"] = w.clientVersion
+	status, payload, _, _, err := w.request(ctx, http.MethodGet, registerAuthBase+"/api/accounts/client_auth_session_dump", nil, headers, true)
+	if err != nil {
+		return nil, err
 	}
-	if len(unique) != 1 {
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("client_auth_session_dump HTTP %d: %s", status, responseError(payload))
+	}
+	session, _ := payload["client_auth_session"].(map[string]any)
+	if session == nil {
+		return nil, errors.New("client_auth_session_dump 缺少 client_auth_session")
+	}
+	return session, nil
+}
+
+func (w *worker) selectAccount(ctx context.Context, referer, html string) (string, error) {
+	sessionID := ""
+	if session, err := w.fetchClientAuthSession(ctx); err == nil {
+		rawSessions, _ := session["unified_sessions"].([]any)
+		candidates := map[string]bool{}
+		for _, raw := range rawSessions {
+			entry, _ := raw.(map[string]any)
+			if entry == nil {
+				continue
+			}
+			id := cleanString(entry["id"])
+			if id == "" {
+				continue
+			}
+			if len(rawSessions) == 1 {
+				candidates[id] = true
+				continue
+			}
+			username, _ := entry["username"].(map[string]any)
+			value := strings.TrimSpace(cleanString(username["value"]))
+			if value != "" && strings.EqualFold(value, strings.TrimSpace(w.opts.Email)) {
+				candidates[id] = true
+			}
+		}
+		if len(candidates) == 1 {
+			for id := range candidates {
+				sessionID = id
+			}
+		}
+	}
+	if sessionID == "" {
+		// Older deployments expose the single account session id in the page HTML.
+		matches := regexp.MustCompile(`\bus_[A-Za-z0-9]{16,}\b`).FindAllString(html, -1)
+		unique := map[string]bool{}
+		for _, id := range matches {
+			unique[id] = true
+		}
+		if len(unique) == 1 {
+			for id := range unique {
+				sessionID = id
+			}
+		}
+	}
+	if sessionID == "" {
 		return "", errors.New("账号选择页缺少唯一 session_id，无法自动选择")
 	}
-	var sessionID string
-	for id := range unique {
-		sessionID = id
+	headers, headerErr := w.authSentinelHeaders(ctx, referer, "authorize_continue")
+	if headerErr != nil {
+		headers = w.jsonHeaders(referer)
+		delete(headers, "Origin")
 	}
-	headers := w.jsonHeaders(referer)
 	status, payload, header, _, err := w.request(ctx, http.MethodPost, registerAuthBase+"/api/accounts/session/select", map[string]any{"session_id": sessionID}, headers, false)
 	if err != nil {
 		return "", err
@@ -1673,7 +1950,8 @@ func normalizeAuthURL(value string) (string, error) {
 		parsed = base.ResolveReference(parsed)
 	}
 	host := strings.ToLower(parsed.Hostname())
-	if parsed.Scheme != "https" || (host != "auth.openai.com" && host != "chatgpt.com") || parsed.User != nil || (parsed.Port() != "" && parsed.Port() != "443") {
+	platformCallback := host == "platform.openai.com" && strings.TrimSuffix(parsed.Path, "/") == "/auth/callback"
+	if parsed.Scheme != "https" || (host != "auth.openai.com" && host != "chatgpt.com" && !platformCallback) || parsed.User != nil || (parsed.Port() != "" && parsed.Port() != "443") {
 		return "", fmt.Errorf("认证响应包含非预期的跳转域名: %s", parsed.Host)
 	}
 	return parsed.String(), nil

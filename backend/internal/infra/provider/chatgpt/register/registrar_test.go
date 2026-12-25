@@ -23,6 +23,8 @@ type mockRoundTripper struct {
 	passwordlessCalls  int
 	loginContinueCalls int
 	directOTPSend      bool
+	passwordlessLogin  bool
+	platformOAuth      bool
 }
 
 func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -64,7 +66,17 @@ func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 		m.flows = append(m.flows, input["flow"])
 		response = `{"token":"challenge-token","proofofwork":{"required":false},"turnstile":{"required":false}}`
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/authorize":
-		response = `<html></html>`
+		if m.platformOAuth && req.URL.Query().Get("max_age") == "" && req.URL.Query().Get("redirect_uri") == registerPlatformOAuthRedirect {
+			status = http.StatusFound
+			header.Set("Location", registerPlatformOAuthRedirect+"?code=platform-code&state="+req.URL.Query().Get("state"))
+			response = ``
+		} else if m.passwordlessLogin {
+			status = http.StatusFound
+			header.Set("Location", "https://auth.openai.com/email-verification")
+			response = ``
+		} else {
+			response = `<html></html>`
+		}
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/user/register":
 		response = `{"continue_url":"https://auth.openai.com/api/accounts/email-otp/send"}`
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/email-otp/send":
@@ -98,6 +110,8 @@ func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 		response = `{}`
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/about-you":
 		response = `<html></html>`
+	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/oauth/token":
+		response = `{"access_token":"platform-AT","refresh_token":"platform-RT","id_token":"platform-ID","expires_in":3600}`
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/api/accounts/create_account":
 		response = `{"continue_url":"https://auth.openai.com/sign-in-with-chatgpt/codex/consent"}`
 	case req.URL.Host == "auth.openai.com" && req.URL.Path == "/sign-in-with-chatgpt/codex/consent":
@@ -316,5 +330,108 @@ func TestRegisterAcceptsDirectOTPSendNavigation(t *testing.T) {
 	}
 	if result.AccessToken == "" {
 		t.Fatal("missing access token")
+	}
+}
+
+func TestRegisterLoginOnlyRejectsNewAccountFlow(t *testing.T) {
+	transport := &mockRoundTripper{}
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Transport: transport, Jar: jar}
+	_, err := NewRegistrar().Register(context.Background(), Options{
+		Email: "test@example.com", Password: "Password123!", DeviceID: "device-123", Client: client,
+		LoginExisting: true, LoginOnly: true,
+		WaitOTP: func(context.Context, int) (string, error) { return "123456", nil },
+	})
+	if err == nil || !strings.Contains(err.Error(), "无法重新登录") {
+		t.Fatalf("expected login-only rejection, got %v", err)
+	}
+	if transport.bodies["/api/accounts/user/register"] != "" {
+		t.Fatalf("login-only must not register a new account: %s", transport.bodies["/api/accounts/user/register"])
+	}
+}
+
+func TestRegisterLoginOnlyExistingEmailLogsInWithOTP(t *testing.T) {
+	transport := &mockRoundTripper{existingLogin: true}
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Transport: transport, Jar: jar}
+	result, err := NewRegistrar().Register(context.Background(), Options{
+		Email: "test@example.com", Password: "Password123!", DeviceID: "device-123", Client: client,
+		LoginExisting: true, LoginOnly: true,
+		WaitOTP: func(context.Context, int) (string, error) { return "123456", nil },
+	})
+	if err != nil {
+		t.Fatalf("login-only existing login: %v", err)
+	}
+	if !result.LoggedInExisting || result.AccessToken == "" {
+		t.Fatalf("expected existing login result, got %+v", result)
+	}
+	if transport.passwordlessCalls != 1 {
+		t.Fatalf("passwordlessCalls = %d, want 1", transport.passwordlessCalls)
+	}
+}
+
+func TestRegisterLoginOnlyPasswordlessLandingLogsIn(t *testing.T) {
+	transport := &mockRoundTripper{existingLogin: true, passwordlessLogin: true}
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Transport: transport, Jar: jar}
+	result, err := NewRegistrar().Register(context.Background(), Options{
+		Email: "test@example.com", Password: "Password123!", DeviceID: "device-123", Client: client,
+		LoginExisting: true, LoginOnly: true,
+		WaitOTP: func(context.Context, int) (string, error) { return "123456", nil },
+	})
+	if err != nil {
+		t.Fatalf("passwordless login-only: %v", err)
+	}
+	if !result.LoggedInExisting || result.AccessToken == "" {
+		t.Fatalf("expected existing login result, got %+v", result)
+	}
+	if transport.passwordlessCalls != 1 {
+		t.Fatalf("passwordlessCalls = %d, want 1", transport.passwordlessCalls)
+	}
+	if transport.bodies["/api/accounts/user/register"] != "" {
+		t.Fatalf("login-only must not register: %s", transport.bodies["/api/accounts/user/register"])
+	}
+}
+
+func TestRegisterCompletesPlatformOAuth(t *testing.T) {
+	transport := &mockRoundTripper{platformOAuth: true}
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Transport: transport, Jar: jar}
+	result, err := NewRegistrar().Register(context.Background(), Options{
+		Email: "test@example.com", Password: "Password123!", FirstName: "Test", LastName: "User", BirthDate: "1990-01-01",
+		DeviceID: "device-123", Client: client,
+		WaitOTP: func(context.Context, int) (string, error) { return "123456", nil },
+	})
+	if err != nil {
+		t.Fatalf("Register with Platform OAuth: %v", err)
+	}
+	if result.PlatformOAuth == nil || result.PlatformOAuth.AccessToken != "platform-AT" || result.PlatformOAuth.RefreshToken != "platform-RT" || result.PlatformOAuth.IDToken != "platform-ID" || result.PlatformOAuth.ExpiresAt.IsZero() {
+		t.Fatalf("platform OAuth = %+v error=%q", result.PlatformOAuth, result.PlatformOAuthError)
+	}
+	if result.PlatformOAuthError != "" {
+		t.Fatalf("unexpected Platform OAuth error: %s", result.PlatformOAuthError)
+	}
+	if !strings.Contains(transport.bodies["/oauth/token"], `"grant_type":"authorization_code"`) || !strings.Contains(transport.bodies["/oauth/token"], `"code_verifier"`) {
+		t.Fatalf("token exchange body = %s", transport.bodies["/oauth/token"])
+	}
+}
+
+func TestRegisterFallsBackToWebSessionWhenPlatformOAuthUnavailable(t *testing.T) {
+	transport := &mockRoundTripper{}
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Transport: transport, Jar: jar}
+	result, err := NewRegistrar().Register(context.Background(), Options{
+		Email: "test@example.com", Password: "Password123!", FirstName: "Test", LastName: "User", BirthDate: "1990-01-01",
+		DeviceID: "device-123", Client: client,
+		WaitOTP: func(context.Context, int) (string, error) { return "123456", nil },
+	})
+	if err != nil {
+		t.Fatalf("Register fallback: %v", err)
+	}
+	if result.PlatformOAuth != nil || result.PlatformOAuthError == "" {
+		t.Fatalf("expected fallback: oauth=%+v err=%q", result.PlatformOAuth, result.PlatformOAuthError)
+	}
+	if result.AccessToken == "" || result.SessionJSON["sessionToken"] != "session-cookie" {
+		t.Fatalf("web session fallback missing: %+v", result)
 	}
 }

@@ -2,6 +2,7 @@ package chatgptreg
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -195,5 +196,68 @@ func TestNormalizeAutoReplenishImageQuotaBasis(t *testing.T) {
 	legacy := normalizeAutoReplenish(AutoReplenishSettings{Enabled: true, TargetAvailable: 5}, Config{})
 	if legacy.Basis != "accounts" || legacy.TargetImageQuota != 10 || legacy.ImageQuotaPerAccount != 2 {
 		t.Fatalf("legacy normalized settings = %+v", legacy)
+	}
+}
+
+func TestDefaultReloginEmailProvider(t *testing.T) {
+	manual := NewService(nil, nil, nil, nil, nil, Config{})
+	if got := manual.defaultReloginEmailProvider("a@example.com"); got != "manual" {
+		t.Fatalf("without OmniMail provider = %q, want manual", got)
+	}
+	omni := NewService(nil, nil, nil, nil, nil, Config{OmniMailBaseURL: "http://omni", OmniMailEmail: "a@b.c", OmniMailPassword: "secret"})
+	if got := omni.defaultReloginEmailProvider("a@example.com"); got != "omnimail" {
+		t.Fatalf("domain provider = %q, want omnimail", got)
+	}
+	if got := omni.defaultReloginEmailProvider("a@icloud.com"); got != "manual" {
+		t.Fatalf("iCloud without forward = %q, want manual", got)
+	}
+	if got := omni.defaultReloginEmailProvider("someone@gmail.com"); got != "manual" {
+		t.Fatalf("public mail domain = %q, want manual", got)
+	}
+	if got := omni.defaultReloginEmailProvider("user@custom-domain.test"); got != "omnimail" {
+		t.Fatalf("custom domain = %q, want omnimail", got)
+	}
+	icloud := NewService(nil, nil, nil, nil, nil, Config{OmniMailBaseURL: "http://omni", OmniMailEmail: "a@b.c", OmniMailPassword: "secret", ICloudForward: "forward@example.com"})
+	if got := icloud.defaultReloginEmailProvider("a@icloud.com"); got != "icloud" {
+		t.Fatalf("iCloud provider = %q, want icloud", got)
+	}
+}
+
+func TestStartReloginValidatesInput(t *testing.T) {
+	svc := NewService(nil, nil, nil, nil, nil, Config{})
+	if _, err := svc.StartRelogin(context.Background(), 1, ReloginInput{}); err == nil {
+		t.Fatal("expected missing account id error")
+	}
+	if _, err := svc.StartRelogin(context.Background(), 1, ReloginInput{AccountID: 7}); err == nil || !strings.Contains(err.Error(), "账号服务不可用") {
+		t.Fatalf("expected account service error, got %v", err)
+	}
+}
+
+func TestBuildSeedPrefersPlatformOAuth(t *testing.T) {
+	svc := NewService(chatgptregister.NewRegistrar(), nil, nil, nil, nil, Config{})
+	now := time.Now().UTC()
+	result := chatgptregister.Result{
+		Email: "a@example.com", UserID: "user-1", TeamID: "ws-1", Plan: "plus",
+		AccessToken: "web-AT", ExpiresAt: now.Add(time.Hour),
+		Cookies:       []*http.Cookie{{Name: "__Secure-next-auth.session-token", Value: "cookie"}},
+		PlatformOAuth: &chatgptregister.PlatformOAuth{AccessToken: "oauth-AT", RefreshToken: "oauth-RT", IDToken: "oauth-ID", ExpiresAt: now.Add(2 * time.Hour)},
+	}
+	seed, err := svc.buildSeed(result, "device-1")
+	if err != nil {
+		t.Fatalf("buildSeed Platform OAuth: %v", err)
+	}
+	if seed.AccessToken != "oauth-AT" || seed.RefreshToken != "oauth-RT" || seed.State["client_profile"] != "platform_pkce_v1" || seed.State["auth_kind"] != "" || seed.State["id_token"] != "oauth-ID" || seed.State["device_id"] != "device-1" {
+		t.Fatalf("seed = %+v state=%v", seed, seed.State)
+	}
+	if !seed.ExpiresAt.Equal(now.Add(2 * time.Hour)) {
+		t.Fatalf("expiresAt = %v", seed.ExpiresAt)
+	}
+	result.PlatformOAuth = nil
+	seed, err = svc.buildSeed(result, "device-1")
+	if err != nil {
+		t.Fatalf("buildSeed fallback: %v", err)
+	}
+	if seed.State["auth_kind"] != "web_session" || seed.AccessToken != "web-AT" || seed.RefreshToken == "oauth-RT" {
+		t.Fatalf("fallback seed = %+v state=%v", seed, seed.State)
 	}
 }

@@ -729,3 +729,11 @@ export function startAccountAuthorization(provider: AccountProvider): Promise<Ac
 export function completeAccountAuthorization(provider: AccountProvider, sessionId: string, callbackUrl?: string, signal?: AbortSignal): Promise<AccountAuthResultDTO> {
   return apiRequest(providerAccountsPath(provider, `auth/${encodeURIComponent(sessionId)}/complete`), { method: "POST", body: callbackUrl ? { callbackUrl } : {}, signal }, decodeAuthResult);
 }
+
+// Completes a redirect OAuth login for an existing account. The backend rejects
+// grants that belong to a different account instead of creating a duplicate.
+export function completeAccountReauthorization(provider: AccountProvider, sessionId: string, callbackUrl: string, targetAccountId: string, signal?: AbortSignal): Promise<AccountAuthResultDTO> {
+  return apiRequest(providerAccountsPath(provider, `auth/${encodeURIComponent(sessionId)}/complete`), {
+    method: "POST", body: { callbackUrl, targetAccountId }, signal,
+  }, decodeAuthResult);
+}

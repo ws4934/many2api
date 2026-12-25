@@ -5,7 +5,9 @@ import { orderQuotaWindows, type ProviderAccountUI } from "@/features/accounts/a
 import type { AccountDTO } from "@/features/accounts/accounts-api";
 import { formatDateTime, formatNumber } from "@/shared/lib/format";
 
+import type { AccountUIContext } from "@/features/accounts/account-ui";
 import { memoryUI } from "./chatgpt-memory";
+import { ChatGPTReloginDialogs, ChatGPTReloginMenuItems } from "./chatgpt-actions";
 
 function AuthHelp() {
   const { t } = useTranslation();
@@ -35,6 +37,26 @@ function ChatGPTQuota({ account, locale, quotaModes }: { account: AccountDTO; lo
   }))} />;
 }
 
+function ChatGPTRowMenuItems(props: { account: AccountDTO; ctx: AccountUIContext }) {
+  const MemoryMenu = memoryUI.RowMenuItems;
+  return (
+    <>
+      {MemoryMenu ? <MemoryMenu {...props} /> : null}
+      <ChatGPTReloginMenuItems {...props} />
+    </>
+  );
+}
+
+function ChatGPTDialogs({ ctx }: { ctx: AccountUIContext }) {
+  const MemoryDialogs = memoryUI.Dialogs;
+  return (
+    <>
+      {MemoryDialogs ? <MemoryDialogs ctx={ctx} /> : null}
+      <ChatGPTReloginDialogs ctx={ctx} />
+    </>
+  );
+}
+
 export const chatgptAccountUI: Partial<ProviderAccountUI> = {
   importTexts: {
     quickImport: "accounts.chatgpt.quickImport", file: "accounts.importFile", title: "accounts.quickImportProviderTitle", description: "accounts.chatgpt.quickImportDescription",
@@ -42,6 +64,8 @@ export const chatgptAccountUI: Partial<ProviderAccountUI> = {
     formats: ["accounts.chatgpt.importSub2api", "accounts.chatgpt.importCPA"],
   },
   ...memoryUI,
+  RowMenuItems: ChatGPTRowMenuItems,
+  Dialogs: ChatGPTDialogs,
   QuotaCell: ChatGPTQuota,
   AuthHelp,
 };

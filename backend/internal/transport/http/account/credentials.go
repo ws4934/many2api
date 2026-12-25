@@ -67,7 +67,8 @@ func (h *Handler) completeAuthorization(c *gin.Context, adminID uint64) {
 		return
 	}
 	var request struct {
-		CallbackURL string `json:"callbackUrl"`
+		CallbackURL     string `json:"callbackUrl"`
+		TargetAccountID uint64 `json:"targetAccountId,string"`
 	}
 	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxAuthCompleteBodyBytes+1))
 	if err != nil || len(raw) > maxAuthCompleteBodyBytes {
@@ -78,7 +79,12 @@ func (h *Handler) completeAuthorization(c *gin.Context, adminID uint64) {
 		response.Error(c, http.StatusBadRequest, "invalidRequest", "请求参数无效")
 		return
 	}
-	value, err := h.service.CompleteAuthorization(c.Request.Context(), providerValue, c.Param("sessionId"), adminID, strings.TrimSpace(request.CallbackURL))
+	var value accountapp.View
+	if request.TargetAccountID != 0 {
+		value, err = h.service.CompleteAuthorizationForAccount(c.Request.Context(), providerValue, c.Param("sessionId"), adminID, strings.TrimSpace(request.CallbackURL), request.TargetAccountID)
+	} else {
+		value, err = h.service.CompleteAuthorization(c.Request.Context(), providerValue, c.Param("sessionId"), adminID, strings.TrimSpace(request.CallbackURL))
+	}
 	switch {
 	case errors.Is(err, accountapp.ErrAuthPending):
 		response.Success(c, http.StatusAccepted, gin.H{"status": "pending"})

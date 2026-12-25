@@ -32,6 +32,7 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 	group.DELETE("/records/finished", middleware.WithAdminID(h.clearRecords))
 	group.GET("", middleware.WithAdminID(h.list))
 	group.POST("", middleware.WithAdminID(h.start))
+	group.POST("/relogin", middleware.WithAdminID(h.relogin))
 	group.GET("/:id", middleware.WithAdminID(h.get))
 	group.DELETE("/:id", middleware.WithAdminID(h.cancel))
 	group.POST("/:id/otp", middleware.WithAdminID(h.submitOTP))
@@ -172,4 +173,18 @@ func (h *Handler) clearRecords(c *gin.Context, _ uint64) {
 		return
 	}
 	response.Success(c, http.StatusOK, map[string]int64{"deleted": deleted})
+}
+
+func (h *Handler) relogin(c *gin.Context, adminID uint64) {
+	var input chatgptregapp.ReloginInput
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.Error(c, http.StatusBadRequest, "invalidRequest", "请求参数无效")
+		return
+	}
+	view, err := h.service.StartRelogin(c.Request.Context(), adminID, input)
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "chatgptRegistrationReloginFailed", err.Error())
+		return
+	}
+	response.Success(c, http.StatusCreated, view)
 }

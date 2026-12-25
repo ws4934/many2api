@@ -79,6 +79,21 @@ func (s *Service) StartAuthorization(ctx context.Context, providerValue accountd
 // CompleteAuthorization polls a device login once (empty input) or finishes a
 // redirect login with the pasted callback URL, then persists the account.
 func (s *Service) CompleteAuthorization(ctx context.Context, providerValue accountdomain.Provider, sessionID string, adminID uint64, input string) (View, error) {
+	return s.completeAuthorization(ctx, providerValue, sessionID, adminID, input, 0)
+}
+
+// CompleteAuthorizationForAccount finishes a redirect login and updates the
+// specified existing account. A grant for a different account is rejected
+// before anything is persisted, so re-login cannot silently create or
+// overwrite another account.
+func (s *Service) CompleteAuthorizationForAccount(ctx context.Context, providerValue accountdomain.Provider, sessionID string, adminID uint64, input string, accountID uint64) (View, error) {
+	if accountID == 0 {
+		return View{}, invalidInput("缺少账号 ID")
+	}
+	return s.completeAuthorization(ctx, providerValue, sessionID, adminID, input, accountID)
+}
+
+func (s *Service) completeAuthorization(ctx context.Context, providerValue accountdomain.Provider, sessionID string, adminID uint64, input string, targetAccountID uint64) (View, error) {
 	now := s.now()
 	session, err := s.deviceSessions.Get(ctx, sessionID, now)
 	if errors.Is(err, repository.ErrNotFound) {
@@ -133,6 +148,41 @@ func (s *Service) CompleteAuthorization(ctx context.Context, providerValue accou
 	if seed.Provider != providerValue {
 		return View{}, fmt.Errorf("Provider %s 授权返回了其他 Provider 的凭据", providerValue)
 	}
+	if targetAccountID != 0 {
+		target, getErr := s.accounts.Get(ctx, targetAccountID)
+		if getErr != nil {
+			_ = s.deviceSessions.Delete(ctx, sessionID)
+			return View{}, getErr
+		}
+		if target.Provider != providerValue {
+			_ = s.deviceSessions.Delete(ctx, sessionID)
+			return View{}, invalidInput("授权账号与目标账号的 Provider 不一致")
+		}
+		if seed.UserID != "" && target.UserID != "" && seed.UserID != target.UserID {
+			_ = s.deviceSessions.Delete(ctx, sessionID)
+			return View{}, invalidInput("OAuth 授权的账号与当前账号不一致，已拒绝更新")
+		}
+		if seed.TeamID != "" && target.TeamID != "" && seed.TeamID != target.TeamID {
+			_ = s.deviceSessions.Delete(ctx, sessionID)
+			return View{}, invalidInput("OAuth 授权的工作区与当前账号不一致，已拒绝更新")
+		}
+		if seed.UserID == "" && seed.Email != "" && target.Email != "" && !strings.EqualFold(seed.Email, target.Email) {
+			_ = s.deviceSessions.Delete(ctx, sessionID)
+			return View{}, invalidInput("OAuth 授权的邮箱与当前账号不一致，已拒绝更新")
+		}
+		if seed.UserID == "" && target.UserID != "" {
+			seed.UserID = target.UserID
+		}
+		if seed.TeamID == "" && target.TeamID != "" {
+			seed.TeamID = target.TeamID
+		}
+		if target.SourceKey != "" {
+			seed.SourceKey = target.SourceKey
+		} else if target.UserID == "" {
+			// Legacy imported rows without identity can only be matched by email.
+			seed.UserID = ""
+		}
+	}
 	// The upstream already consumed the grant; the write must not depend on the client staying connected.
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialStateWriteTimeout)
 	value, _, err := s.persistSeed(persistCtx, seed)
@@ -143,6 +193,9 @@ func (s *Service) CompleteAuthorization(ctx context.Context, providerValue accou
 	cancel()
 	if err != nil {
 		return View{}, err
+	}
+	if targetAccountID != 0 && value.ID != targetAccountID {
+		return View{}, invalidInput("OAuth 授权的账号与当前账号不一致，已拒绝更新")
 	}
 	return s.Get(ctx, value.ID)
 }

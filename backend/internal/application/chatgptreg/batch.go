@@ -441,7 +441,7 @@ func (s *Service) runBatch(ctx context.Context, b *batch, selection string, inpu
 				s.persistSessionSync(sess)
 				go func(sess *session, sessCtx context.Context, cancel context.CancelFunc) {
 					defer cancel()
-					s.run(sessCtx, sess, selection, input, encryptedProxy)
+					s.run(sessCtx, sess, selection, input, encryptedProxy, nil)
 				}(sess, sessCtx, cancel)
 				break
 			}

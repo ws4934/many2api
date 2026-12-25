@@ -69,6 +69,20 @@ type StartInput struct {
 	Count          int    `json:"count,omitempty"`
 }
 
+// ReloginInput asks the service to refresh an existing ChatGPT account's
+// credentials through the email OTP login flow. No new account is created.
+type ReloginInput struct {
+	AccountID      uint64 `json:"accountId,string"`
+	EmailProvider  string `json:"emailProvider"`
+	ProxyProfileID uint64 `json:"proxyProfileId,string,omitempty"`
+}
+
+type reloginTarget struct {
+	accountID uint64
+	sourceKey string
+	userID    string
+}
+
 type View struct {
 	ID            string    `json:"id"`
 	State         string    `json:"state"`
@@ -250,6 +264,70 @@ func (s *Service) validateStart(ctx context.Context, input StartInput) (string, 
 }
 
 func (s *Service) Start(ctx context.Context, adminID uint64, input StartInput) (View, error) {
+	return s.start(ctx, adminID, input, nil)
+}
+
+// StartRelogin refreshes an existing ChatGPT account with email OTP login.
+func (s *Service) StartRelogin(ctx context.Context, adminID uint64, input ReloginInput) (View, error) {
+	if input.AccountID == 0 {
+		return View{}, errors.New("缺少账号 ID")
+	}
+	if s.accounts == nil {
+		return View{}, errors.New("账号服务不可用")
+	}
+	view, err := s.accounts.Get(ctx, input.AccountID)
+	if err != nil {
+		return View{}, fmt.Errorf("读取账号失败: %w", err)
+	}
+	if view.Credential.Provider != accountdomain.ProviderChatGPT {
+		return View{}, errors.New("只能重新登录 ChatGPT 账号")
+	}
+	email := strings.TrimSpace(view.Credential.Email)
+	if email == "" {
+		return View{}, errors.New("该账号没有邮箱地址，无法通过邮箱验证码重新登录")
+	}
+	selection := strings.ToLower(strings.TrimSpace(input.EmailProvider))
+	if selection == "" {
+		selection = s.defaultReloginEmailProvider(email)
+	}
+	target := &reloginTarget{
+		accountID: input.AccountID, sourceKey: strings.TrimSpace(view.Credential.SourceKey),
+		userID: strings.TrimSpace(view.Credential.UserID),
+	}
+	return s.start(ctx, adminID, StartInput{
+		Email: email, EmailProvider: selection, ProxyProfileID: input.ProxyProfileID, LoginExisting: true,
+	}, target)
+}
+
+func (s *Service) defaultReloginEmailProvider(email string) string {
+	omniConfigured := strings.TrimSpace(s.cfg.OmniMailBaseURL) != "" && strings.TrimSpace(s.cfg.OmniMailEmail) != "" && strings.TrimSpace(s.cfg.OmniMailPassword) != ""
+	lower := strings.ToLower(strings.TrimSpace(email))
+	if strings.HasSuffix(lower, "@icloud.com") {
+		if omniConfigured && strings.TrimSpace(s.cfg.ICloudForward) != "" {
+			return "icloud"
+		}
+		return "manual"
+	}
+	if !omniConfigured {
+		return "manual"
+	}
+	if at := strings.LastIndex(lower, "@"); at >= 0 && isPublicMailDomain(lower[at+1:]) {
+		return "manual"
+	}
+	return "omnimail"
+}
+
+func isPublicMailDomain(domain string) bool {
+	switch domain {
+	case "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com",
+		"yahoo.com", "proton.me", "protonmail.com", "me.com", "mac.com",
+		"qq.com", "163.com", "126.com", "foxmail.com":
+		return true
+	}
+	return false
+}
+
+func (s *Service) start(ctx context.Context, adminID uint64, input StartInput, relogin *reloginTarget) (View, error) {
 	selection, encryptedProxy, err := s.validateStart(ctx, input)
 	if err != nil {
 		return View{}, err
@@ -275,7 +353,7 @@ func (s *Service) Start(ctx context.Context, adminID uint64, input StartInput) (
 	sess.cancel = cancel
 	sess.mu.Unlock()
 	s.persistSessionSync(sess)
-	go s.run(runCtx, sess, selection, input, encryptedProxy)
+	go s.run(runCtx, sess, selection, input, encryptedProxy, relogin)
 	return sess.view(), nil
 }
 
@@ -474,7 +552,7 @@ func (t leaseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.lease.Do(req)
 }
 
-func (s *Service) run(ctx context.Context, sess *session, selection string, input StartInput, encryptedProxy string) {
+func (s *Service) run(ctx context.Context, sess *session, selection string, input StartInput, encryptedProxy string, relogin *reloginTarget) {
 	defer func() {
 		s.mu.Lock()
 		s.active--
@@ -513,7 +591,12 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 	providerCfg := emailprovider.Config{
 		Provider: selection, OmniMailBaseURL: cfg.OmniMailBaseURL, OmniMailEmail: cfg.OmniMailEmail,
 		OmniMailPassword: cfg.OmniMailPassword, OmniMailDomain: cmp.Or(strings.TrimSpace(input.Domain), cfg.OmniMailDomain),
-		ICloudForward: cfg.ICloudForward, ICloudAccountID: cfg.ICloudAccountID, Pool: s.pool,
+		ICloudForward: cfg.ICloudForward, ICloudAccountID: cfg.ICloudAccountID,
+	}
+	// Relogin reuses an address that is already marked used in the pool;
+	// Prepare would try to mark it again and hit the unused-only conflict guard.
+	if relogin == nil {
+		providerCfg.Pool = s.pool
 	}
 	mail, err := emailprovider.New(providerCfg)
 	if err != nil {
@@ -535,7 +618,7 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 	sess.mu.Lock()
 	sess.email = email
 	sess.mu.Unlock()
-	if s.accounts != nil {
+	if relogin == nil && s.accounts != nil {
 		exists, existsErr := s.accountPoolHasEmail(ctx, email)
 		if existsErr != nil {
 			fail(fmt.Errorf("检查账号池失败: %w", existsErr))
@@ -589,7 +672,7 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 		return code, waitErr
 	}
 	result, err := s.registrar.Register(ctx, chatgptregister.Options{
-		Email: email, DeviceID: deviceID, Client: client, LoginExisting: input.LoginExisting,
+		Email: email, DeviceID: deviceID, Client: client, LoginExisting: input.LoginExisting, LoginOnly: relogin != nil,
 		FirstName: strings.TrimSpace(input.FirstName), LastName: strings.TrimSpace(input.LastName),
 		BirthDate: strings.TrimSpace(input.BirthDate),
 		OnStep: func(step string) {
@@ -603,8 +686,18 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 		WaitOTP: waitOTP,
 	})
 	if err != nil {
-		fail(fmt.Errorf("注册失败: %w", err))
+		if relogin != nil {
+			fail(fmt.Errorf("重新登录失败: %w", err))
+		} else {
+			fail(fmt.Errorf("注册失败: %w", err))
+		}
 		return
+	}
+	if result.PlatformOAuthError != "" {
+		s.logger.Warn("chatgpt_registration_platform_oauth_failed", "task_id", sess.id, "error", result.PlatformOAuthError)
+		sess.appendLog("Platform OAuth 授权失败，已回退网页 Session 保存: " + result.PlatformOAuthError)
+	} else if result.PlatformOAuth != nil {
+		sess.appendLog("Platform OAuth 授权成功，账号将以 Platform OAuth 凭据保存")
 	}
 	sess.mu.Lock()
 	sess.password = result.Password
@@ -619,13 +712,36 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 		fail(fmt.Errorf("生成账号凭据失败: %w", err))
 		return
 	}
+	if relogin != nil {
+		if relogin.userID != "" && result.UserID != "" && relogin.userID != result.UserID {
+			fail(errors.New("重新登录返回的账号身份与当前账号不一致，已停止更新"))
+			return
+		}
+		if result.UserID == "" && relogin.userID != "" {
+			seed.UserID = relogin.userID
+		}
+		if relogin.sourceKey != "" {
+			seed.SourceKey = relogin.sourceKey
+		} else if relogin.userID == "" {
+			// Imported accounts without a user id can only be matched by email.
+			seed.UserID = ""
+		}
+	}
 	if s.accounts == nil {
 		fail(errors.New("账号服务不可用"))
 		return
 	}
 	stored, _, err := s.accounts.SaveCredentialSeed(ctx, seed)
 	if err != nil {
-		fail(fmt.Errorf("保存账号失败: %w", err))
+		if relogin != nil {
+			fail(fmt.Errorf("更新账号凭据失败: %w", err))
+		} else {
+			fail(fmt.Errorf("保存账号失败: %w", err))
+		}
+		return
+	}
+	if relogin != nil && stored.ID != relogin.accountID {
+		fail(fmt.Errorf("重新登录凭据未匹配到目标账号（返回账号 ID %d）", stored.ID))
 		return
 	}
 	sess.mu.Lock()
@@ -633,7 +749,7 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 	sess.userID = result.UserID
 	sess.plan = result.Plan
 	sess.mu.Unlock()
-	if !result.LoggedInExisting {
+	if relogin == nil && !result.LoggedInExisting {
 		// New accounts sync their quota once right after creation. Later image
 		// usage decrements the stored window directly, so auto-replenish checks
 		// do not need to hit every account's quota endpoint.
@@ -650,7 +766,10 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 	}
 	sess.mu.Lock()
 	sess.state = "done"
-	if result.LoggedInExisting {
+	if relogin != nil {
+		sess.step = "重新登录完成"
+		sess.appendLogLocked(fmt.Sprintf("重新登录成功，账号 ID %d", stored.ID))
+	} else if result.LoggedInExisting {
 		sess.step = "登录完成"
 		sess.appendLogLocked(fmt.Sprintf("已有账号登录成功，账号 ID %d", stored.ID))
 	} else {
@@ -914,6 +1033,22 @@ func (s *Service) accountPoolHasEmail(ctx context.Context, email string) (bool, 
 }
 
 func (s *Service) buildSeed(result chatgptregister.Result, deviceID string) (provider.CredentialSeed, error) {
+	if result.PlatformOAuth != nil {
+		oauth := result.PlatformOAuth
+		state := map[string]string{
+			"client_profile": "platform_pkce_v1", "device_id": deviceID, "session_id": uuid.NewString(),
+		}
+		if oauth.IDToken != "" {
+			state["id_token"] = oauth.IDToken
+		}
+		key := "chatgpt-register|" + cmp.Or(strings.TrimSpace(result.UserID), strings.ToLower(strings.TrimSpace(result.Email)))
+		return provider.CredentialSeed{
+			Provider: accountdomain.ProviderChatGPT, AuthType: accountdomain.AuthTypeOAuth,
+			Name: result.Email, Email: result.Email, UserID: result.UserID, TeamID: result.TeamID, Plan: result.Plan,
+			SourceKey: "import:" + security.HashToken(key), AccessToken: oauth.AccessToken, RefreshToken: oauth.RefreshToken,
+			ExpiresAt: oauth.ExpiresAt, State: state,
+		}, nil
+	}
 	cookies := make([]browserprofile.Cookie, 0, len(result.Cookies))
 	hasSession := false
 	for _, c := range result.Cookies {

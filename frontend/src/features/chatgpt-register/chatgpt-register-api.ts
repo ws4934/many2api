@@ -122,6 +122,16 @@ export function startChatGPTRegistration(input: ChatGPTRegistrationInput): Promi
   return apiRequest("/api/admin/v1/chatgpt/registrations", { method: "POST", body: input }, decodeView);
 }
 
+export type ChatGPTReloginInput = {
+  accountId: string;
+  emailProvider?: string;
+  proxyProfileId?: string;
+};
+
+export function startChatGPTRelogin(input: ChatGPTReloginInput): Promise<ChatGPTRegistrationView> {
+  return apiRequest("/api/admin/v1/chatgpt/registrations/relogin", { method: "POST", body: input }, decodeView);
+}
+
 export function getChatGPTRegistration(id: string): Promise<ChatGPTRegistrationView> {
   return apiRequest(`/api/admin/v1/chatgpt/registrations/${encodeURIComponent(id)}`, {}, decodeView);
 }

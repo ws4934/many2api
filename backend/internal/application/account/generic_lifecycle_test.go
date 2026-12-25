@@ -564,3 +564,72 @@ func containsID(values []uint64, id uint64) bool {
 	}
 	return false
 }
+
+func TestCompleteAuthorizationForAccountUpdatesTargetOnly(t *testing.T) {
+	ctx := context.Background()
+	adapter := &acmeAdapter{}
+	fixture := newLifecycleFixture(t, adapter)
+	now := time.Now().UTC()
+	fixture.service.now = func() time.Time { return now }
+
+	existing, _, err := fixture.accounts.UpsertByIdentity(ctx, accountdomain.Credential{
+		Provider: acmeProvider, AuthType: accountdomain.AuthTypeOAuth, Name: "existing",
+		SourceKey: "acme:existing", UserID: "user-redirect", EncryptedAccessToken: "old-access", Plan: "free",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := fixture.service.StartAuthorization(ctx, acmeProvider, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := fixture.service.CompleteAuthorizationForAccount(ctx, acmeProvider, started.SessionID, 7, acmeCallbackURL, existing.ID)
+	if err != nil {
+		t.Fatalf("complete for account: %v", err)
+	}
+	if view.Credential.ID != existing.ID || view.Credential.Plan != "pro" {
+		t.Fatalf("updated view = %#v", view.Credential)
+	}
+	stored, err := fixture.accounts.Get(ctx, existing.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.SourceKey != "acme:existing" || stored.UserID != "user-redirect" {
+		t.Fatalf("identity changed: %#v", stored)
+	}
+	all, _, err := fixture.service.List(ctx, 1, 100, "", ListFilter{Provider: string(acmeProvider)})
+	if err != nil || len(all) != 1 {
+		t.Fatalf("accounts = %#v err=%v", all, err)
+	}
+}
+
+func TestCompleteAuthorizationForAccountRejectsDifferentAccount(t *testing.T) {
+	ctx := context.Background()
+	adapter := &acmeAdapter{}
+	fixture := newLifecycleFixture(t, adapter)
+	now := time.Now().UTC()
+	fixture.service.now = func() time.Time { return now }
+
+	existing, _, err := fixture.accounts.UpsertByIdentity(ctx, accountdomain.Credential{
+		Provider: acmeProvider, AuthType: accountdomain.AuthTypeOAuth, Name: "other",
+		SourceKey: "acme:other", UserID: "someone-else", EncryptedAccessToken: "old-access",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := fixture.service.StartAuthorization(ctx, acmeProvider, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.service.CompleteAuthorizationForAccount(ctx, acmeProvider, started.SessionID, 7, acmeCallbackURL, existing.ID); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("mismatched account err = %v", err)
+	}
+	stored, err := fixture.accounts.Get(ctx, existing.ID)
+	if err != nil || stored.UserID != "someone-else" {
+		t.Fatalf("target account was modified: %#v err=%v", stored, err)
+	}
+	all, _, err := fixture.service.List(ctx, 1, 100, "", ListFilter{Provider: string(acmeProvider)})
+	if err != nil || len(all) != 1 {
+		t.Fatalf("mismatched grant created accounts: %#v err=%v", all, err)
+	}
+}
