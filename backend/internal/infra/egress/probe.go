@@ -2,7 +2,9 @@ package egress
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -214,13 +216,22 @@ func (m *Manager) prepareProbe(target preparedEgressProbe, encrypted string) (pr
 		return target, "normalize_proxy", message, errors.New(message)
 	}
 	if strings.Contains(proxyURL, application.ProxyAccountPlaceholder) {
-		proxyURL, err = renderAccountProxyURL(proxyURL, "egress_probe")
+		// Sticky providers bind a session id to the first exit they assign.
+		// Using one shared probe key makes every profile reuse that same exit
+		// (and region); derive the probe identity from the proxy configuration
+		// so US and SG templates probe independent sessions.
+		proxyURL, err = renderAccountProxyURL(proxyURL, probeAccountKey(proxyURL))
 		if err != nil {
 			return target, "render_proxy_identity", "账号代理模板无效", err
 		}
 	}
 	target.proxyURL = proxyURL
 	return target, "", "", nil
+}
+
+func probeAccountKey(proxyURL string) string {
+	sum := sha256.Sum256([]byte(proxyURL))
+	return "egress_probe_" + hex.EncodeToString(sum[:8])
 }
 
 func failedEgressProbeResult(provider domain.ProbeProvider, message string, startedAt time.Time) domain.ProbeResult {

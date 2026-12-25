@@ -97,3 +97,35 @@ func TestProfileProbeEOFStage(t *testing.T) {
 		})
 	}
 }
+
+func TestProfileProbeUsesDistinctStickySessionPerProxyURL(t *testing.T) {
+	cipher, err := security.NewCipher("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(nil, cipher)
+	encrypt := func(raw string) string {
+		value, encryptErr := cipher.Encrypt(raw)
+		if encryptErr != nil {
+			t.Fatal(encryptErr)
+		}
+		return value
+	}
+	us, _, _, err := m.prepareProbe(preparedEgressProbe{}, encrypt("socks5h://acct-region-US-sid-{account}-t-3:pass@proxy.example:1080"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sg, _, _, err := m.prepareProbe(preparedEgressProbe{}, encrypt("socks5h://acct-region-SG-sid-{account}-t-10:pass@proxy.example:1080"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if us.proxyURL == sg.proxyURL || us.proxyURL == "" || sg.proxyURL == "" {
+		t.Fatalf("probe URLs must differ: us=%q sg=%q", us.proxyURL, sg.proxyURL)
+	}
+	if !strings.Contains(us.proxyURL, "-region-US-sid-egress_probe_") || !strings.Contains(sg.proxyURL, "-region-SG-sid-egress_probe_") {
+		t.Fatalf("probe session keys missing: us=%q sg=%q", us.proxyURL, sg.proxyURL)
+	}
+	if strings.Contains(us.proxyURL, "{account}") || strings.Contains(sg.proxyURL, "{account}") {
+		t.Fatalf("placeholder left in probe URLs: us=%q sg=%q", us.proxyURL, sg.proxyURL)
+	}
+}
