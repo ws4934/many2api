@@ -172,6 +172,7 @@ type RegistrationState struct {
 	MetaAccounts  []MetaAccount `json:"metaAccounts,omitempty"`
 	termsAccepted bool          // Current pre-activation snapshot only; never carried to another login.
 	savedLogin    bool
+	savedAccounts []any  // From the latest restart; never persisted.
 	homeReady     bool   // One-shot preflight; never persisted or reused after initialization.
 	SavedLoginID  string `json:"savedLoginId,omitempty"`
 
@@ -763,7 +764,7 @@ func (r *Registrar) restartAuth(ctx context.Context, reg *RegistrationState, log
 			return 0, regErr(http.StatusConflict, "saved_account_unavailable", "无法唯一匹配已保存账号，请改用邮箱登录", false).withResponse(resp, body)
 		}
 	}
-	reg.CSRFToken = token
+	reg.CSRFToken, reg.savedAccounts = token, saved
 	reg.step("auth_ready")
 	log(fmt.Sprintf("restart OK（saved_accounts=%d）", len(saved)))
 	return len(saved), nil

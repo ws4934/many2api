@@ -6,6 +6,7 @@ import (
 	"time"
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
 // GetCredentialState returns the encrypted credential plus its decrypted
@@ -48,6 +49,10 @@ func (s *Service) UpdateRegisteredEmailAndState(ctx context.Context, expected ac
 	return nil
 }
 
+type museLoginCommitter interface {
+	CommitMuseLogin(ctx context.Context, expected accountdomain.Credential, email, encryptedAccess, encryptedRefresh string, expiresAt time.Time, encryptedState string, review *accountdomain.MuseLoginReview) error
+}
+
 // UpdateLoggedInCredential replaces the stored cookie/session tokens and
 // provider state for an existing account after a successful re-login.
 func (s *Service) UpdateLoggedInCredential(ctx context.Context, expected accountdomain.Credential, accessToken, refreshToken string, expiresAt time.Time, state map[string]string, review *accountdomain.MuseLoginReview) error {
@@ -63,15 +68,51 @@ func (s *Service) UpdateLoggedInCredential(ctx context.Context, expected account
 	if err != nil {
 		return err
 	}
-	updater, ok := s.accounts.(interface {
-		CommitMuseLogin(ctx context.Context, expected accountdomain.Credential, email, encryptedAccess, encryptedRefresh string, expiresAt time.Time, encryptedState string, review *accountdomain.MuseLoginReview) error
-	})
+	updater, ok := s.accounts.(museLoginCommitter)
 	if !ok {
 		return errors.New("当前账号存储不支持更新登录凭据")
 	}
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialStateWriteTimeout)
 	defer cancel()
 	if err := updater.CommitMuseLogin(saveCtx, expected, state["bound_email"], accessEncrypted, refreshEncrypted, expiresAt, stateEncrypted, review); err != nil {
+		return err
+	}
+	s.WakeCredentialRefresh()
+	return nil
+}
+
+// RejectedMuseAccounts lists accounts retired because muse.ai refused their login.
+func (s *Service) RejectedMuseAccounts(ctx context.Context) ([]uint64, error) {
+	return s.accounts.ListReauthAccountIDsByLastError(ctx, accountdomain.ProviderMuse, accountdomain.LastErrorMuseSessionRejected)
+}
+
+// RecoverMuseLogin restores a retired account from its remembered device.
+// Nothing changes unless the new login was verified against its workspace.
+func (s *Service) RecoverMuseLogin(ctx context.Context, id uint64) error {
+	value, state, err := s.GetCredentialState(ctx, id)
+	if err != nil {
+		return err
+	}
+	if value.AuthStatus != accountdomain.AuthStatusReauthRequired || !value.Enabled || !rejectedMuseSession(value) {
+		return repository.ErrConflict
+	}
+	adapter, ok := s.providers.CredentialRefresh(accountdomain.ProviderMuse)
+	if !ok {
+		return ErrUnsupported
+	}
+	refreshCtx, cancel := context.WithTimeout(ctx, credentialRefreshTimeout)
+	defer cancel()
+	refreshed, err := adapter.RefreshCredential(refreshCtx, value)
+	if err != nil {
+		return err
+	}
+	updater, ok := s.accounts.(museLoginCommitter)
+	if !ok {
+		return ErrUnsupported
+	}
+	saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), credentialStateWriteTimeout)
+	defer stop()
+	if err := updater.CommitMuseLogin(saveCtx, value, state["bound_email"], refreshed.EncryptedAccessToken, refreshed.EncryptedRefreshToken, refreshed.ExpiresAt, value.EncryptedState, nil); err != nil {
 		return err
 	}
 	s.WakeCredentialRefresh()

@@ -176,6 +176,7 @@ func responseReceipt(resp *http.Response, body []byte) *UpstreamResponse {
 	if req := resp.Request; req != nil && req.URL != nil {
 		switch req.URL.Path {
 		case "/api/auth/native/restart", "/api/auth/native/send-otp", "/api/auth/native/saved-account-otp", "/api/auth/native/confirm-otp",
+			"/api/auth/native/saved-accounts", "/api/auth/native/one-tap-login",
 			"/api/auth/native/select-account", "/api/auth/native/register-completion", "/api/auth/save-account", "/access", "/access/disclosure", "/access/terms",
 			"/access/verification", "/access/waitlist", "/access/connections-agreement", "/api/hatch/accept-tos",
 			"/api/session", "/api/hatch/stateful-sharing", "/api/hatch/vm/wake", "/api/hatch/token", "/api/hatch/invite", "/api/hatch/invite-code/redeem":

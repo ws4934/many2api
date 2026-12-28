@@ -268,7 +268,7 @@ func rejectedMuseSession(c accountdomain.Credential) bool {
 func (r *credentialRenewer) rejectMuseSession(ctx context.Context, c accountdomain.Credential, count int) error {
 	failure := repository.CredentialRefreshFailure{
 		Count: count, Status: http.StatusUnauthorized, Code: "refresh_token_invalidated",
-		Message: "Muse 会话已失效，请重新导入 Cookie", RetryAt: r.now(), Permanent: true,
+		Message: accountdomain.LastErrorMuseSessionRejected, RetryAt: r.now(), Permanent: true,
 	}
 	return r.commitCredentialFailure(ctx, c, failure.Message, &failure)
 }

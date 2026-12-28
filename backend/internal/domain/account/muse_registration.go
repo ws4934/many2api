@@ -8,6 +8,10 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/domain/egress"
 )
 
+// LastErrorMuseSessionRejected marks accounts whose login muse.ai refused, as
+// opposed to accounts awaiting a manual verification.
+const LastErrorMuseSessionRejected = "Muse 会话已失效，请重新导入 Cookie"
+
 var EmailPattern = regexp.MustCompile(`^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$`)
 
 // EmailFromName recognizes an account label that is itself an address.

@@ -38,6 +38,7 @@ func (s *Service) Run(ctx context.Context) {
 			s.logger.Error("muse_gmail_reconciliation_failed")
 		}
 	}
+	go s.recoverLogins(ctx)
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
