@@ -72,3 +72,10 @@ func (r protocolReply) recordFailure(ctx context.Context, resp *hatch.Response) 
 	}
 	recordHatchFailure(ctx, "video_reply", http.MethodGet, "/chat/history", resp.Status, resp.Headers, body, false)
 }
+
+// A turn can end without a file or an error. Record what kinds of events it
+// did produce, so an unrecognized delivery is distinguishable from none.
+func (r protocolReply) recordTimeout(ctx context.Context, resp *hatch.Response) {
+	body, _ := json.Marshal(map[string]any{"text": r.text, "events": r.eventNames, "media": len(r.media), "active": r.active, "done": r.done, "turn_completed": r.completed})
+	recordHatchFailure(ctx, "video_timeout", http.MethodGet, "/chat/history", resp.Status, resp.Headers, body, false)
+}

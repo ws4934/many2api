@@ -252,6 +252,23 @@ func TestProtocolVideoFailureOnlyRecordsUpstreamEvent(t *testing.T) {
 	}
 }
 
+func TestProtocolVideoTimeoutRecordsLastReply(t *testing.T) {
+	a, c, _ := protocolFixture(t, func(req *hatch.AppRequest) (int, []byte) {
+		if req.Path == "/chat/stream" {
+			return 200, []byte(`{"message_id":"m"}`)
+		}
+		return 200, []byte(`{"events":[{"event":"message.user","message_id":"m","text":"private input"},{"event":"message.assistant","payload":{"status":"completed","text":"Making your clip now."}},{"event":"new.delivery","payload":{"data":"private payload"}}]}`)
+	})
+	var stage, body string
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	ctx = provider.WithVideoDiagnostics(ctx, func(s, _, _ string, resp provider.DiagnosticResponse) { stage, body = s, string(resp.Body) })
+	_, err := a.GenerateVideo(ctx, provider.VideoRequest{Credential: c, Prompt: "private input"})
+	if err == nil || stage != "video_timeout" || !strings.Contains(body, "Making your clip now.") || !strings.Contains(body, `"new.delivery":1`) || strings.Contains(body, "private") {
+		t.Fatalf("stage=%q body=%s err=%v", stage, body, err)
+	}
+}
+
 func TestProtocolVideoUnconfirmedSubmission(t *testing.T) {
 	var sends, polls atomic.Int32
 	a, c, _ := protocolFixture(t, func(req *hatch.AppRequest) (int, []byte) {

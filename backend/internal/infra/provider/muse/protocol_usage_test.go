@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
+	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 )
 
 func TestEngineSwitchAndQuotaSync(t *testing.T) {
@@ -66,6 +67,18 @@ func TestEngineSwitchAndQuotaSync(t *testing.T) {
 	got, err = a.SyncQuota(t.Context(), c)
 	if err == nil || errors.Is(err, errLoggedOut) || len(got.Windows) != 0 || len(browser.sessions) != 1 || calls.Load() != 3 {
 		t.Fatalf("action refusal triggered fallback or wrote a window: %+v err=%v", got, err)
+	}
+}
+
+func TestUsageUnauthorizedReportsLoggedOut(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
+	defer server.Close()
+	a, c, _ := newTestAdapter(t, &fakeEngine{})
+	a.sessionURL = server.URL + "/api/session"
+	a.UpdateConfig(Config{SubscriptionActionID: strings.Repeat("f", 42)})
+	_, err := a.SyncQuota(t.Context(), c)
+	if !errors.Is(err, provider.ErrUnauthorized) || !errors.Is(err, errLoggedOut) {
+		t.Fatalf("rejected login was not reported for verification: %v", err)
 	}
 }
 

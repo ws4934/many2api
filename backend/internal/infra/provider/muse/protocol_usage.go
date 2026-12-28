@@ -243,6 +243,12 @@ func (e protocolEngine) Usage(parent context.Context, s session) (result usage, 
 		}
 	}
 	if err != nil {
+		// The site itself refused the login cookies. The caller verifies them
+		// with /api/session before retiring the account.
+		var statusErr *protocolHTTPError
+		if errors.As(err, &statusErr) && statusErr.status == http.StatusUnauthorized {
+			return usage{}, errLoggedOut
+		}
 		return usage{}, err
 	}
 	defer resp.Body.Close()

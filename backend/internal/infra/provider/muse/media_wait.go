@@ -3,6 +3,7 @@ package muse
 import (
 	"context"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -27,10 +28,30 @@ var mediaFailureText = regexp.MustCompile(`(?i)(?:未|没(?:有)?|无法|不能|
 var mediaStarted = regexp.MustCompile(`(?i)(?:^|[.!\n])\s*(?:i(?:['’]m| am)\s+)?(?:making|generating|creating|rendering)\s+` +
 	`[^.!?\n]{0,80}\b(?:clip|video|animation)\b(?:\s+(?:right\s+)?now)?\s*(?:[.!…,。！—]|$)|` +
 	`已开始使用内置视频通道生成|(?:^|[。！!\n])\s*(?:我)?(?:已(?:经)?)?按(?:照)?[^。！？!?\n]{0,64}(?:纯文本|純文字|brief)[^。！？!?\n]{0,30}(?:全新|重新)?生成(?:启动|啟動|中|[：:])`)
+
+// The brief is often repeated after the verb: "Got it — animating that figure
+// from your still, 6 seconds". Capture the clause up to its first separator.
+var mediaAnnounced = regexp.MustCompile(`(?i)(?:^|[.!\n])\s*(?:(?:got it|sure(?: thing)?|okay|ok|on it|alright|absolutely|of course|perfect|great)\s*[,.!:—–-]+\s*)?` +
+	`(?:i(?:['’]m| am)\s+)?(?:now\s+)?(making|generating|creating|rendering|producing|animating)\s+((?:your|the|an?|this|that|it)\b[^.!?,;—–\n]{0,120})`)
+var announcedVideo = regexp.MustCompile(`(?i)\b(?:clip|video|animation)\b\s*(?:$|(?:now|right now|from|of|with|for|using|based|in|at|where|that|starting)\b)`)
+
+// "Making a video of real people is not possible" describes, not reports.
+var announcedStatement = regexp.MustCompile(`(?i)\b(?:is|isn|are|aren|was|wasn|would|wouldn|can|could|may|might|requires?|needs?|takes?|violates?|goes)\b`)
+
+func mediaAnnouncement(text string) bool {
+	for _, m := range mediaAnnounced.FindAllStringSubmatch(text, -1) {
+		clause := strings.TrimSpace(m[2])
+		if !announcedStatement.MatchString(clause) && (strings.EqualFold(m[1], "animating") || announcedVideo.MatchString(clause)) {
+			return true
+		}
+	}
+	return false
+}
+
 var mediaQuestion = regexp.MustCompile(`[?？]|请(?:你)?(?:确认|提供)|是否|需要你|拒绝|不支持`)
 
 func mediaInProgress(text string) bool {
-	return mediaStarted.MatchString(text) && !mediaQuestion.MatchString(text) && !mediaFailureText.MatchString(text)
+	return (mediaStarted.MatchString(text) || mediaAnnouncement(text)) && !mediaQuestion.MatchString(text) && !mediaFailureText.MatchString(text)
 }
 
 type mediaTextWait struct {

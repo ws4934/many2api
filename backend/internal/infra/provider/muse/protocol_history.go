@@ -29,6 +29,7 @@ type protocolReply struct {
 	denial                  error
 	failureEvent            map[string]any
 	eventCount              int
+	eventNames              map[string]int // names only, for diagnostics
 }
 
 // Some tool progress updates carry an event-specific id as well as
@@ -75,11 +76,12 @@ func readReply(data []byte, messageID string, kind mediaKind) (protocolReply, bo
 			break
 		}
 	}
-	reply := protocolReply{eventCount: len(after)}
+	reply := protocolReply{eventCount: len(after), eventNames: make(map[string]int)}
 	running := make(map[string]bool)
 	for _, ev := range after {
 		payload, _ := ev["payload"].(map[string]any)
 		name := eventName(ev)
+		reply.eventNames[name]++
 		nested := str(ev, "reply_to_message_id") != "" || str(payload, "reply_to_message_id") != ""
 		if name == "delta.presentation" || kind != "" && name == "message.assistant" && nested {
 			text := eventText(ev)
@@ -152,7 +154,7 @@ func readReply(data []byte, messageID string, kind mediaKind) (protocolReply, bo
 	return reply, true, nil
 }
 
-func (e protocolEngine) follow(ctx context.Context, conn *hatch.Conn, thread string, receipt protocolReceipt, job mediaJob, onText func(string) error) (string, mediaFile, error) {
+func (e protocolEngine) follow(ctx context.Context, conn *hatch.Conn, thread string, receipt protocolReceipt, job mediaJob, onText func(string) error) (_ string, _ mediaFile, failure error) {
 	limit := 60
 	path := func() string {
 		return fmt.Sprintf("/chat/history?limit=%d&session_id=%s", limit, url.QueryEscape(thread))
@@ -161,6 +163,12 @@ func (e protocolEngine) follow(ctx context.Context, conn *hatch.Conn, thread str
 	var last []byte
 	var reply protocolReply
 	var seen, delivered bool
+	var lastResp *hatch.Response
+	defer func() {
+		if failure != nil && lastResp != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			reply.recordTimeout(ctx, lastResp)
+		}
+	}()
 	unconfirmed := func(err error) error {
 		if delivered || receipt.gatewayStatus == 0 || ctx.Err() != nil {
 			return err
@@ -225,7 +233,7 @@ func (e protocolEngine) follow(ctx context.Context, conn *hatch.Conn, thread str
 				continue
 			}
 			delivered = delivered || seen
-			last = resp.Body
+			last, lastResp = resp.Body, resp
 			// Request ids, timestamps and envelope metadata are not activity.
 			if changed.IsZero() || prev.text != reply.text || prev.active != reply.active ||
 				prev.done != reply.done || prev.completed != reply.completed || prev.eventCount != reply.eventCount ||
