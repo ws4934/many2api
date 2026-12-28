@@ -30,9 +30,37 @@ func (e protocolEngine) Chat(ctx context.Context, s session, turn chatTurn, onTe
 }
 
 func (e protocolEngine) Generate(ctx context.Context, s session, job mediaJob) (mediaFile, error) {
-	_, file, err := e.run(ctx, s, job, nil)
-	return file, timedOut(ctx, err)
+	parent := ctx
+	if job.Kind == mediaVideo {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, protocolVideoTimeout)
+		defer cancel()
+	}
+	thread := job.Thread
+	if onThread := job.OnThread; onThread != nil {
+		job.OnThread = func(path string) error {
+			thread = path
+			return onThread(path)
+		}
+	}
+	for reconnects := 0; ; reconnects++ {
+		_, file, err := e.run(ctx, s, job, nil)
+		var lost *lostConnection
+		var wire *transportError
+		if !errors.As(err, &lost) && (reconnects == 0 || !errors.As(err, &wire)) || thread == "" || reconnects >= maxVideoReconnects || ctx.Err() != nil {
+			return file, timedOut(parent, err)
+		}
+		// Only read the accepted thread again; never repeat the submission.
+		job.Thread, job.OnThread = thread, nil
+		if err := sleep(ctx, min(videoReconnectDelay<<reconnects, time.Minute)); err != nil {
+			return mediaFile{}, timedOut(parent, err)
+		}
+	}
 }
+
+const maxVideoReconnects = 8
+
+var videoReconnectDelay = 5 * time.Second
 
 type protocolReceipt struct {
 	MessageID     string `json:"message_id"`
@@ -49,7 +77,7 @@ func (e protocolEngine) run(parent context.Context, s session, job mediaJob, onT
 	timeout := chatTimeout
 	switch job.Kind {
 	case mediaVideo:
-		timeout = videoTimeout
+		timeout = protocolVideoTimeout
 	case mediaImage:
 		timeout = imageTimeout
 	}
@@ -117,7 +145,8 @@ func (e protocolEngine) run(parent context.Context, s session, job mediaJob, onT
 	}
 	job.reportProgress(20)
 	text, file, err := e.follow(ctx, conn, thread, receipt, job, onText)
-	if err == nil {
+	var denial interface{ SafeToResubmit() bool }
+	if err == nil || errors.As(err, &denial) && denial.SafeToResubmit() {
 		uploads.inUse = false
 	}
 	return text, file, err

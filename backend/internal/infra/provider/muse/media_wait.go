@@ -21,7 +21,7 @@ var mediaFailureText = regexp.MustCompile(`(?i)(?:未|没(?:有)?|无法|不能|
 	`(?:生成|制作|渲染|处理|上传)[^。！？!?\n]{0,12}(?:失败|未成功)|` +
 	`\b(?:not|never|hasn['’]t|wasn['’]t|isn['’]t)\s+(?:(?:be|been|successfully)\s+){0,3}(?:generated|created|completed|ready)|` +
 	`\b(?:no|without)\s+(?:video|clip|image|picture|animation)\b[^.\n]{0,60}\b(?:generated|created|ready)|` +
-	`\b(?:failed|cannot|can['’]t|could not|couldn['’]t|unable to)\b[^.\n]{0,60}\b(?:generate|generated|generating|create|created|creating|render|provide|make|video|clip|image|help)\b|` +
+	`(?:做|生成|制作)不(?:了|出来|成)|\b(?:failed|cannot|can['’]t|could not|couldn['’]t|unable to)\b[^.\n]{0,60}\b(?:generate|generated|generating|create|created|creating|render|provide|make|video|clip|image|help)\b|` +
 	`\b(?:video|clip|image|render|upload)\b[^.\n]{0,32}\bfailed\b`)
 
 // Muse can acknowledge a brief long before the first attachment is mounted.
@@ -38,7 +38,13 @@ var announcedVideo = regexp.MustCompile(`(?i)\b(?:clip|video|animation)\b\s*(?:$
 // "Making a video of real people is not possible" describes, not reports.
 var announcedStatement = regexp.MustCompile(`(?i)\b(?:is|isn|are|aren|was|wasn|would|wouldn|can|could|may|might|requires?|needs?|takes?|violates?|goes)\b`)
 
+// "On it — 10 seconds, 9:16 portrait" accepts the brief without naming it.
+var mediaAccepted = regexp.MustCompile(`(?i)^\s*(?:on it|got it|will do|好的|收到|没问题|马上)\s*(?:[,.!，。！:：—–-]|$)`)
+
 func mediaAnnouncement(text string) bool {
+	if mediaAccepted.MatchString(text) {
+		return true
+	}
 	for _, m := range mediaAnnounced.FindAllStringSubmatch(text, -1) {
 		clause := strings.TrimSpace(m[2])
 		if !announcedStatement.MatchString(clause) && (strings.EqualFold(m[1], "animating") || announcedVideo.MatchString(clause)) {

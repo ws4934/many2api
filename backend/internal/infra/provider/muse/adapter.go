@@ -51,6 +51,9 @@ type Adapter struct {
 	// sessionURL renews the session cookie and wakeURL starts the cloud VM;
 	// fields for tests.
 	sessionURL, wakeURL, gatewayURL, bootstrapURL string
+
+	earlyMu       sync.Mutex
+	earlyRenewals map[uint64]time.Time // last early login renewal per account
 }
 
 // NewAdapter builds the Muse adapter. fetchRemote nil accepts only data URI inputs.

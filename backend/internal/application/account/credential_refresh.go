@@ -600,6 +600,10 @@ func credentialRefreshBackoff(accountID uint64, failureCount int, retryAfter tim
 	delays := [...]time.Duration{30 * time.Second, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute, 15 * time.Minute}
 	index := max(0, min(failureCount-1, len(delays)-1))
 	delay := delays[index]
+	if failureCount > 12 {
+		// Hours of failures are not a passing outage.
+		delay = time.Hour
+	}
 	if retryAfter > delay {
 		delay = min(retryAfter, 30*time.Minute)
 	}

@@ -7,7 +7,7 @@ import (
 
 // One account per tick, so a group that lapsed together is not signed in at
 // the same moment.
-const loginRecoveryInterval = 5 * time.Minute
+const loginRecoveryInterval = 30 * time.Second
 
 // recoverLogins restores refused accounts from their remembered device. It
 // never requests an email code: that needs the administrator's own action.

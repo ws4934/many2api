@@ -25,6 +25,8 @@ const (
 	loginRenewAge = loginLifetime - 48*time.Hour
 	// Transient failures of the login renewal before the account is retired.
 	loginRenewRetries = 3
+	// Shorter than the daily renewal, so the second chance is not skipped.
+	loginRenewInterval = 16 * time.Hour
 )
 
 // loginIssuedAt is when the login cookie was issued; zero when unknown.
@@ -42,7 +44,7 @@ func loginIssuedAt(jar []cookie) time.Time {
 func (a *Adapter) renewCredential(ctx context.Context, credential account.Credential, jar []cookie) ([]cookie, time.Time, error) {
 	identity := a.identityOf(credential)
 	attempted := false
-	if issued := loginIssuedAt(jar); !issued.IsZero() && time.Since(issued) >= loginRenewAge {
+	if issued := loginIssuedAt(jar); !issued.IsZero() && time.Since(issued) >= loginRenewAge && a.mayRenewEarly(credential.ID) {
 		attempted = true
 		if fresh, expiresAt, err := a.replaceLogin(ctx, credential, identity, jar); err == nil {
 			return fresh, expiresAt, nil
@@ -68,6 +70,21 @@ func (a *Adapter) renewCredential(ctx context.Context, credential account.Creden
 	return nil, time.Time{}, err
 }
 
+// mayRenewEarly allows one early login per account and day. A failing session
+// check is retried every few minutes and must not repeat the login each time.
+func (a *Adapter) mayRenewEarly(id uint64) bool {
+	a.earlyMu.Lock()
+	defer a.earlyMu.Unlock()
+	if last, ok := a.earlyRenewals[id]; ok && time.Since(last) < loginRenewInterval {
+		return false
+	}
+	if a.earlyRenewals == nil {
+		a.earlyRenewals = make(map[uint64]time.Time)
+	}
+	a.earlyRenewals[id] = time.Now()
+	return true
+}
+
 func sessionRejected(err error) bool {
 	var failure *provider.CredentialRefreshError
 	return errors.As(err, &failure) && failure.Permanent && failure.Status == http.StatusUnauthorized
@@ -83,6 +100,10 @@ func (a *Adapter) replaceLogin(ctx context.Context, credential account.Credentia
 		return nil, time.Time{}, err
 	}
 	info, updated, expiresAt, err := a.renewSession(ctx, credential, identity, fresh)
+	if err != nil && !sessionRejected(err) && sleep(ctx, time.Second) == nil {
+		// The new login exists only here until it is verified and saved.
+		info, updated, expiresAt, err = a.renewSession(ctx, credential, identity, fresh)
+	}
 	if err != nil {
 		if sessionRejected(err) {
 			return nil, time.Time{}, errors.New("新登录会话未通过核验")

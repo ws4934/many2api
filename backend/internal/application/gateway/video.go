@@ -23,11 +23,17 @@ import (
 )
 
 const (
-	videoJobTimeout          = 2 * time.Hour
+	videoJobTimeout  = 2 * time.Hour
+	videoAccountWait = 5 * time.Minute
+	// Muse accounts take one new video at a time, for up to museVideoSlotHold each.
+	museVideoAccountWait     = 15 * time.Minute
 	videoJobRecoveryInterval = 30 * time.Second
 	videoOutputAttempts      = 3
 	videoInputJSONBaseBytes  = int64(len(`{}`))
 )
+
+// Most videos arrive within two minutes; slower ones took up to 23.
+var museVideoSlotHold = 3 * time.Minute
 
 // VideoInputFileReference 将本地临时 file_id 编码为只在 Gateway 内部解释的引用。
 func VideoInputFileReference(fileID string) string {

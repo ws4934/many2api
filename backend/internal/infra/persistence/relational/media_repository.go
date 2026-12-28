@@ -537,7 +537,7 @@ func (r *MediaJobRepository) CancelMediaJob(ctx context.Context, id string, clie
 func (r *MediaJobRepository) ResumeMediaJob(ctx context.Context, id string, generation int, now time.Time) (media.Job, error) {
 	result := r.db.db.WithContext(ctx).Model(&mediaJobModel{}).
 		Where("id = ? AND status = ? AND generation = ?", id, media.StatusFailed, generation).
-		Where("((kind = ? AND submitted = ?) OR (kind = ? AND error_code = ? AND (upstream_url <> '' OR (submitted = TRUE AND checkpoint_json NOT IN ('','{}'))) AND account_id IS NOT NULL AND usage_recorded_at IS NOT NULL))", media.KindImage, true, media.KindVideo, "download_failed").
+		Where("((kind = ? AND submitted = ?) OR (kind = ? AND (error_code = ? OR (provider = 'muse' AND submitted = TRUE AND error_code IN ?)) AND (upstream_url <> '' OR (submitted = TRUE AND checkpoint_json NOT IN ('','{}'))) AND account_id IS NOT NULL AND usage_recorded_at IS NOT NULL))", media.KindImage, true, media.KindVideo, "download_failed", media.LateVideoCodes).
 		Updates(map[string]any{
 			"status": media.StatusInProgress, "error_code": "", "error_message": "", "completed_at": nil, "usage_recorded_at": nil,
 			"lease_until": nil, "claim_token": "", "resume_generation": generation, "updated_at": now,

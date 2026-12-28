@@ -40,8 +40,11 @@ var (
 const (
 	chatTimeout  = 5 * time.Minute
 	imageTimeout = 4 * time.Minute
-	videoTimeout = 10 * time.Minute
-	usageTimeout = time.Minute
+	videoTimeout = 10 * time.Minute // browser mode: a page is held throughout
+	// Muse can deliver a video over 20 minutes after announcing it. Waiting
+	// needs only a socket, so the protocol follows the thread for longer.
+	protocolVideoTimeout = 30 * time.Minute
+	usageTimeout         = time.Minute
 )
 
 // timedOut reports the engine's own deadline as errTimeout; the caller's

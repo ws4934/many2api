@@ -1,6 +1,7 @@
 package media
 
 import (
+	"slices"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/audit"
@@ -152,8 +153,16 @@ type Transfer struct {
 	DownloadTotal   int64
 }
 
+// VideoResultTimeout ends a video the upstream accepted but has not delivered.
+const VideoResultTimeout = "result_timeout"
+
+// LateVideoCodes are failures after which an accepted Muse thread can still
+// receive its file: the wait ended, not necessarily the generation.
+var LateVideoCodes = []string{VideoResultTimeout, "generation_failed"}
+
 func (j Job) CanRetryDownload() bool {
-	return j.Kind == KindVideo && j.Status == StatusFailed && j.ErrorCode == "download_failed" && (j.UpstreamURL != "" || j.Submitted && j.Checkpoint != "" && j.Checkpoint != "{}") && j.AccountID != 0 && !j.UsagePending()
+	late := j.Provider == "muse" && j.Submitted && slices.Contains(LateVideoCodes, j.ErrorCode)
+	return j.Kind == KindVideo && j.Status == StatusFailed && (j.ErrorCode == "download_failed" || late) && (j.UpstreamURL != "" || j.Submitted && j.Checkpoint != "" && j.Checkpoint != "{}") && j.AccountID != 0 && !j.UsagePending()
 }
 
 // Job 表示异步媒体任务或同步图片请求的终态记录。

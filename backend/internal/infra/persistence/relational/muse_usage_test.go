@@ -39,7 +39,7 @@ func TestMuseRoutingBalancesAndScopedCooldown(t *testing.T) {
 			t.Fatal(err)
 		}
 		candidates, err := repo.ListRoutingCandidates(ctx, account.ProviderMuse, 0, account.MuseVideo2, account.MuseWeekly)
-		if err != nil || len(candidates) != 1 || candidates[0].QuotaWindow == nil || candidates[0].QuotaWindow.Mode != tc.mode || candidates[0].RecentOutputs != 2 {
+		if err != nil || len(candidates) != 1 || candidates[0].QuotaWindow == nil || candidates[0].QuotaWindow.Mode != tc.mode || candidates[0].RecentOutputs != 3 { // two deliveries and one failure
 			t.Fatalf("routing %+v: %+v %v", tc, candidates, err)
 		}
 		summary, err := repo.Summarize(ctx, now)

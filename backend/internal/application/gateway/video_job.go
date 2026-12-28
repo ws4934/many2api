@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
@@ -96,7 +97,11 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 		}
 		accountScope = key.AccountScope()
 	}
-	admission := mediaAdmission{jobID: job.ID, budget: 5 * time.Minute, onWait: func(stats *media.ImageScheduling) error {
+	wait := videoAccountWait
+	if route.Provider == account.ProviderMuse {
+		wait = museVideoAccountWait
+	}
+	admission := mediaAdmission{jobID: job.ID, budget: wait, onWait: func(stats *media.ImageScheduling) error {
 		job.Phase = "waiting_account"
 		job.Progress, job.ProgressStartedAt = 0, nil
 		job.AccountID, job.AccountName = 0, ""
@@ -111,6 +116,12 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 	var selection *selectionSession
 	var lease *accountLease
 	var releaseQuota func()
+	var slotTimer *time.Timer
+	defer func() {
+		if slotTimer != nil {
+			slotTimer.Stop()
+		}
+	}()
 	// Every return gives the account's concurrency slot back.
 	defer func() {
 		if releaseQuota != nil {
@@ -129,6 +140,10 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 		if releaseQuota != nil {
 			releaseQuota()
 			releaseQuota = nil
+		}
+		if slotTimer != nil {
+			slotTimer.Stop()
+			slotTimer = nil
 		}
 		if lease != nil {
 			lease.Release()
@@ -290,6 +305,11 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 			fetchCtx, stop := context.WithTimeout(originCtx, videoDeliveryTimeout)
 			result, err = fetch.FetchVideoResult(fetchCtx, lease.Credential, job.ID, job.Checkpoint, s.videoTransferReporter(originCtx, &job))
 			stop()
+			if status := provider.ErrorHTTPStatusOrZero(err); err != nil && route.Provider == account.ProviderMuse && (status == http.StatusGatewayTimeout || status == http.StatusUnprocessableEntity) {
+				// Still no file in the thread: not a transfer problem.
+				s.failVideoJob(parent, job, media.VideoResultTimeout, err, status, nil)
+				return
+			}
 			if err != nil {
 				err = provider.NewMediaPostProcessingError(provider.MediaPostProcessingDownload, err)
 			}
@@ -315,6 +335,12 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 						return err
 					}
 					job = next
+					if slotTimer == nil && route.Provider == account.ProviderMuse && lease.release != nil && provider.HasVideoCheckpoint(value) {
+						// Muse renders accepted videos side by side. A slow one
+						// must not keep its account from taking the next job.
+						lease.release = sync.OnceFunc(lease.release)
+						slotTimer = time.AfterFunc(museVideoSlotHold, lease.release)
+					}
 					return nil
 				},
 				Progress: func(value int) {
@@ -521,6 +547,8 @@ func (s *Service) runVideoJob(parent context.Context, job media.Job, route model
 			}
 			if hasStage && stage == provider.VideoStageResultRejected {
 				failureCode = "video_result_invalid"
+			} else if route.Provider == account.ProviderMuse && job.Submitted && status == http.StatusGatewayTimeout {
+				failureCode, publicErr = media.VideoResultTimeout, errors.New("Muse 仍未交付视频，可稍后在媒体任务中重新取回，不会再次生成")
 			} else if classifiedFailure != nil && classifiedFailure.APIKeyRejected {
 				failureCode, publicErr = provider.APIKeyRejectedCode, errors.New(provider.APIKeyRejectedMessage)
 			} else if classifiedFailure != nil && classifiedFailure.SafetyRejection {

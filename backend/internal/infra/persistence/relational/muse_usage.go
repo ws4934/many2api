@@ -12,11 +12,16 @@ import (
 
 // The durable audit already has one row per delivery (including each
 // account's share of a batch). Never count queued work, attempts or errors.
-func (r *AccountRepository) museCounts(ctx context.Context, ids []uint64, now time.Time) (map[uint64]account.MuseMediaUsage, error) {
+func (r *AccountRepository) museCounts(ctx context.Context, ids []uint64, now time.Time, failures bool) (map[uint64]account.MuseMediaUsage, error) {
 	out := make(map[uint64]account.MuseMediaUsage)
 	day := now.Add(-24 * time.Hour)
+	finished := "status_code BETWEEN 200 AND 299 AND error_code = ''"
+	if failures {
+		// No file, or none in time. Refusals before a submission don't count.
+		finished = "((" + finished + ") OR status_code IN (422,502,504))"
+	}
 	q := r.db.db.WithContext(ctx).Model(&requestAuditModel{}).
-		Where("provider = 'muse' AND account_id IS NOT NULL AND status_code BETWEEN 200 AND 299 AND error_code = ''").
+		Where("provider = 'muse' AND account_id IS NOT NULL AND "+finished).
 		Where("created_at > ? AND created_at <= ?", now.Add(-account.MuseWeek), now).
 		Where("operation = 'video' OR (operation IN ('image','image_edit') AND created_at > ?)", day)
 	if ids != nil {
@@ -27,7 +32,7 @@ func (r *AccountRepository) museCounts(ctx context.Context, ids []uint64, now ti
 		Images, Videos, WeekVideos int64
 	}
 	err := q.Select(`account_id,
-  SUM(CASE WHEN operation <> 'video' THEN media_output_images ELSE 0 END) AS images,
+  SUM(CASE WHEN operation = 'video' THEN 0 WHEN error_code = '' THEN media_output_images ELSE 1 END) AS images,
   SUM(CASE WHEN operation = 'video' AND created_at > ? THEN 1 ELSE 0 END) AS videos,
   SUM(CASE WHEN operation = 'video' THEN 1 ELSE 0 END) AS week_videos`, day).Group("account_id").Scan(&rows).Error
 	if err != nil {
@@ -43,7 +48,7 @@ func (r *AccountRepository) MuseMediaUsage(ctx context.Context, ids []uint64, no
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	out, err := r.museCounts(ctx, ids, now)
+	out, err := r.museCounts(ctx, ids, now, false)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +81,8 @@ func (r *AccountRepository) museRoutingCounts(ctx context.Context, source accoun
 	}
 	switch model {
 	case account.MuseVideo, account.MuseVideo2, account.MuseImage, account.MuseImage2:
-		return r.museCounts(ctx, nil, time.Now().UTC())
+		// An account that keeps failing must not look like the least used one.
+		return r.museCounts(ctx, nil, time.Now().UTC(), true)
 	}
 	return nil, nil
 }

@@ -436,6 +436,45 @@ func testResumeMediaJobComparesAndSets(t *testing.T, database *Database) {
 	}
 }
 
+// An accepted Muse video can be fetched after the wait ended; a refused
+// quota or another provider's failed generation cannot.
+func TestResumeLateMuseVideo(t *testing.T) {
+	ctx := t.Context()
+	db := openTestDatabase(t)
+	key := clientKeyModel{Name: "late-video", Prefix: "late-video", SecretHash: testSecretHash, EncryptedSecret: testEncryptedToken, Enabled: true, RPMLimit: 60, MaxConcurrent: 4}
+	if err := db.db.Create(&key).Error; err != nil {
+		t.Fatal(err)
+	}
+	muse, _, err := NewAccountRepository(db).UpsertByIdentity(ctx, accountdomain.Credential{Provider: accountdomain.ProviderMuse, AuthType: accountdomain.AuthTypeOAuth, Name: "m", SourceKey: "m", EncryptedAccessToken: testEncryptedToken, AuthStatus: accountdomain.AuthStatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, now := NewMediaJobRepository(db), time.Now().UTC().Truncate(time.Second)
+	for i, tc := range []struct {
+		provider, code, checkpoint string
+		want                       bool
+	}{
+		{"muse", mediadomain.VideoResultTimeout, `{"thread":"/thread/a"}`, true},
+		{"muse", "generation_failed", `{"thread":"/thread/a"}`, true},
+		{"muse", "generation_failed", `{}`, false},
+		{"muse", "muse_video_7d_limit", `{"thread":"/thread/a"}`, false},
+		{"grok_web", "generation_failed", `{"thread":"/thread/a"}`, false},
+	} {
+		job := testMediaJob("video_late_"+strconv.Itoa(i), muse.ID, key.ID, mediadomain.StatusFailed, now.Add(-time.Hour))
+		job.Kind, job.Provider, job.ErrorCode, job.Checkpoint, job.Submitted = mediadomain.KindVideo, tc.provider, tc.code, tc.checkpoint, true
+		job.Generation, job.UsageRecordedAt, job.CompletedAt = 1, &now, &now
+		if err := repo.CreateMediaJob(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		if job.CanRetryDownload() != tc.want {
+			t.Errorf("%+v: offered = %v", tc, !tc.want)
+		}
+		if _, err := repo.ResumeMediaJob(ctx, job.ID, 1, now); (err == nil) != tc.want {
+			t.Errorf("%+v: resume err = %v", tc, err)
+		}
+	}
+}
+
 func testMediaJob(id string, accountID, clientKeyID uint64, status mediadomain.Status, createdAt time.Time) mediadomain.Job {
 	job := mediadomain.Job{
 		ID:            id,

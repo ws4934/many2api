@@ -30,6 +30,31 @@ type protocolReply struct {
 	failureEvent            map[string]any
 	eventCount              int
 	eventNames              map[string]int // names only, for diagnostics
+	followUp                string         // later reply about this turn's media
+	quotaNotice             bool           // the denial came from the product banner
+}
+
+// lostConnection is a broken socket after the turn was accepted: its thread
+// can be followed again, its prompt must not be sent again.
+type lostConnection struct{ error }
+
+func (e *lostConnection) Unwrap() error { return e.error }
+
+// Time for a file to appear beside a denial before another account is used.
+var denialConfirmation = 10 * time.Second
+
+// freshDenial marks a banner denial as safe to resubmit elsewhere: nothing was
+// delivered or is running, and this worker submitted the only prompt.
+func freshDenial(err error) error {
+	var video *videoQuotaError
+	var image *imageQuotaError
+	switch {
+	case errors.As(err, &video):
+		return &videoQuotaError{safe: true, weekly: video.weekly}
+	case errors.As(err, &image):
+		return &imageQuotaError{safe: true}
+	}
+	return err
 }
 
 // Some tool progress updates carry an event-specific id as well as
@@ -90,6 +115,7 @@ func readReply(data []byte, messageID string, kind mediaKind) (protocolReply, bo
 			}
 			if err := mediaLimitError(kind, text, false); err != nil {
 				reply.denial, reply.failureEvent = err, ev
+				reply.quotaNotice = reply.quotaNotice || name == "delta.presentation" && strings.HasPrefix(str(payload, "id"), "quota-notice-")
 			} else if reply.denial == nil && name == "delta.presentation" && strings.HasPrefix(str(payload, "id"), "quota-notice-") &&
 				protocolQuota.MatchString(text) && !quotaRecovered.MatchString(text) &&
 				mediaLimitError(mediaVideo, text, false) == nil && mediaLimitError(mediaImage, text, false) == nil {
@@ -99,6 +125,9 @@ func readReply(data []byte, messageID string, kind mediaKind) (protocolReply, bo
 		switch name {
 		case "message.assistant":
 			if nested {
+				if _, finished := mediaLifecycle(payload); kind != "" && finished {
+					reply.followUp = eventText(ev)
+				}
 				continue
 			}
 			reply.text = eventText(ev)
@@ -170,13 +199,16 @@ func (e protocolEngine) follow(ctx context.Context, conn *hatch.Conn, thread str
 		}
 	}()
 	unconfirmed := func(err error) error {
+		if delivered && ctx.Err() == nil && job.Kind == mediaVideo {
+			return &lostConnection{err}
+		}
 		if delivered || receipt.gatewayStatus == 0 || ctx.Err() != nil {
 			return err
 		}
 		return &museError{status: receipt.gatewayStatus, code: "submission_uncertain", requestScoped: true,
 			message: fmt.Sprintf("Muse 视频提交返回 HTTP %d，未能从原会话确认是否接单，已停止自动重发", receipt.gatewayStatus)}
 	}
-	var nextApproval, changed time.Time
+	var nextApproval, changed, denied time.Time
 	var textWait mediaTextWait
 	if job.Kind != "" && len(job.InputDigests) == 0 {
 		job.InputDigests = inputDigests(job.Inputs)
@@ -221,6 +253,23 @@ func (e protocolEngine) follow(ctx context.Context, conn *hatch.Conn, thread str
 		if last == nil || !bytes.Equal(resp.Body, last) {
 			prev := reply
 			reply, seen, err = readReply(resp.Body, receipt.MessageID, job.Kind)
+			if err != nil && reply.quotaNotice && job.Thread == "" && !job.retrying && !job.echoObserved {
+				// Read once more: a file that did arrive wins over the banner.
+				if denied.IsZero() {
+					denied = time.Now()
+				}
+				if reply.active || time.Since(denied) < denialConfirmation {
+					last = nil
+					if err := sleep(ctx, 2*time.Second); err != nil {
+						return "", mediaFile{}, err
+					}
+					if time.Since(denied) < 6*denialConfirmation {
+						continue
+					}
+				} else {
+					err = freshDenial(err)
+				}
+			}
 			if err != nil {
 				reply.recordFailure(ctx, resp)
 				return "", mediaFile{}, err
@@ -301,18 +350,29 @@ func (e protocolEngine) follow(ctx context.Context, conn *hatch.Conn, thread str
 	}
 }
 
+const neutralVideoGrace = 5 * time.Minute
+
 // The assistant can finish its message (even its turn) before an asynchronous
 // render attaches the video. A start notice is not a final delivery report.
 func (w *mediaTextWait) protocolFailure(ctx context.Context, job mediaJob, reply protocolReply, changed, now time.Time) error {
 	if !reply.done || reply.active {
 		return nil
 	}
+	quiet := now.Sub(changed)
+	// Muse reports the outcome in a later reply. A stated failure there ends
+	// the wait; any other wording still has to be followed by the file.
+	if mediaFailureText.MatchString(reply.followUp) && !mediaInProgress(reply.followUp) {
+		reply.text = reply.followUp
+	}
 	grace := 45 * time.Second
 	if job.Kind == mediaVideo {
 		grace = 90 * time.Second
+		if !mediaFailureText.MatchString(reply.text) && !mediaQuestion.MatchString(reply.text) && !mediaOutage(reply.text) {
+			// Unfamiliar wording is neither a refusal nor a promise.
+			grace = neutralVideoGrace
+		}
 	}
-	quiet := now.Sub(changed)
-	if !reply.completed && quiet < grace && !mediaFailureText.MatchString(reply.text) && mediaLimitError(job.Kind, reply.text, false) == nil {
+	if quiet < grace && (!reply.completed || grace == neutralVideoGrace) && !mediaFailureText.MatchString(reply.text) && mediaLimitError(job.Kind, reply.text, false) == nil {
 		return nil
 	}
 	state := mediaState{chatState: chatState{MD: reply.text}}
