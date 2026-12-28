@@ -196,6 +196,8 @@ export type MuseLoginInput = {
 } | {
   savedAccount?: boolean;
   accountId: number;
+  /** Only for an account without a saved address. */
+  email?: string;
   emailProvider?: string;
   mailbox?: string;
   lang?: string;

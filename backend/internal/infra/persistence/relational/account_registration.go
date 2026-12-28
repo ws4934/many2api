@@ -59,7 +59,7 @@ func (r *AccountRepository) CommitMuseBinding(ctx context.Context, expected acco
 		accountUpdates := map[string]any{
 			"email": email, "identity_key": identityKey, "updated_at": now,
 		}
-		if row.Name == account.MuseEmailName(row.Email) || (row.UserID != "" && row.Name == "muse-"+row.UserID) {
+		if row.Name == account.MuseEmailName(row.Email) || strings.EqualFold(row.Name, oldEmail) || (row.UserID != "" && row.Name == "muse-"+row.UserID) {
 			accountUpdates["name"] = account.MuseEmailName(email)
 		}
 		result := tx.Model(&accountModel{}).Where("id = ? AND updated_at = ?", id, row.UpdatedAt).Updates(accountUpdates)
@@ -158,12 +158,13 @@ func (r *AccountRepository) CommitMuseBinding(ctx context.Context, expected acco
 // UpdateCredentialSession refreshes the stored session tokens/state of an
 // existing Muse account after re-login, keeping the same account ID and quota rows.
 func (r *AccountRepository) UpdateCredentialSession(ctx context.Context, expected account.Credential, encryptedAccess, encryptedRefresh string, expiresAt time.Time, encryptedState string) error {
-	return r.CommitMuseLogin(ctx, expected, encryptedAccess, encryptedRefresh, expiresAt, encryptedState, nil)
+	return r.CommitMuseLogin(ctx, expected, "", encryptedAccess, encryptedRefresh, expiresAt, encryptedState, nil)
 }
 
 // CommitMuseLogin refreshes an existing account without changing its enabled
 // flag. A pool review must commit the binding, result and credentials together.
-func (r *AccountRepository) CommitMuseLogin(ctx context.Context, expected account.Credential, encryptedAccess, encryptedRefresh string, expiresAt time.Time, encryptedState string, review *account.MuseLoginReview) error {
+// The verified login email only fills in a missing account address.
+func (r *AccountRepository) CommitMuseLogin(ctx context.Context, expected account.Credential, email, encryptedAccess, encryptedRefresh string, expiresAt time.Time, encryptedState string, review *account.MuseLoginReview) error {
 	id := expected.ID
 	if id == 0 {
 		return repository.ErrNotFound
@@ -186,6 +187,10 @@ func (r *AccountRepository) CommitMuseLogin(ctx context.Context, expected accoun
 		updates := map[string]any{
 			"auth_status": "active", "reauth_marked_at": nil, "last_error": "", "failure_count": 0,
 			"cooldown_until": nil, "updated_at": now,
+		}
+		if email = strings.TrimSpace(email); row.Email == "" && email != "" {
+			row.Email, expected.Email = email, email
+			updates["email"], updates["identity_key"] = email, accountIdentity(expected)
 		}
 		if row.UserID != "" && row.Name == "muse-"+row.UserID && row.Email != "" {
 			updates["name"] = account.MuseEmailName(row.Email)

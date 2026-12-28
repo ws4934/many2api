@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -110,7 +109,7 @@ type batchTask struct {
 	ExpiresAt   time.Time
 }
 
-var batchEmailRe = regexp.MustCompile(`^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$`)
+var batchEmailRe = accountdomain.EmailPattern
 
 func validateGmailCredential(parts []string) error {
 	switch len(parts) {

@@ -620,3 +620,24 @@ func TestReconcileMuseWebCheckpoint(t *testing.T) {
 		t.Fatal("overwrote original evidence", err)
 	}
 }
+
+// Labelled Cookie imports kept the address only as the name; a rebind must
+// not leave the replaced address on display.
+func TestRebindRenamesAccountLabelledWithOldEmail(t *testing.T) {
+	ctx := t.Context()
+	repo := NewAccountRepository(openTestDatabase(t))
+	prev, _, err := repo.UpsertByIdentity(ctx, account.Credential{
+		Provider: account.ProviderMuse, AuthType: account.AuthTypeOAuth, Name: "old@example.com", UserID: "vm", SourceKey: "test",
+		EncryptedAccessToken: testEncryptedToken, Enabled: true, AuthStatus: account.AuthStatusActive,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CommitRebind(ctx, prev, "old@example.com", "new@example.com", "new-state", ""); err != nil {
+		t.Fatal(err)
+	}
+	after, err := repo.Get(ctx, prev.ID)
+	if err != nil || after.Email != "new@example.com" || after.Name != "new@example.com" {
+		t.Fatal("old address still shown", after.Name, after.Email, err)
+	}
+}

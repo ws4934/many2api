@@ -64,14 +64,14 @@ func (s *Service) UpdateLoggedInCredential(ctx context.Context, expected account
 		return err
 	}
 	updater, ok := s.accounts.(interface {
-		CommitMuseLogin(ctx context.Context, expected accountdomain.Credential, encryptedAccess, encryptedRefresh string, expiresAt time.Time, encryptedState string, review *accountdomain.MuseLoginReview) error
+		CommitMuseLogin(ctx context.Context, expected accountdomain.Credential, email, encryptedAccess, encryptedRefresh string, expiresAt time.Time, encryptedState string, review *accountdomain.MuseLoginReview) error
 	})
 	if !ok {
 		return errors.New("当前账号存储不支持更新登录凭据")
 	}
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialStateWriteTimeout)
 	defer cancel()
-	if err := updater.CommitMuseLogin(saveCtx, expected, accessEncrypted, refreshEncrypted, expiresAt, stateEncrypted, review); err != nil {
+	if err := updater.CommitMuseLogin(saveCtx, expected, state["bound_email"], accessEncrypted, refreshEncrypted, expiresAt, stateEncrypted, review); err != nil {
 		return err
 	}
 	s.WakeCredentialRefresh()

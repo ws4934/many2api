@@ -82,6 +82,7 @@ var errorMessages = map[string]string{
 	"rebind_account_missing":    "所选 Muse 账号已不存在，请重新选择账号",
 	"rebind_no_session":         "账号登录信息不完整，请核对账号状态",
 	"rebind_no_email":           "账号缺少当前绑定邮箱",
+	"login_no_email":            "账号未保存邮箱，请填写该账号的登录邮箱",
 	"rebind_same_email":         "新邮箱不能与原邮箱相同",
 	"rebind_target_occupied":    "目标邮箱已占用或停用",
 	"rebind_domain_unavailable": emailprovider.ErrDomainUnavailable.Error(),

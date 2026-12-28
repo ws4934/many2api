@@ -21,10 +21,7 @@ func (s *Service) accountInviteState(ctx context.Context, accountID uint64) (*mu
 	if credential.Provider != accountdomain.ProviderMuse {
 		return nil, "", InputError("只能对 Muse 账号操作邀请")
 	}
-	email := strings.TrimSpace(state["bound_email"])
-	if email == "" {
-		email = strings.TrimSpace(credential.Email)
-	}
+	email := accountAddress(credential, state)
 	reg, err := registrar.NewAccountState(credential, s.cipher, state["browser"], cfg.DefaultLang, cfg.DefaultRegion, credential.EgressNodeID, fmt.Sprintf("invite-%d-%d", accountID, time.Now().UnixNano()))
 	if err != nil {
 		return nil, "", err

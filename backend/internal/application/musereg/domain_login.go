@@ -18,8 +18,8 @@ func (s *Service) startDomainLogin(ctx context.Context, adminID uint64, in Login
 		domain == "gmail.com" || domain == "googlemail.com" || domain == "icloud.com" {
 		return SessionView{}, InputError("请输入换绑后的自建域名邮箱")
 	}
-	if in.AccountID != 0 || in.SavedAccount || in.Mailbox != "" || in.EgressNodeID != 0 {
-		return SessionView{}, InputError("邮箱登录不能同时指定账号、转发邮箱或出口节点")
+	if in.SavedAccount || in.Mailbox != "" || in.EgressNodeID != 0 {
+		return SessionView{}, InputError("邮箱登录不能同时指定已保存账号、转发邮箱或出口节点")
 	}
 	mode := strings.ToLower(strings.TrimSpace(in.EmailProvider))
 	if mode == "" {

@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
@@ -20,10 +21,12 @@ import { UpstreamButton, VerificationNotice } from "./upstream-response";
 import { privateMutation, resultLabelKey, stateLabel } from "./queries";
 import { museFailure, startMuseLogin } from "./muse-register-api";
 
-export function MuseLoginDialog({ accountId, label, onClose, onCheck, onRebind, nodeId }: {
+export function MuseLoginDialog({ accountId, label, email, onClose, onCheck, onRebind, nodeId }: {
   nodeId?: string;
   accountId: string;
   label: string;
+  /** Saved address; empty when known to be missing, omitted when unknown. */
+  email?: string;
   onClose: () => void;
   onCheck?: () => void;
   onRebind?: () => void;
@@ -31,6 +34,8 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck, onRebind, 
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [mode, setMode] = useState<"auto" | "manual" | "saved">("auto");
+  const [askEmail, setAskEmail] = useState(email !== undefined && !email.trim());
+  const [address, setAddress] = useState(askEmail && label.includes("@") ? label.trim() : "");
   const [retryProxySid, setRetryProxySid] = useState(true);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const { query: sessionQuery, session, active, expired } = useTaskSession("login", sessionId);
@@ -59,7 +64,7 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck, onRebind, 
     ...privateMutation,
     onMutate: () => setSessionId(null),
     mutationFn: () => startMuseLogin({
-      accountId: Number(accountId), emailProvider: mode === "saved" ? "manual" : mode,
+      accountId: Number(accountId), email: askEmail ? address.trim() : undefined, emailProvider: mode === "saved" ? "manual" : mode,
       savedAccount: mode === "saved" || undefined, egressNodeId: nodeId ? Number(nodeId) : undefined,
       retryProxySid: retryProxySid || undefined,
     }),
@@ -68,7 +73,11 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck, onRebind, 
       cacheSession(queryClient, data, true);
       if (!data.startup) toast.success(t("accounts.muse.reloginStarted"));
     },
-    onError: (error: Error) => { if (!museFailure(error)) toast.error(error.message); },
+    onError: (error: Error) => {
+      const failure = museFailure(error);
+      if (failure?.errorCode === "login_no_email") setAskEmail(true);
+      if (!failure) toast.error(error.message);
+    },
   });
   const busy = startMutation.isPending || command.submitting;
   const startFailure = startMutation.isError ? museFailure(startMutation.error) : undefined;
@@ -81,6 +90,12 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck, onRebind, 
           <DialogDescription>{t("accounts.muse.reloginDescription", { email: label })}</DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
+          {askEmail && <div className="space-y-1.5">
+            <Label htmlFor="muse-login-email">{t("accounts.muse.loginEmail")}</Label>
+            <Input id="muse-login-email" type="email" autoComplete="off" spellCheck={false} value={address}
+              onChange={(event) => setAddress(event.target.value)} disabled={active || busy || done} />
+            <p className="text-xs text-muted-foreground">{t("accounts.muse.loginEmailHelp")}</p>
+          </div>}
           <div className="space-y-1.5">
             <Label htmlFor="muse-login-mode">{t("accounts.muse.otpMode")}</Label>
             <Select value={mode} onValueChange={(value) => setMode(value as typeof mode)} disabled={active || busy}>
@@ -143,7 +158,7 @@ export function MuseLoginDialog({ accountId, label, onClose, onCheck, onRebind, 
           {done && onCheck && session.result?.accountId === Number(accountId) && <Button onClick={onCheck}>
             <MailCheck />{t("accounts.muse.checkBinding")}
           </Button>}
-          {!active && !done && <Button onClick={() => startMutation.mutate()} disabled={busy}>{startMutation.isPending ? <Spinner /> : <LogIn />}{t("accounts.muse.startRelogin")}</Button>}
+          {!active && !done && <Button onClick={() => startMutation.mutate()} disabled={busy || (askEmail && !address.trim())}>{startMutation.isPending ? <Spinner /> : <LogIn />}{t("accounts.muse.startRelogin")}</Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>

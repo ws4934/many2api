@@ -1,6 +1,7 @@
 package musereg
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,13 +12,26 @@ import (
 	museregister "github.com/chenyme/grok2api/backend/internal/infra/provider/muse/register"
 )
 
+// storedAddress is the login address saved for an account, if any.
+func storedAddress(c account.Credential, state map[string]string) string {
+	return cmp.Or(strings.TrimSpace(state["bound_email"]), strings.TrimSpace(c.Email))
+}
+
+// accountAddress also accepts an address kept only as the account name, as
+// left by labelled Cookie imports.
+func accountAddress(c account.Credential, state map[string]string) string {
+	return cmp.Or(storedAddress(c, state), account.EmailFromName(c.Name))
+}
+
 // A local account ID is not an upstream identity. Check the exact account,
 // address and credential snapshot before continuing a login or rebind.
 func (s *Service) boundAccount(ctx context.Context, p *sessionPayload, email string) (account.Credential, map[string]string, bool) {
 	c, state, err := s.accounts.GetCredentialState(ctx, p.AccountID)
-	address := strings.TrimSpace(state["bound_email"])
-	if address == "" {
-		address = strings.TrimSpace(c.Email)
+	address := storedAddress(c, state)
+	if address == "" && p.ExpectedCredential != nil {
+		// Nothing is saved to compare with: the task's own address stands
+		// while the credentials it started from are unchanged.
+		address = email
 	}
 	ok := err == nil && c.ID == p.AccountID && c.Provider == account.ProviderMuse && state != nil &&
 		address != "" && strings.EqualFold(address, email) &&

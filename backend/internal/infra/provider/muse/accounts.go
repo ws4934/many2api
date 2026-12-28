@@ -118,9 +118,12 @@ func (a *Adapter) ParseImportedCredentials(data []byte) ([]provider.CredentialSe
 		if err != nil {
 			return nil, err
 		}
+		// A label that is itself an address is the login email; without it
+		// the account could not be signed in again.
+		email := cmp.Or(strings.TrimSpace(record.Email), strings.TrimSpace(record.BoundEmail), account.EmailFromName(record.Name))
 		seed := provider.CredentialSeed{
 			Provider: account.ProviderMuse, AuthType: account.AuthTypeOAuth,
-			Name: strings.TrimSpace(record.Name), Email: strings.TrimSpace(record.Email),
+			Name: strings.TrimSpace(record.Name), Email: email,
 			SourceKey:   "muse:" + security.HashToken(sess)[:24],
 			AccessToken: encoded, RefreshToken: encoded,
 		}

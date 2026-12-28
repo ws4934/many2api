@@ -35,3 +35,19 @@ func TestParseImportedCredentialsPreservesThirdPartyMetaSession(t *testing.T) {
 		t.Fatalf("marshal: %s err=%v", out, err)
 	}
 }
+
+func TestParseImportedCredentialsKeepsLabelledEmail(t *testing.T) {
+	for data, want := range map[string]string{
+		"user@example.com | hatch_sess=a":                     "user@example.com",
+		"team account | hatch_sess=a":                         "",
+		"hatch_sess=a":                                        "",
+		`{"name":"user@example.com","cookie":"hatch_sess=a"}`: "user@example.com",
+		`{"name":"x@example.com","email":"y@example.com","cookie":"hatch_sess=a"}`:       "y@example.com",
+		`{"name":"x@example.com","bound_email":"y@example.com","cookie":"hatch_sess=a"}`: "y@example.com",
+	} {
+		seeds, err := new(Adapter).ParseImportedCredentials([]byte(data))
+		if err != nil || len(seeds) != 1 || seeds[0].Email != want {
+			t.Errorf("%s: seeds=%#v err=%v", data, seeds, err)
+		}
+	}
+}

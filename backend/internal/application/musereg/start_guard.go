@@ -134,7 +134,7 @@ func (s *Service) StartLogin(ctx context.Context, admin uint64, input LoginInput
 	if admin == 0 {
 		return SessionView{}, ErrSessionForbidden
 	}
-	if input.Email != "" {
+	if input.Email != "" && input.AccountID == 0 {
 		return s.startDomainLogin(ctx, admin, input)
 	}
 	return s.startSingle(ctx, admin, startIntent{kind: "login", key: input.RequestID, accountID: input.AccountID, params: input}, func(id string) (SessionView, error) {

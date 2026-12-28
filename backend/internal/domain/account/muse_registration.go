@@ -1,11 +1,23 @@
 package account
 
 import (
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/egress"
 )
+
+var EmailPattern = regexp.MustCompile(`^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$`)
+
+// EmailFromName recognizes an account label that is itself an address.
+func EmailFromName(name string) string {
+	name = strings.TrimSpace(name)
+	if len(name) > 254 || !EmailPattern.MatchString(name) {
+		return ""
+	}
+	return name
+}
 
 // MuseEmailName keeps the full address in Email even for addresses
 // longer than the account display name column.

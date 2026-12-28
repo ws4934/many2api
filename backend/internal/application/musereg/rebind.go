@@ -110,10 +110,7 @@ func (s *Service) startRebind(ctx context.Context, adminID uint64, input RebindI
 	if frlToken == "" && metaCookiesJSON == "" {
 		return SessionView{}, invalid("rebind_no_session")
 	}
-	oldEmail := strings.TrimSpace(state["bound_email"])
-	if oldEmail == "" {
-		oldEmail = strings.TrimSpace(credential.Email)
-	}
+	oldEmail := accountAddress(credential, state)
 	if oldEmail == "" {
 		return SessionView{}, invalid("rebind_no_email")
 	}
@@ -317,7 +314,7 @@ func (s *Service) CheckBindingOnNode(ctx context.Context, id, nodeID uint64) (Bi
 	if err != nil {
 		return BindingCheck{}, err
 	}
-	result := BindingCheck{LocalEmail: cmp.Or(strings.TrimSpace(state["bound_email"]), strings.TrimSpace(c.Email)), Emails: emails}
+	result := BindingCheck{LocalEmail: accountAddress(c, state), Emails: emails}
 	for _, v := range emails {
 		if v.Confirmed && strings.EqualFold(result.LocalEmail, v.Email) {
 			result.LocalConfirmed = true
@@ -340,7 +337,7 @@ func (s *Service) SyncBindingOnNode(ctx context.Context, id, nodeID uint64, oldE
 		return BindingCheck{}, InputError("请选择另一个已验证邮箱")
 	}
 	c, state, err := s.accounts.GetCredentialState(ctx, id)
-	if err != nil || c.Provider != accountdomain.ProviderMuse || !strings.EqualFold(cmp.Or(state["bound_email"], c.Email), oldEmail) {
+	if err != nil || c.Provider != accountdomain.ProviderMuse || !strings.EqualFold(accountAddress(c, state), oldEmail) {
 		return BindingCheck{}, InputError(errorMessages["account_state_failed"])
 	}
 	reg, emails, err := s.readBinding(ctx, c, state, &museregister.RegistrationState{EgressNodeID: nodeID})

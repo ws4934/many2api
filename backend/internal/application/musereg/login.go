@@ -1,6 +1,7 @@
 package musereg
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -30,12 +31,18 @@ func (s *Service) startAccountLogin(ctx context.Context, adminID uint64, input L
 	if credential.Provider != accountdomain.ProviderMuse {
 		return SessionView{}, InputError("只能对 Muse 账号执行重新登录")
 	}
-	email := strings.TrimSpace(state["bound_email"])
-	if email == "" {
-		email = strings.TrimSpace(credential.Email)
+	typed, stored := strings.TrimSpace(input.Email), storedAddress(credential, state)
+	if typed != "" {
+		if err := validateEmailAddress(typed); err != nil {
+			return SessionView{}, InputError(err.Error())
+		}
+		if stored != "" && !strings.EqualFold(stored, typed) {
+			return SessionView{}, InputError("账号已有登录邮箱，不能改用其他邮箱登录")
+		}
 	}
+	email := cmp.Or(stored, typed, accountAddress(credential, state))
 	if email == "" {
-		return SessionView{}, InputError("账号缺少邮箱地址，无法重新登录")
+		return SessionView{}, &StartFailure{code: "login_no_email"}
 	}
 	mode := settingsdomain.NormalizeMuseEmailProvider(input.EmailProvider)
 	if input.SavedAccount {

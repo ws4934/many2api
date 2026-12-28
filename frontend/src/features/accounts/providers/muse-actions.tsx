@@ -73,7 +73,7 @@ export function MuseDialogs({ ctx }: { ctx: AccountUIContext }) {
   }
   if (active.action === "login") {
     const accountId = active.account.id;
-    return <MuseLoginDialog key={`login-${accountId}`} accountId={accountId} label={active.account.email || active.account.name}
+    return <MuseLoginDialog key={`login-${accountId}`} accountId={accountId} label={active.account.email || active.account.name} email={active.account.email ?? ""}
       onClose={() => setActive(null)}
       onRebind={() => { setActive(null); navigate(`/muse-register?mode=rebind&accountId=${encodeURIComponent(accountId)}`); }} />;
   }
