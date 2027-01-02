@@ -259,6 +259,38 @@ func TestICloudUsesLocalInventoryAndWaitsForSlowList(t *testing.T) {
 	}
 }
 
+func TestWaitOTPPollsWithVersion(t *testing.T) {
+	var versions []string
+	details := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/messages/m1" {
+			if details++; details == 1 {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			_, _ = w.Write([]byte(`{"message":{"text":"code 123456","recipients":["a@example.com"]}}`))
+			return
+		}
+		version := r.URL.Query().Get("version")
+		versions = append(versions, version)
+		switch {
+		case len(versions) == 1:
+			_, _ = w.Write([]byte(`{"messages":[],"version":7}`))
+		case len(versions) == 2:
+			_, _ = w.Write([]byte(`{"unchanged":true,"version":7}`))
+		default: // the mail arrived; its body is unreadable on the first attempt
+			_, _ = fmt.Fprintf(w, `{"version":8,"messages":[{"id":"m1","date":%d,"subject":"Hello","recipients":["a@example.com"]}]}`, time.Now().UnixMilli())
+		}
+	}))
+	defer server.Close()
+	provider := NewOmniMailProvider(Config{OmniMailBaseURL: server.URL, OmniMailPassword: "om_sk_fixture"}, "domain")
+	defer provider.Close()
+	code, _, err := provider.WaitOTP(t.Context(), "a@example.com", "a@example.com", nil, time.Now().Add(-time.Second), 2*time.Second, 10*time.Millisecond, "", "")
+	if err != nil || code != "123456" || strings.Join(versions, ",") != ",7,7," {
+		t.Fatalf("code=%q err=%v versions=%q", code, err, versions)
+	}
+}
+
 func jsonNumber(v int64) string {
 	b, _ := json.Marshal(v)
 	return string(b)

@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -498,13 +499,27 @@ func (o *OmniMailProvider) Prepare(ctx context.Context, email, mailbox, usedFor 
 }
 
 func (o *OmniMailProvider) messages(ctx context.Context, mailbox, recipient string) ([]map[string]any, error) {
+	out, _, err := o.messagesSince(ctx, mailbox, recipient, "")
+	return out, err
+}
+
+// messagesSince skips the listing when the mailbox state still has the given
+// version, so OTP polling does not rescan the inbox every few seconds.
+func (o *OmniMailProvider) messagesSince(ctx context.Context, mailbox, recipient, version string) ([]map[string]any, string, error) {
 	params := url.Values{"folder": {"inbox"}, "mailbox": {mailbox}, "limit": {"30"}}
 	if recipient != "" {
 		params.Set("recipient", strings.ToLower(recipient))
 	}
+	if version != "" {
+		params.Set("version", version)
+	}
 	data, err := o.do(ctx, http.MethodGet, "/api/messages", params, nil, true)
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	next := ""
+	if value, ok := data["version"].(float64); ok {
+		next = strconv.FormatInt(int64(value), 10)
 	}
 	var out []map[string]any
 	for _, item := range asList(data["messages"]) {
@@ -512,7 +527,7 @@ func (o *OmniMailProvider) messages(ctx context.Context, mailbox, recipient stri
 			out = append(out, m)
 		}
 	}
-	return out, nil
+	return out, next, nil
 }
 
 func (o *OmniMailProvider) Baseline(ctx context.Context, email, mailbox string) (map[string]struct{}, error) {
@@ -601,12 +616,14 @@ func (o *OmniMailProvider) WaitOTP(ctx context.Context, email, mailbox string, b
 	}
 	deadline := time.Now().Add(timeout)
 	sinceMS := since.UnixMilli()
+	version := ""
 	for {
-		msgs, err := o.messages(ctx, mailbox, email)
+		msgs, next, err := o.messagesSince(ctx, mailbox, email, version)
 		if isOmniMailKeyError(err) {
 			return "", nil, err
 		}
 		if err == nil {
+			version = next
 			sort.SliceStable(msgs, func(i, j int) bool {
 				di, _ := msgs[i]["date"].(float64)
 				dj, _ := msgs[j]["date"].(float64)
@@ -668,6 +685,7 @@ func (o *OmniMailProvider) WaitOTP(ctx context.Context, email, mailbox string, b
 				if code != "" {
 					return code, m, nil
 				}
+				version = "" // list a matching mail again until its code is readable
 			}
 		}
 		if time.Now().After(deadline) {
