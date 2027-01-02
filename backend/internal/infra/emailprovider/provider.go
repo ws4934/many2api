@@ -67,8 +67,16 @@ type Config struct {
 	MuseOTP         bool
 }
 
+func (cfg Config) omniMailAPIKey() string {
+	if key := strings.TrimSpace(cfg.OmniMailPassword); strings.HasPrefix(key, "om_sk_") {
+		return key
+	}
+	return ""
+}
+
 func (cfg Config) OmniMailConfigured() bool {
-	return strings.TrimSpace(cfg.OmniMailBaseURL) != "" && strings.TrimSpace(cfg.OmniMailEmail) != "" && cfg.OmniMailPassword != ""
+	return strings.TrimSpace(cfg.OmniMailBaseURL) != "" &&
+		(cfg.omniMailAPIKey() != "" || (strings.TrimSpace(cfg.OmniMailEmail) != "" && cfg.OmniMailPassword != ""))
 }
 
 // Route separates the address inventory from the service that reads its mail.
@@ -106,7 +114,7 @@ func New(cfg Config) (Provider, error) {
 		return &ManualProvider{}, nil
 	case "omnimail":
 		if !cfg.OmniMailConfigured() {
-			return nil, errors.New("OmniMail provider requires omnimail api base, email and password")
+			return nil, errors.New("请配置 OmniMail 服务地址，并提供 API Key 或登录邮箱和密码")
 		}
 		return NewOmniMailProvider(cfg, route.Source), nil
 	default:

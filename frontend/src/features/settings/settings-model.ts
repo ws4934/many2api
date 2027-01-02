@@ -197,6 +197,11 @@ export const settingsSchema = z.object({
 
 export type SettingsForm = z.infer<typeof settingsSchema>;
 
+// An empty secret keeps the existing binding, whose value is never returned.
+export function omniMailRequiresEmail(secret: string): boolean {
+  return secret !== "" && !secret.trim().startsWith("om_sk_");
+}
+
 export const serviceBindingSchema = z.object({
   identity: z.string().trim().max(512),
   endpoint: z.string().trim().max(2048).refine((value) => value === "" || validHTTPURL(value)),

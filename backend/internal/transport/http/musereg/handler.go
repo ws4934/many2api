@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	museregapp "github.com/chenyme/grok2api/backend/internal/application/musereg"
+	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
 	"github.com/chenyme/grok2api/backend/internal/shared/response"
 	"github.com/chenyme/grok2api/backend/internal/transport/http/middleware"
 )
@@ -127,15 +128,25 @@ func (h *Handler) omniMailDomains(c *gin.Context, _ uint64) {
 	}
 	options, err := h.service.OmniMailDomainsFor(c.Request.Context(), route.ProxyProfileID, route.AccountID, route.EgressNodeID)
 	if err != nil {
-		var input museregapp.InputError
-		if errors.As(err, &input) {
-			response.Error(c, http.StatusBadRequest, "omniMailNotConfigured", input.Error())
-		} else {
-			response.Error(c, http.StatusBadGateway, "omniMailDomainsFailed", "无法读取 OmniMail 域名，请检查连接和登录凭据")
-		}
+		writeOmniMailError(c, err, "omniMailDomainsFailed", "无法读取 OmniMail 域名，请检查连接和凭据")
 		return
 	}
 	response.Success(c, http.StatusOK, options)
+}
+
+// Upstream authorization errors must not trigger an admin session refresh.
+func writeOmniMailError(c *gin.Context, err error, code, message string) {
+	var input museregapp.InputError
+	switch {
+	case errors.As(err, &input):
+		response.Error(c, http.StatusBadRequest, "omniMailNotConfigured", input.Error())
+	case errors.Is(err, emailprovider.ErrOmniMailInvalidKey):
+		response.Error(c, http.StatusBadGateway, "omniMailInvalidKey", emailprovider.ErrOmniMailInvalidKey.Error())
+	case errors.Is(err, emailprovider.ErrOmniMailForbidden):
+		response.Error(c, http.StatusBadGateway, "omniMailForbidden", emailprovider.ErrOmniMailForbidden.Error())
+	default:
+		response.Error(c, http.StatusBadGateway, code, message)
+	}
 }
 
 func (h *Handler) start(c *gin.Context, adminID uint64) {
@@ -389,12 +400,7 @@ func (h *Handler) iCloudAliasCounts(c *gin.Context, _ uint64) {
 func (h *Handler) syncICloudAliases(c *gin.Context, _ uint64) {
 	result, err := h.service.SyncICloudAliases(c.Request.Context())
 	if err != nil {
-		var input museregapp.InputError
-		if errors.As(err, &input) {
-			response.Error(c, http.StatusBadRequest, "omniMailNotConfigured", input.Error())
-		} else {
-			response.Error(c, http.StatusBadGateway, "iCloudAliasSyncFailed", "同步 iCloud 地址失败: "+err.Error())
-		}
+		writeOmniMailError(c, err, "iCloudAliasSyncFailed", "同步 iCloud 地址失败: "+err.Error())
 		return
 	}
 	response.Success(c, http.StatusOK, result)

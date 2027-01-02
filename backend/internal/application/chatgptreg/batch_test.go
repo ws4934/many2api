@@ -199,6 +199,23 @@ func TestNormalizeAutoReplenishImageQuotaBasis(t *testing.T) {
 	}
 }
 
+func TestOmniMailKeyWithoutLoginEmail(t *testing.T) {
+	cfg := Config{OmniMailBaseURL: "https://mail.example.org", OmniMailPassword: "om_sk_fixture", ICloudForward: "f@example.org"}
+	svc := NewService(nil, nil, nil, nil, nil, cfg)
+	options := svc.Options()
+	if options["defaultEmailProvider"] != "omnimail" || options["omniMailConfigured"] != true || options["iCloudConfigured"] != true ||
+		svc.defaultReloginEmailProvider("a@icloud.com") != "icloud" || svc.defaultReloginEmailProvider("a@example.org") != "omnimail" {
+		t.Fatal("key-only config not recognized")
+	}
+	cfg.OmniMailPassword = "password"
+	svc = NewService(nil, nil, nil, nil, nil, cfg)
+	options = svc.Options()
+	if options["defaultEmailProvider"] != "manual" || options["omniMailConfigured"] != false || options["iCloudConfigured"] != false ||
+		svc.defaultReloginEmailProvider("a@example.org") != "manual" {
+		t.Fatal("accepted password without login email")
+	}
+}
+
 func TestDefaultReloginEmailProvider(t *testing.T) {
 	manual := NewService(nil, nil, nil, nil, nil, Config{})
 	if got := manual.defaultReloginEmailProvider("a@example.com"); got != "manual" {

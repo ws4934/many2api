@@ -205,6 +205,14 @@ func (s *Service) AttachSettingsRepository(ctx context.Context, repo repository.
 	return nil
 }
 
+func (cfg Config) mailConfig() emailprovider.Config {
+	return emailprovider.Config{
+		OmniMailBaseURL: cfg.OmniMailBaseURL, OmniMailEmail: cfg.OmniMailEmail,
+		OmniMailPassword: cfg.OmniMailPassword, OmniMailDomain: cfg.OmniMailDomain,
+		ICloudForward: cfg.ICloudForward, ICloudAccountID: cfg.ICloudAccountID,
+	}
+}
+
 func normalizeConfig(cfg Config) Config {
 	if cfg.OTPTimeout <= 0 {
 		cfg.OTPTimeout = 10 * time.Minute
@@ -217,7 +225,7 @@ func normalizeConfig(cfg Config) Config {
 	}
 	cfg.EmailProvider = strings.ToLower(strings.TrimSpace(cfg.EmailProvider))
 	if cfg.EmailProvider == "" {
-		if cfg.OmniMailBaseURL != "" && cfg.OmniMailEmail != "" && cfg.OmniMailPassword != "" {
+		if cfg.mailConfig().OmniMailConfigured() {
 			cfg.EmailProvider = "omnimail"
 		} else {
 			cfg.EmailProvider = "manual"
@@ -228,11 +236,12 @@ func normalizeConfig(cfg Config) Config {
 
 func (s *Service) Options() map[string]any {
 	providers := []string{"omnimail", "icloud", "manual"}
+	omniConfigured := s.cfg.mailConfig().OmniMailConfigured()
 	return map[string]any{
 		"emailProviders":       providers,
 		"defaultEmailProvider": s.cfg.EmailProvider,
-		"omniMailConfigured":   s.cfg.OmniMailBaseURL != "" && s.cfg.OmniMailEmail != "" && s.cfg.OmniMailPassword != "",
-		"iCloudConfigured":     s.cfg.ICloudForward != "" && s.cfg.OmniMailBaseURL != "" && s.cfg.OmniMailEmail != "" && s.cfg.OmniMailPassword != "",
+		"omniMailConfigured":   omniConfigured,
+		"iCloudConfigured":     omniConfigured && strings.TrimSpace(s.cfg.ICloudForward) != "",
 		"otpTimeoutSeconds":    int(s.cfg.OTPTimeout.Seconds()),
 		"sessionTTLSeconds":    int(s.cfg.SessionTTL.Seconds()),
 		"maxConcurrent":        s.cfg.MaxConcurrent,
@@ -301,7 +310,7 @@ func (s *Service) StartRelogin(ctx context.Context, adminID uint64, input Relogi
 }
 
 func (s *Service) defaultReloginEmailProvider(email string) string {
-	omniConfigured := strings.TrimSpace(s.cfg.OmniMailBaseURL) != "" && strings.TrimSpace(s.cfg.OmniMailEmail) != "" && strings.TrimSpace(s.cfg.OmniMailPassword) != ""
+	omniConfigured := s.cfg.mailConfig().OmniMailConfigured()
 	lower := strings.ToLower(strings.TrimSpace(email))
 	if strings.HasSuffix(lower, "@icloud.com") {
 		if omniConfigured && strings.TrimSpace(s.cfg.ICloudForward) != "" {
@@ -591,11 +600,9 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 	} else {
 		sess.appendLog("未配置代理，使用直连")
 	}
-	providerCfg := emailprovider.Config{
-		Provider: selection, OmniMailBaseURL: cfg.OmniMailBaseURL, OmniMailEmail: cfg.OmniMailEmail,
-		OmniMailPassword: cfg.OmniMailPassword, OmniMailDomain: cmp.Or(strings.TrimSpace(input.Domain), cfg.OmniMailDomain),
-		ICloudForward: cfg.ICloudForward, ICloudAccountID: cfg.ICloudAccountID,
-	}
+	providerCfg := cfg.mailConfig()
+	providerCfg.Provider = selection
+	providerCfg.OmniMailDomain = cmp.Or(strings.TrimSpace(input.Domain), cfg.OmniMailDomain)
 	// Relogin reuses an address that is already marked used in the pool;
 	// Prepare would try to mark it again and hit the unused-only conflict guard.
 	if relogin == nil {

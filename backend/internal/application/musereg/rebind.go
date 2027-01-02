@@ -186,7 +186,7 @@ func validateRebind(input RebindInput, cfg Config) error {
 	if route.Source == emailpool.KindDomain && (strings.HasSuffix(strings.ToLower(newEmailIn), "@gmail.com") || strings.HasSuffix(strings.ToLower(newEmailIn), "@googlemail.com")) {
 		return InputError("Gmail 换绑请使用手动收码")
 	}
-	if route.Delivery == "omnimail" && (cfg.OmniMailBaseURL == "" || cfg.OmniMailEmail == "" || cfg.OmniMailPassword == "") {
+	if route.Delivery == "omnimail" && !cfg.mailConfig().OmniMailConfigured() {
 		return InputError("请先配置 OmniMail")
 	}
 	if strings.TrimSpace(input.OmniMailDomain) != "" && (route.Source != emailpool.KindDomain || newEmailIn != "") {

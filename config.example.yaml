@@ -229,6 +229,8 @@ provider:
       emailProvider: "manual"
       # 自建 OmniMail（留空则换绑仅支持手动收码）
       omnimailBaseURL: ""
+      # 推荐将 om_sk_ 开头的 API Key 填入 omnimailPassword，此时登录邮箱可留空。
+      # 使用登录密码时，需同时填写 omnimailEmail。
       omnimailEmail: ""
       omnimailPassword: ""
       # 换绑表单预选域名。留空时，自动建邮箱会从 OmniMail 已启用域名中随机选择；单次换绑可另选。

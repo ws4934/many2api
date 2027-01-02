@@ -43,7 +43,7 @@ func setOmniMail(reg *config.MuseRegistrationConfig, previous config.MuseRegistr
 	reg.OmniMailEmail = strings.TrimSpace(edit.Identity)
 	changed := strings.TrimRight(reg.OmniMailBaseURL, "/") != strings.TrimRight(strings.TrimSpace(previous.OmniMailBaseURL), "/") ||
 		reg.OmniMailEmail != strings.TrimSpace(previous.OmniMailEmail)
-	secret, err := edit.resolve(previous.OmniMailPassword, changed, "修改 OmniMail 地址或登录邮箱时，请重新输入密码或清除已保存的密码")
+	secret, err := edit.resolve(previous.OmniMailPassword, changed, "修改 OmniMail 地址或登录邮箱时，请重新输入 API Key 或密码，或清除已保存的凭据")
 	reg.OmniMailPassword = secret
 	return err
 }

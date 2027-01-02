@@ -14,7 +14,7 @@ import { ApiError } from "@/shared/api/client";
 import { formatNumber } from "@/shared/lib/format";
 import { getEmailInventory, updateMuseCredential, type MuseBindings, type MuseService, type SettingsSnapshotDTO } from "./settings-api";
 import { SettingsSection } from "./settings-fields";
-import { serviceBindingSchema } from "./settings-model";
+import { omniMailRequiresEmail, serviceBindingSchema } from "./settings-model";
 
 type Binding = {
   service: MuseService;
@@ -75,6 +75,7 @@ function BindingEditor({ binding, revision, stale, onSaved, close }: {
   const [endpoint, setEndpoint] = useState(binding.endpoint);
   const [secret, setSecret] = useState("");
   const [clearSecret, setClear] = useState(false);
+  const emailRequired = !gmail && omniMailRequiresEmail(secret);
   const edited = identity !== binding.identity || endpoint !== binding.endpoint || !!secret || clearSecret;
   const save = useMutation({
     retry: false, gcTime: 0, networkMode: "always",
@@ -112,7 +113,8 @@ function BindingEditor({ binding, revision, stale, onSaved, close }: {
           <fieldset disabled={pending} className="min-w-0 space-y-4 [&_input]:h-9 [&_input]:text-sm">
             <div className="space-y-2">
               <Label htmlFor="binding-identity">{t(gmail ? "settingsMuse.gmailOAuthClientID" : "settingsMuse.omnimailEmail")}</Label>
-              <Input id="binding-identity" autoComplete="off" maxLength={gmail ? 512 : 320} value={identity} onChange={(event) => setIdentity(event.target.value)} />
+              <Input id="binding-identity" autoComplete="off" maxLength={gmail ? 512 : 320} value={identity}
+                required={emailRequired} pattern={emailRequired ? ".*\\S.*" : undefined} onChange={(event) => setIdentity(event.target.value)} />
             </div>
             <div className="space-y-2">
               <Label htmlFor="binding-endpoint">{t(gmail ? "settingsMuse.gmailOAuthRedirectURI" : "settingsMuse.omnimailBaseURL")}</Label>
@@ -123,7 +125,7 @@ function BindingEditor({ binding, revision, stale, onSaved, close }: {
             <div className="space-y-2">
               <Label htmlFor="binding-secret">{secretLabel}</Label>
               <Input id="binding-secret" type="password" autoComplete="new-password" maxLength={512} disabled={clearSecret} value={secret}
-                placeholder={clearSecret ? t("settingsMuse.passwordPendingClear") : binding.stored ? t("settingsMuse.passwordSaved") : ""}
+                placeholder={clearSecret ? t("settingsMuse.passwordPendingClear") : binding.stored ? t("settingsMuse.passwordSaved") : gmail ? "" : "om_sk_…"}
                 onChange={(event) => setSecret(event.target.value)} />
               {(binding.stored || gmail) && (
                 <div className="flex flex-wrap items-center justify-between gap-x-3">

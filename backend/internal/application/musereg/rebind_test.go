@@ -14,6 +14,19 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 )
 
+func TestRebindOmniMailKeyWithoutEmail(t *testing.T) {
+	cfg := Config{OmniMailBaseURL: "https://mail.example.org", OmniMailPassword: "om_sk_fixture", ICloudForward: "f@example.org"}
+	for _, name := range []string{"omnimail", "icloud"} {
+		if err := validateRebind(RebindInput{EmailProvider: name}, cfg); err != nil {
+			t.Fatal(name, err)
+		}
+	}
+	cfg.OmniMailPassword = "password"
+	if err := validateRebind(RebindInput{EmailProvider: "omnimail"}, cfg); err == nil {
+		t.Fatal("accepted password without login email")
+	}
+}
+
 func TestBindingCheckAndContactChanges(t *testing.T) {
 	for _, scenario := range []string{"remove", "keep", "partial_final", "partial_before_remove", "malformed_final"} {
 		t.Run(scenario, func(t *testing.T) {

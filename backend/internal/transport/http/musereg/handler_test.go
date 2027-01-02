@@ -31,6 +31,10 @@ func TestICloudAliasRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	inbox := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer om_sk_revoked" {
+			http.Error(w, "private-marker", http.StatusUnauthorized)
+			return
+		}
 		if r.URL.Path == "/api/auth/token" {
 			_, _ = w.Write([]byte(`{"accessToken":"tok","expiresIn":900}`))
 			return
@@ -46,6 +50,7 @@ func TestICloudAliasRoutes(t *testing.T) {
 		want         string
 	}{
 		{museregapp.Config{}, "POST", "/sync", 400, "omniMailNotConfigured"},
+		{museregapp.Config{OmniMailBaseURL: inbox.URL, OmniMailPassword: "om_sk_revoked"}, "POST", "/sync", 502, "omniMailInvalidKey"},
 		{configured, "POST", "/sync", 200, `"added":1`},
 		{configured, "GET", "", 200, `"available":1`},
 	} {
@@ -54,7 +59,7 @@ func TestICloudAliasRoutes(t *testing.T) {
 		NewHandler(museregapp.NewService(nil, relational.NewEmailPoolRepository(db), nil, nil, nil, nil, tc.cfg)).Register(router.Group(""))
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(tc.method, "/muse/email-pool/icloud"+tc.path, nil))
-		if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.want) {
+		if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.want) || strings.Contains(rec.Body.String(), "private-marker") {
 			t.Fatalf("%s %s: %d %s", tc.method, tc.path, rec.Code, rec.Body)
 		}
 	}

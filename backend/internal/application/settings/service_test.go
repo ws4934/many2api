@@ -912,6 +912,27 @@ func TestMuseCredentialEditsAreIsolatedAndVersioned(t *testing.T) {
 	}
 }
 
+func TestOmniMailKeyOnlyBinding(t *testing.T) {
+	cfg := testConfig(t)
+	reg := &cfg.Provider.Muse.Registration
+	reg.OmniMailEmail, reg.OmniMailPassword = "existing@example.test", "password"
+	repo := &runtimeSettingsRepositoryStub{}
+	service := NewService(cfg, time.Time{}, 0, repo, nil, nil)
+	edit := MuseCredentialEdit{Endpoint: "https://mail.example.org", Secret: "om_sk_fixture"}
+	saved, err := service.UpdateMuseCredential(t.Context(), 0, "omnimail", edit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := saved.Config.ProviderMuse.Registration
+	if view.OmniMailEmail != "" || !view.OmniMailPasswordConfigured || view.OmniMailPassword != "" || repo.value.ProviderMuse.Registration.OmniMailPassword != edit.Secret {
+		t.Fatal("key-only binding not saved or not redacted")
+	}
+	edit.Secret, edit.Endpoint = "", "https://other.example.org"
+	if _, err := service.UpdateMuseCredential(t.Context(), saved.Revision, "omnimail", edit); !errors.Is(err, ErrInvalidInput) {
+		t.Fatal("retained API key for another endpoint")
+	}
+}
+
 func TestMusePasswordEdits(t *testing.T) {
 	cfg := testConfig(t)
 	reg := &cfg.Provider.Muse.Registration

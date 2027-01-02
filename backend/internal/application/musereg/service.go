@@ -363,13 +363,19 @@ func (s *Service) stopPolling(sessionID string, expected emailprovider.Provider)
 	}
 }
 
-func (s *Service) providerConfig(cfg Config, name, credential string) emailprovider.Config {
+func (cfg Config) mailConfig() emailprovider.Config {
 	return emailprovider.Config{
-		Provider: name, OmniMailBaseURL: cfg.OmniMailBaseURL, OmniMailEmail: cfg.OmniMailEmail,
+		OmniMailBaseURL: cfg.OmniMailBaseURL, OmniMailEmail: cfg.OmniMailEmail,
 		OmniMailPassword: cfg.OmniMailPassword, OmniMailDomain: cfg.OmniMailDomain,
 		ICloudForward: cfg.ICloudForward, ICloudAccountID: cfg.ICloudAccountID,
-		Pool: s.pool, EmailCredential: credential, MuseOTP: true,
+		MuseOTP: true,
 	}
+}
+
+func (s *Service) providerConfig(cfg Config, name, credential string) emailprovider.Config {
+	mail := cfg.mailConfig()
+	mail.Provider, mail.EmailCredential, mail.Pool = name, credential, s.pool
+	return mail
 }
 
 // Older clients omit the mode and use an empty list to inherit the defaults.

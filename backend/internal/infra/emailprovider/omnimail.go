@@ -40,6 +40,7 @@ type OmniMailProvider struct {
 	client      tlsclient.HttpClient
 	dial        func(context.Context, string, string) (net.Conn, error)
 	mu          sync.Mutex
+	apiKeyAuth  bool
 	accessToken string
 	expiresAt   time.Time
 }
@@ -66,12 +67,28 @@ func newOmniMailClient(dial func(context.Context, string, string) (net.Conn, err
 
 func NewOmniMailProvider(cfg Config, mode string) *OmniMailProvider {
 	forward := strings.TrimSpace(cfg.ICloudForward)
-	return &OmniMailProvider{strict: cfg.MuseOTP,
-		baseURL: strings.TrimRight(strings.TrimSpace(cfg.OmniMailBaseURL), "/"), loginEmail: cfg.OmniMailEmail,
-		password: cfg.OmniMailPassword, mode: mode, domain: strings.TrimSpace(cfg.OmniMailDomain),
+	o := &OmniMailProvider{strict: cfg.MuseOTP,
+		baseURL: strings.TrimRight(strings.TrimSpace(cfg.OmniMailBaseURL), "/"),
+		mode:    mode, domain: strings.TrimSpace(cfg.OmniMailDomain),
 		forward: forward, accountID: strings.TrimSpace(cfg.ICloudAccountID), pool: cfg.Pool,
 		client: newOmniMailClient(cfg.DialContext, 30), dial: cfg.DialContext,
 	}
+	if key := cfg.omniMailAPIKey(); key != "" {
+		// A static bearer has no expiry or password fallback.
+		o.apiKeyAuth, o.accessToken = true, key
+	} else {
+		o.loginEmail, o.password = cfg.OmniMailEmail, cfg.OmniMailPassword
+	}
+	return o
+}
+
+var (
+	ErrOmniMailInvalidKey = errors.New("OmniMail API Key 无效或已撤销")
+	ErrOmniMailForbidden  = errors.New("OmniMail API Key 缺少所需权限")
+)
+
+func isOmniMailKeyError(err error) bool {
+	return errors.Is(err, ErrOmniMailInvalidKey) || errors.Is(err, ErrOmniMailForbidden)
 }
 
 func (o *OmniMailProvider) Name() string {
@@ -160,6 +177,14 @@ func (o *OmniMailProvider) doWithRetry(ctx context.Context, method, path string,
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if auth && o.apiKeyAuth {
+		switch resp.StatusCode {
+		case http.StatusUnauthorized:
+			return nil, ErrOmniMailInvalidKey
+		case http.StatusForbidden:
+			return nil, ErrOmniMailForbidden
+		}
+	}
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode == http.StatusUnauthorized && auth && !retried {
 		// Retry once with a fresh login.
@@ -341,9 +366,14 @@ func (o *OmniMailProvider) SyncAliases(ctx context.Context) (emailpool.AliasSync
 		return emailpool.AliasSync{}, err
 	}
 	o.mu.Lock()
+	if o.client == nil {
+		o.mu.Unlock()
+		return emailpool.AliasSync{}, io.ErrClosedPipe
+	}
 	slow := &OmniMailProvider{
 		baseURL: o.baseURL, loginEmail: o.loginEmail, password: o.password, accountID: o.accountID,
-		accessToken: o.accessToken, expiresAt: o.expiresAt, client: newOmniMailClient(o.dial, aliasListTimeoutSeconds),
+		apiKeyAuth: o.apiKeyAuth, accessToken: o.accessToken, expiresAt: o.expiresAt,
+		client: newOmniMailClient(o.dial, aliasListTimeoutSeconds),
 	}
 	o.mu.Unlock()
 	defer slow.Close()
@@ -422,6 +452,9 @@ func (o *OmniMailProvider) Prepare(ctx context.Context, email, mailbox, usedFor 
 		for _, domain := range candidates {
 			address := randomPrefix() + "@" + domain
 			if err := o.addMailbox(ctx, address); err != nil {
+				if isOmniMailKeyError(err) {
+					return Prepared{}, err
+				}
 				lastErr = err
 				continue
 			}
@@ -570,6 +603,9 @@ func (o *OmniMailProvider) WaitOTP(ctx context.Context, email, mailbox string, b
 	sinceMS := since.UnixMilli()
 	for {
 		msgs, err := o.messages(ctx, mailbox, email)
+		if isOmniMailKeyError(err) {
+			return "", nil, err
+		}
 		if err == nil {
 			sort.SliceStable(msgs, func(i, j int) bool {
 				di, _ := msgs[i]["date"].(float64)
@@ -613,6 +649,9 @@ func (o *OmniMailProvider) WaitOTP(ctx context.Context, email, mailbox string, b
 				}
 				if code == "" {
 					detail, derr := o.do(ctx, http.MethodGet, "/api/messages/"+url.PathEscape(id), nil, nil, true)
+					if isOmniMailKeyError(derr) {
+						return "", nil, derr
+					}
 					if derr == nil {
 						if mm := asMap(detail["message"]); mm != nil {
 							if !hasRecipient(mm, email) {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { proxyTemplateState, registrationForm, serviceBindingSchema, settingsSchema } from "./settings-model.ts";
+import { omniMailRequiresEmail, proxyTemplateState, registrationForm, serviceBindingSchema, settingsSchema } from "./settings-model.ts";
 
 describe("proxy template detection", () => {
   it("recognizes a single username marker in standard and four-part addresses", () => {
@@ -138,6 +138,15 @@ describe("Muse provider settings", () => {
     }
     for (const maxPages of [0, 17, 1.5]) assert.equal(muse.safeParse({ ...defaults, maxPages }).success, false);
     assert.equal(muse.safeParse({ ...defaults, maxPages: 16 }).success, true);
+  });
+
+  it("requires a login email only when entering an OmniMail password", () => {
+    const edit = { identity: "", endpoint: "https://example.org", secret: "om_sk_fixture", clearSecret: false };
+    assert.deepEqual(serviceBindingSchema.parse(edit), edit);
+    assert.equal(omniMailRequiresEmail(edit.secret), false);
+    assert.equal(omniMailRequiresEmail(" om_sk_fixture "), false);
+    assert.equal(omniMailRequiresEmail(""), false);
+    assert.equal(omniMailRequiresEmail("password"), true);
   });
 
   it("keeps service endpoints out of global edits and rejects embedded credentials", () => {
