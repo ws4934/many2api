@@ -195,6 +195,29 @@ func (s *Service) ImportPool(ctx context.Context, lines []string, includeEntries
 	return result, nil
 }
 
+// ICloudAliasCounts and SyncICloudAliases cover the alias inventory shared by
+// Muse rebinding and ChatGPT registration.
+func (s *Service) ICloudAliasCounts(ctx context.Context) (emailpool.AliasCounts, error) {
+	if s.pool == nil {
+		return emailpool.AliasCounts{}, errors.New("邮箱池未初始化")
+	}
+	return s.pool.ICloudAliasCounts(ctx)
+}
+
+func (s *Service) SyncICloudAliases(ctx context.Context) (emailpool.AliasSync, error) {
+	if s.pool == nil {
+		return emailpool.AliasSync{}, errors.New("邮箱池未初始化")
+	}
+	cfg, _ := s.snapshot()
+	mail := s.providerConfig(cfg, "icloud", "")
+	if !mail.OmniMailConfigured() {
+		return emailpool.AliasSync{}, InputError("请先在 Muse 设置中配置 OmniMail")
+	}
+	provider := emailprovider.NewOmniMailProvider(mail, emailpool.KindICloud)
+	defer provider.Close()
+	return provider.SyncAliases(ctx)
+}
+
 func (s *Service) ReleaseEmailPoolEntry(ctx context.Context, id uint64) error {
 	if s.pool == nil {
 		return errors.New("邮箱池未初始化")

@@ -345,6 +345,21 @@ export function importMuseEmailPool(lines: string[]): Promise<MuseEmailPoolImpor
   return apiRequest("/api/admin/v1/muse/email-pool", { method: "POST", retryAuth: false, body: { lines, summaryOnly: true } }, decodePoolImport);
 }
 
+export type ICloudAliasCounts = { available: number; used: number; review: number };
+export type ICloudAliasSync = ICloudAliasCounts & { added: number; removed: number };
+
+const aliasCountsShape = { available: isNumber, used: isNumber, review: isNumber };
+const decodeAliasCounts = createObjectDecoder<ICloudAliasCounts>("iCloud alias counts", aliasCountsShape);
+const decodeAliasSync = createObjectDecoder<ICloudAliasSync>("iCloud alias sync", { ...aliasCountsShape, added: isNumber, removed: isNumber });
+
+export function getICloudAliasCounts(signal?: AbortSignal): Promise<ICloudAliasCounts> {
+  return apiRequest("/api/admin/v1/muse/email-pool/icloud", { signal }, decodeAliasCounts);
+}
+
+export function syncICloudAliases(): Promise<ICloudAliasSync> {
+  return apiRequest("/api/admin/v1/muse/email-pool/icloud/sync", { method: "POST", retryAuth: false }, decodeAliasSync);
+}
+
 export function releaseMuseEmailPoolEntry(id: number): Promise<{ released: boolean }> {
   return apiRequest(`/api/admin/v1/muse/email-pool/${id}/release`, { method: "POST", retryAuth: false, body: {} }, decodeReleased);
 }

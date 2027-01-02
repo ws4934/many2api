@@ -41,6 +41,9 @@ type Options struct {
 	// LoginOnly forbids creating a new upstream account. Used when refreshing
 	// an existing account's credentials from the accounts page.
 	LoginOnly bool
+	// OnEmailCommitted runs before the address is submitted for registration, or
+	// once upstream reports it as registered. Earlier failures leave it reusable.
+	OnEmailCommitted func()
 	// ExitCountry is the proxy exit country (ISO code). It keeps locale and
 	// timezone aligned with the IP geolocation during registration.
 	ExitCountry string
@@ -197,6 +200,12 @@ func (w *worker) step(text string) {
 	}
 }
 
+func (w *worker) emailCommitted() {
+	if w.opts.OnEmailCommitted != nil {
+		w.opts.OnEmailCommitted()
+	}
+}
+
 func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) {
 	if opts.Client == nil {
 		jar, err := cookiejar.New(nil)
@@ -287,6 +296,9 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 		finalURL, navErr := w.navigateCreateAccountPassword(ctx, authorizeFinalURL)
 		if navErr != nil {
 			landedKind := landingKindFromURL(finalURL)
+			if isExistingLoginKind(landedKind) {
+				w.emailCommitted()
+			}
 			if opts.LoginExisting && isExistingLoginKind(landedKind) {
 				kind = landedKind
 			} else if isExistingLoginKind(landedKind) {
@@ -300,6 +312,7 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 			}
 			w.humanPause(ctx, 180*time.Millisecond, 520*time.Millisecond)
 			w.step("提交注册邮箱和密码")
+			w.emailCommitted()
 			registerPayload, registerErr := w.registerUser(ctx)
 			if registerErr != nil {
 				var existingErr *alreadyRegisteredError
@@ -336,6 +349,7 @@ func (r *Registrar) Register(ctx context.Context, opts Options) (Result, error) 
 		if !isExistingLoginKind(kind) {
 			return Result{}, fmt.Errorf("无法识别的认证落点: %s", authorizeFinalURL)
 		}
+		w.emailCommitted()
 		if !opts.LoginExisting {
 			return Result{}, fmt.Errorf("该邮箱已注册，未开启“已注册邮箱登录”开关，停止注册")
 		}

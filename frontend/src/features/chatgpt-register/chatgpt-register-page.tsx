@@ -11,6 +11,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
+import { ICloudAliasSync } from "@/features/muse-register/icloud-alias-sync";
 import { EgressProxyProfiles, ProxyProfilePicker } from "@/features/settings/egress-proxy-profiles";
 import {
   cancelChatGPTBatch,
@@ -344,6 +345,7 @@ export function ChatGPTRegisterPage() {
                 {options && !options.omniMailConfigured && <p className="text-xs text-amber-600">{t("chatgptRegister.omniMailNotConfigured")}</p>}
                 {provider === "icloud" && <p className="text-xs text-muted-foreground">{t("chatgptRegister.iCloudHint")}</p>}
                 {provider === "icloud" && options && options.omniMailConfigured && !options.iCloudConfigured && <p className="text-xs text-amber-600">{t("chatgptRegister.iCloudNotConfigured")}</p>}
+                {provider === "icloud" && options?.iCloudConfigured && <ICloudAliasSync />}
               </div>
               <div className="min-w-0 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
@@ -539,6 +541,7 @@ export function ChatGPTRegisterPage() {
               <select id="chatgpt-auto-provider" className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm" value={autoForm.emailProvider} onChange={(e) => setAutoForm((prev) => ({ ...prev, emailProvider: e.target.value }))}>
                 {["omnimail", "icloud"].map((item) => <option key={item} value={item}>{t(`chatgptRegister.providers.${item}`, { defaultValue: item })}</option>)}
               </select>
+              {autoForm.emailProvider === "icloud" && options?.iCloudConfigured && <ICloudAliasSync />}
             </div>
             <div className="min-w-0 space-y-1.5">
               <div className="flex items-center justify-between gap-2">

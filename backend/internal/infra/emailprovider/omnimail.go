@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	mathrand "math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -22,6 +23,7 @@ import (
 	"github.com/bogdanfinn/tls-client/profiles"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
+	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
 // OmniMailProvider talks to a self-hosted OmniMail instance (REST).
@@ -288,6 +290,59 @@ func (o *OmniMailProvider) icloudAliases(ctx context.Context, accountID string) 
 	return out, nil
 }
 
+// activeAliases lists the usable aliases of the configured (or first active) iCloud account.
+func (o *OmniMailProvider) activeAliases(ctx context.Context) ([]string, error) {
+	aid := o.accountID
+	if aid == "" {
+		accounts, err := o.icloudAccounts(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, acc := range accounts {
+			status, _ := acc["status"].(string)
+			if status == "" || status == "active" {
+				aid, _ = acc["id"].(string)
+				break
+			}
+		}
+		if aid == "" {
+			return nil, errors.New("OmniMail 没有可用的 iCloud 账号")
+		}
+	}
+	aliases, err := o.icloudAliases(ctx, aid)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, al := range aliases {
+		if active, ok := al["active"].(bool); ok && !active {
+			continue
+		}
+		if email, _ := al["email"].(string); strings.TrimSpace(email) != "" {
+			out = append(out, email)
+		}
+	}
+	return out, nil
+}
+
+// SyncAliases copies the OmniMail alias list into the pool. The upstream list
+// can be slow, so one timeout is retried.
+func (o *OmniMailProvider) SyncAliases(ctx context.Context) (emailpool.AliasSync, error) {
+	emails, err := o.activeAliases(ctx)
+	var timeout net.Error
+	if errors.As(err, &timeout) && timeout.Timeout() && ctx.Err() == nil {
+		emails, err = o.activeAliases(ctx)
+	}
+	if err != nil {
+		return emailpool.AliasSync{}, err
+	}
+	if len(emails) == 0 {
+		// Also covers an unreadable body: never clear the inventory on it.
+		return emailpool.AliasSync{}, errors.New("OmniMail 没有返回可用的 iCloud 隐私地址")
+	}
+	return o.pool.SyncICloudAliases(ctx, emails)
+}
+
 func randomPrefix() string {
 	const chars = "abcdefghijklmnopqrstuvwxyz0123456789"
 	buf := make([]byte, 8)
@@ -305,66 +360,30 @@ func (o *OmniMailProvider) Prepare(ctx context.Context, email, mailbox, usedFor 
 		return Prepared{}, errors.New("未配置 iCloud 转发邮箱")
 	}
 	meta := map[string]any{}
+	reserved := false
 	if email == "" {
 		if o.mode == "icloud" {
-			accounts, err := o.icloudAccounts(ctx)
-			if err != nil {
-				return Prepared{}, err
+			if o.pool == nil {
+				return Prepared{}, errors.New("邮箱池未初始化")
 			}
-			aid := o.accountID
-			if aid == "" {
-				for _, acc := range accounts {
-					status, _ := acc["status"].(string)
-					if status == "" || status == "active" {
-						aid, _ = acc["id"].(string)
-						break
-					}
+			// Use the local inventory first. OmniMail is only needed once it runs out.
+			alias, err := o.pool.ClaimICloudAlias(ctx, usedFor)
+			if errors.Is(err, repository.ErrNotFound) {
+				if _, err := o.SyncAliases(ctx); err != nil {
+					return Prepared{}, fmt.Errorf("同步 iCloud 隐私地址失败: %w", err)
 				}
+				alias, err = o.pool.ClaimICloudAlias(ctx, usedFor)
 			}
-			if aid == "" {
-				return Prepared{}, errors.New("OmniMail 没有可用的 iCloud 账号")
-			}
-			aliases, err := o.icloudAliases(ctx, aid)
-			if err != nil {
-				return Prepared{}, err
-			}
-			used := map[string]bool{}
-			if o.pool != nil {
-				entries, err := o.pool.ListEmailPool(ctx, emailpool.KindICloud)
-				if err != nil {
-					return Prepared{}, err
-				}
-				for _, entry := range entries {
-					if entry.Status == emailpool.StatusUsed {
-						used[strings.ToLower(entry.Email)] = true
-					}
-				}
-			}
-			for _, al := range aliases {
-				if active, ok := al["active"].(bool); ok && !active {
-					continue
-				}
-				candidate, _ := al["email"].(string)
-				candidate = strings.ToLower(strings.TrimSpace(candidate))
-				if candidate == "" || used[candidate] {
-					continue
-				}
-				email = candidate
-				meta["account_id"] = aid
-				if o.pool != nil {
-					if err := o.pool.MarkEmailPoolUsed(ctx, emailpool.KindICloud, "omnimail", email, "", usedFor); err != nil {
-						return Prepared{}, err
-					}
-				}
-				break
-			}
-			if email == "" {
+			if errors.Is(err, repository.ErrNotFound) {
 				return Prepared{}, errors.New("OmniMail 没有未使用的 iCloud 隐私邮箱")
+			}
+			if err != nil {
+				return Prepared{}, err
 			}
 			if mailbox == "" {
 				mailbox = o.forward
 			}
-			return Prepared{Email: email, Mailbox: mailbox, Meta: meta}, nil
+			return Prepared{Email: alias, Mailbox: mailbox, Meta: meta, Reserved: true}, nil
 		}
 		candidates, err := o.ActiveDomains(ctx)
 		if err != nil {
@@ -412,6 +431,7 @@ func (o *OmniMailProvider) Prepare(ctx context.Context, email, mailbox, usedFor 
 			if err := o.pool.MarkEmailPoolUsed(ctx, emailpool.KindICloud, "omnimail", lower, "", usedFor); err != nil {
 				return Prepared{}, err
 			}
+			reserved = true
 		}
 		if mailbox == "" {
 			mailbox = o.forward
@@ -426,7 +446,7 @@ func (o *OmniMailProvider) Prepare(ctx context.Context, email, mailbox, usedFor 
 			mailbox = lower
 		}
 	}
-	return Prepared{Email: email, Mailbox: mailbox, Meta: meta}, nil
+	return Prepared{Email: email, Mailbox: mailbox, Meta: meta, Reserved: reserved}, nil
 }
 
 func (o *OmniMailProvider) messages(ctx context.Context, mailbox, recipient string) ([]map[string]any, error) {

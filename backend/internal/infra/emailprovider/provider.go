@@ -17,6 +17,8 @@ type Prepared struct {
 	Email   string
 	Mailbox string
 	Meta    map[string]any
+	// Reserved reports an iCloud alias leased in the pool; the caller settles it.
+	Reserved bool
 }
 
 type Provider interface {
@@ -43,7 +45,8 @@ func privateRequestError(err error) error {
 var ErrUnsupported = errors.New("email provider unsupported")
 
 type AliasPool interface {
-	ListEmailPool(ctx context.Context, kind string) ([]emailpool.Entry, error)
+	ClaimICloudAlias(ctx context.Context, usedFor string) (string, error)
+	SyncICloudAliases(ctx context.Context, emails []string) (emailpool.AliasSync, error)
 	MarkEmailPoolUsed(ctx context.Context, kind, provider, email, domain, usedFor string) error
 }
 

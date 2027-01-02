@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Spinner } from "@/components/ui/spinner";
+import { ICloudAliasSync } from "./icloud-alias-sync";
 import type { useOmniMailDomains, RebindProvider } from "./muse-register-api";
 
 type ProviderProps = { id: string; value: RebindProvider; onChange: (value: RebindProvider) => void };
@@ -99,6 +100,7 @@ export function RebindEmailFields({ draft, domains, onChange }: {
         <Label htmlFor="muse-rebind-email">{t(forwarded ? "museRegister.newAlias" : "museRegister.newEmail")}</Label>
         <Input id="muse-rebind-email" value={email} onChange={(event) => onChange({ ...draft, email: event.target.value })}
           placeholder={provider === "manual" ? "name@example.com" : t(forwarded ? "museRegister.aliasPlaceholder" : "museRegister.domainPlaceholder")} />
+        {forwarded && <ICloudAliasSync />}
       </div>
       {provider === "omnimail" && !email.trim() ? (
         <div className="min-w-0 space-y-1.5">

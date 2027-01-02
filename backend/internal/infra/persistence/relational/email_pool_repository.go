@@ -181,6 +181,110 @@ func (r *EmailPoolRepository) ClaimRegistrationEmail(ctx context.Context, kind s
 	return emailpool.Entry(row), nil
 }
 
+// ReconcileICloudAliases restores the used flag from saved accounts and
+// completed ChatGPT registrations. It covers addresses released by an expired
+// lease, a crash before settlement, and accounts imported separately.
+func (r *EmailPoolRepository) ReconcileICloudAliases(ctx context.Context) (int64, error) {
+	now := time.Now().UTC()
+	result := r.db.db.WithContext(ctx).Model(&emailPoolEntryModel{}).
+		Where("kind=? AND status=?", emailpool.KindICloud, emailpool.StatusUnused).
+		Where(`(email IN (SELECT LOWER(email) FROM provider_accounts)
+			OR email IN (SELECT LOWER(email) FROM chatgpt_registration_tasks WHERE state='done'))`).
+		Updates(map[string]any{
+			"status": emailpool.StatusUsed, "health": emailpool.Bound, "used_for": "registered", "used_at": now, "updated_at": now,
+			"reserved_until": nil, "last_error": "",
+			"account_id": gorm.Expr(`COALESCE(
+				(SELECT MAX(a.id) FROM provider_accounts a WHERE LOWER(a.email)=registration_email_pools.email),
+				(SELECT MAX(t.account_id) FROM chatgpt_registration_tasks t WHERE t.state='done' AND LOWER(t.email)=registration_email_pools.email), 0)`),
+		})
+	return result.RowsAffected, result.Error
+}
+
+// ClaimICloudAlias picks the least recently touched alias, so an address
+// released by a failed attempt goes to the back of the queue.
+func (r *EmailPoolRepository) ClaimICloudAlias(ctx context.Context, usedFor string) (string, error) {
+	if _, err := r.ReconcileICloudAliases(ctx); err != nil {
+		return "", err
+	}
+	db := r.db.db.WithContext(ctx)
+	now := time.Now().UTC()
+	candidate := db.Model(&emailPoolEntryModel{}).Select("id").
+		Where("kind=? AND status=? AND disabled=false", emailpool.KindICloud, emailpool.StatusUnused).
+		Order("updated_at ASC, id ASC").Limit(1)
+	if r.db.dialect == "postgres" {
+		candidate = candidate.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
+	}
+	var row emailPoolEntryModel
+	result := db.Model(&row).Clauses(clause.Returning{}).
+		Where("id = (?) AND status = ? AND disabled=false", candidate, emailpool.StatusUnused).
+		Updates(map[string]any{"status": emailpool.StatusUsed, "used_at": now, "used_for": usedFor, "reserved_until": now.Add(preflightTTL), "last_error": "", "health": "", "updated_at": now})
+	if result.Error != nil {
+		return "", result.Error
+	}
+	if result.RowsAffected != 1 {
+		return "", repository.ErrNotFound
+	}
+	return row.Email, nil
+}
+
+func (r *EmailPoolRepository) SyncICloudAliases(ctx context.Context, emails []string) (emailpool.AliasSync, error) {
+	var out emailpool.AliasSync
+	now := time.Now().UTC()
+	active := make(map[string]bool, len(emails))
+	rows := make([]emailPoolEntryModel, 0, len(emails))
+	for _, email := range emails {
+		email = normalizePoolEmail(email)
+		if email == "" || active[email] {
+			continue
+		}
+		active[email] = true
+		rows = append(rows, emailPoolEntryModel{Kind: emailpool.KindICloud, Provider: "omnimail", Email: email, Status: emailpool.StatusUnused, CreatedAt: now, UpdatedAt: now})
+	}
+	err := r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var unused []emailPoolEntryModel
+		if err := tx.Select("id,email").Where("kind=? AND status=?", emailpool.KindICloud, emailpool.StatusUnused).Find(&unused).Error; err != nil {
+			return err
+		}
+		var stale []uint64
+		for _, row := range unused {
+			if !active[row.Email] {
+				stale = append(stale, row.ID)
+			}
+		}
+		for ids := range slices.Chunk(stale, 500) {
+			result := tx.Where("id IN ? AND status=?", ids, emailpool.StatusUnused).Delete(&emailPoolEntryModel{})
+			if result.Error != nil {
+				return result.Error
+			}
+			out.Removed += result.RowsAffected
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		result := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "kind"}, {Name: "email"}}, DoNothing: true}).CreateInBatches(rows, 50)
+		out.Added = result.RowsAffected
+		return result.Error
+	})
+	if err != nil {
+		return emailpool.AliasSync{}, err
+	}
+	if _, err := r.ReconcileICloudAliases(ctx); err != nil {
+		return emailpool.AliasSync{}, err
+	}
+	out.AliasCounts, err = r.ICloudAliasCounts(ctx)
+	return out, err
+}
+
+func (r *EmailPoolRepository) ICloudAliasCounts(ctx context.Context) (emailpool.AliasCounts, error) {
+	var out emailpool.AliasCounts
+	err := r.db.db.WithContext(ctx).Model(&emailPoolEntryModel{}).
+		Select(`COALESCE(SUM(CASE WHEN status='unused' AND disabled=false THEN 1 ELSE 0 END),0) AS available,
+			COALESCE(SUM(CASE WHEN status='used' THEN 1 ELSE 0 END),0) AS used,
+			COALESCE(SUM(CASE WHEN status='used' AND health='review' THEN 1 ELSE 0 END),0) AS review`).
+		Where("kind=?", emailpool.KindICloud).Scan(&out).Error
+	return out, err
+}
+
 // Deleting a local account does not release its address upstream. Treat a
 // dangling mailbox binding as review-only, never as a new registration. Reads
 // leave the row intact; the claim rechecks ownership and detaches atomically.

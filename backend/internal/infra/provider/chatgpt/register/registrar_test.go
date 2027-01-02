@@ -268,6 +268,37 @@ func TestRegisterExistingEmailRequiresLoginSwitch(t *testing.T) {
 	}
 }
 
+func TestRegisterReportsCommittedEmail(t *testing.T) {
+	for name, tc := range map[string]struct {
+		transport http.RoundTripper
+		want      bool
+	}{
+		"registered":         {&mockRoundTripper{}, true},
+		"already registered": {&mockRoundTripper{existingLogin: true}, true},
+		"passwordless":       {&mockRoundTripper{passwordlessLogin: true}, true},
+		"unreachable": {roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("offline")
+		}), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			jar, _ := cookiejar.New(nil)
+			committed := false
+			_, err := NewRegistrar().Register(t.Context(), Options{
+				Email: "test@example.com", Password: "Password123!", DeviceID: "device-123", Client: &http.Client{Transport: tc.transport, Jar: jar},
+				WaitOTP:          func(context.Context, int) (string, error) { return "123456", nil },
+				OnEmailCommitted: func() { committed = true },
+			})
+			if committed != tc.want {
+				t.Fatalf("committed = %v, want %v (err=%v)", committed, tc.want, err)
+			}
+		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func TestRegisterExistingEmailLogsInWithOTP(t *testing.T) {
 	transport := &mockRoundTripper{existingLogin: true}
 	jar, _ := cookiejar.New(nil)

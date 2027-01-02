@@ -63,6 +63,8 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 	poolGroup.GET("", middleware.WithAdminID(h.listEmailPool))
 	poolGroup.GET("/available", middleware.WithAdminID(h.availableAddresses))
 	poolGroup.POST("", middleware.WithAdminID(h.importEmailPool))
+	poolGroup.GET("/icloud", middleware.WithAdminID(h.iCloudAliasCounts))
+	poolGroup.POST("/icloud/sync", middleware.WithAdminID(h.syncICloudAliases))
 	poolGroup.PUT("/:id/disabled", middleware.WithAdminID(h.setDisabled))
 	poolGroup.POST("/:id/release", middleware.WithAdminID(h.releaseEmailPool))
 	poolGroup.DELETE("/:id", middleware.WithAdminID(h.deleteEmailPool))
@@ -370,6 +372,29 @@ func (h *Handler) importEmailPool(c *gin.Context, _ uint64) {
 	result, err := h.service.ImportPool(c.Request.Context(), lines, !request.SummaryOnly)
 	if err != nil {
 		h.writeSession(c, http.StatusOK, museregapp.SessionView{}, err)
+		return
+	}
+	response.Success(c, http.StatusOK, result)
+}
+
+func (h *Handler) iCloudAliasCounts(c *gin.Context, _ uint64) {
+	counts, err := h.service.ICloudAliasCounts(c.Request.Context())
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "iCloudAliasCountsFailed", "读取 iCloud 地址池失败")
+		return
+	}
+	response.Success(c, http.StatusOK, counts)
+}
+
+func (h *Handler) syncICloudAliases(c *gin.Context, _ uint64) {
+	result, err := h.service.SyncICloudAliases(c.Request.Context())
+	if err != nil {
+		var input museregapp.InputError
+		if errors.As(err, &input) {
+			response.Error(c, http.StatusBadRequest, "omniMailNotConfigured", input.Error())
+		} else {
+			response.Error(c, http.StatusBadGateway, "iCloudAliasSyncFailed", "同步 iCloud 地址失败: "+err.Error())
+		}
 		return
 	}
 	response.Success(c, http.StatusOK, result)

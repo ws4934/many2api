@@ -43,6 +43,13 @@ type EmailPoolRepository interface {
 	ReleaseRegistrationEmail(ctx context.Context, id uint64, usedFor string) error
 	// MarkEmailPoolUsed inserts the entry when missing and marks it used.
 	MarkEmailPoolUsed(ctx context.Context, kind, provider, email, domain, usedFor string) error
+	// ClaimICloudAlias atomically reserves an unused local alias, or returns ErrNotFound.
+	ClaimICloudAlias(ctx context.Context, usedFor string) (string, error)
+	// SyncICloudAliases mirrors the active OmniMail aliases; used rows are never touched.
+	SyncICloudAliases(ctx context.Context, emails []string) (emailpool.AliasSync, error)
+	// ReconcileICloudAliases marks unused aliases that already have an account as used.
+	ReconcileICloudAliases(ctx context.Context) (int64, error)
+	ICloudAliasCounts(ctx context.Context) (emailpool.AliasCounts, error)
 	// AddEmailPoolEntry inserts an unused entry when missing; existing rows are kept.
 	AddEmailPoolEntry(ctx context.Context, value emailpool.Entry) error
 	SaveEmailPoolCredential(ctx context.Context, value emailpool.Entry) error

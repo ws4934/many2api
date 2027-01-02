@@ -15,7 +15,10 @@ import (
 	"testing"
 	"time"
 
+	tlsclient "github.com/bogdanfinn/tls-client"
+
 	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
+	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
 type poolStub struct {
@@ -107,6 +110,25 @@ func (p *poolStub) DeleteEmailPoolEntry(_ context.Context, id uint64) error {
 	return nil
 }
 
+func (p *poolStub) ClaimICloudAlias(_ context.Context, usedFor string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for k, entry := range p.entries {
+		if entry.Kind == emailpool.KindICloud && entry.Status == emailpool.StatusUnused {
+			entry.Status, entry.UsedFor = emailpool.StatusUsed, usedFor
+			p.entries[k] = entry
+			return entry.Email, nil
+		}
+	}
+	return "", repository.ErrNotFound
+}
+func (p *poolStub) SyncICloudAliases(ctx context.Context, emails []string) (emailpool.AliasSync, error) {
+	for _, email := range emails {
+		_ = p.AddEmailPoolEntry(ctx, emailpool.Entry{Kind: emailpool.KindICloud, Email: email})
+	}
+	return emailpool.AliasSync{}, nil
+}
+
 func TestOmniMailDomainPrepareAndWaitOTP(t *testing.T) {
 	var addedMailbox string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -195,6 +217,50 @@ func TestOmniMailICloudPicksUnusedAlias(t *testing.T) {
 	}
 	if used, _ := pool.IsEmailPoolUsed(context.Background(), emailpool.KindICloud, "unused@icloud.com"); !used {
 		t.Fatalf("picked alias not marked used")
+	}
+}
+
+func TestICloudUsesLocalInventoryAndRetriesTimeout(t *testing.T) {
+	var lists, accounts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/auth/token":
+			_, _ = w.Write([]byte(`{"accessToken":"tok","expiresIn":900}`))
+		case "/api/icloud/accounts":
+			accounts.Add(1)
+		case "/api/icloud/aliases":
+			if lists.Add(1) == 1 {
+				select {
+				case <-r.Context().Done():
+				case <-time.After(3 * time.Second):
+				}
+				return
+			}
+			_, _ = w.Write([]byte(`{"aliases":[{"email":"one@icloud.com","active":true},{"email":"two@icloud.com","active":true}]}`))
+		}
+	}))
+	defer server.Close()
+	pool := newPoolStub()
+	seen := map[string]bool{}
+	for i, wantLists := range []int32{2, 2} {
+		provider := NewOmniMailProvider(Config{OmniMailBaseURL: server.URL, OmniMailEmail: "a@example.com", OmniMailPassword: "pw", ICloudForward: "f@example.com", ICloudAccountID: "fixed", Pool: pool}, emailpool.KindICloud)
+		client, err := tlsclient.NewHttpClient(tlsclient.NewNoopLogger(), tlsclient.WithTimeoutMilliseconds(300))
+		if err != nil {
+			t.Fatal(err)
+		}
+		provider.client = client
+		prepared, err := provider.Prepare(t.Context(), "", "", fmt.Sprint("task:", i))
+		_ = provider.Close()
+		if err != nil || !prepared.Reserved || seen[prepared.Email] {
+			t.Fatalf("prepare %d: %+v err=%v", i, prepared, err)
+		}
+		seen[prepared.Email] = true
+		if got := lists.Load(); got != wantLists {
+			t.Fatalf("prepare %d: alias list requests = %d, want %d", i, got, wantLists)
+		}
+	}
+	if accounts.Load() != 0 {
+		t.Fatal("configured account still queried the account list")
 	}
 }
 

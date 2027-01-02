@@ -20,6 +20,7 @@ import (
 	accountapp "github.com/chenyme/grok2api/backend/internal/application/account"
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 	egressdomain "github.com/chenyme/grok2api/backend/internal/domain/egress"
+	"github.com/chenyme/grok2api/backend/internal/domain/emailpool"
 	infraegress "github.com/chenyme/grok2api/backend/internal/infra/egress"
 	"github.com/chenyme/grok2api/backend/internal/infra/emailprovider"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
@@ -598,7 +599,14 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 	// Relogin reuses an address that is already marked used in the pool;
 	// Prepare would try to mark it again and hit the unused-only conflict guard.
 	if relogin == nil {
-		providerCfg.Pool = s.pool
+		settled, err := s.aliasSettled(ctx, input.Email)
+		if err != nil {
+			fail(fmt.Errorf("读取邮箱池失败: %w", err))
+			return
+		}
+		if !settled {
+			providerCfg.Pool = s.pool
+		}
 	}
 	mail, err := emailprovider.New(providerCfg)
 	if err != nil {
@@ -611,6 +619,15 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 	if err != nil {
 		fail(fmt.Errorf("创建邮箱失败: %w", err))
 		return
+	}
+	committed, savedAccountID := false, uint64(0)
+	if prepared.Reserved {
+		owner := "chatgpt-register-" + sess.id
+		defer func() { s.settleAlias(owner, committed, savedAccountID) }()
+		if err := s.pool.ProtectReservation(ctx, owner, time.Now().UTC().Add(maxDuration(cfg.SessionTTL, 15*time.Minute)+time.Minute)); err != nil {
+			fail(fmt.Errorf("占用邮箱失败: %w", err))
+			return
+		}
 	}
 	email := strings.TrimSpace(prepared.Email)
 	if email == "" {
@@ -685,7 +702,8 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 			sess.mu.Unlock()
 			sess.setStep(step)
 		},
-		WaitOTP: waitOTP,
+		WaitOTP:          waitOTP,
+		OnEmailCommitted: func() { committed = true },
 	})
 	if err != nil {
 		if relogin != nil {
@@ -746,6 +764,7 @@ func (s *Service) run(ctx context.Context, sess *session, selection string, inpu
 		fail(fmt.Errorf("重新登录凭据未匹配到目标账号（返回账号 ID %d）", stored.ID))
 		return
 	}
+	savedAccountID = stored.ID
 	sess.mu.Lock()
 	sess.accountID = stored.ID
 	sess.userID = result.UserID
@@ -1015,6 +1034,42 @@ func (s *Service) ClearFinished(ctx context.Context) (int64, error) {
 		return deleted, nil
 	}
 	return 0, nil
+}
+
+// aliasSettled reports whether an iCloud address typed by the admin was already
+// used by a finished task. It stays used and is not reserved again.
+func (s *Service) aliasSettled(ctx context.Context, email string) (bool, error) {
+	email = strings.TrimSpace(email)
+	if s.pool == nil || !strings.HasSuffix(strings.ToLower(email), "@icloud.com") {
+		return false, nil
+	}
+	entries, err := s.pool.ListEmailPool(ctx, emailpool.KindICloud)
+	if err != nil {
+		return false, err
+	}
+	now := time.Now()
+	for _, entry := range entries {
+		if strings.EqualFold(entry.Email, email) {
+			return entry.Status == emailpool.StatusUsed && entry.State(now) != emailpool.Reserved, nil
+		}
+	}
+	return false, nil
+}
+
+// settleAlias ends the task's iCloud lease: bound to the saved account, kept
+// for review when the address reached upstream, otherwise available again.
+func (s *Service) settleAlias(owner string, committed bool, accountID uint64) {
+	state, reason := emailpool.Available, ""
+	if accountID != 0 {
+		state = emailpool.Bound
+	} else if committed {
+		state, reason = emailpool.Review, "registration_incomplete"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.pool.SettleReservation(ctx, owner, state, accountID, reason); err != nil {
+		s.logger.Error("chatgpt_registration_alias_settlement_failed", "owner", owner, "state", state, "error", err)
+	}
 }
 
 func (s *Service) accountPoolHasEmail(ctx context.Context, email string) (bool, error) {

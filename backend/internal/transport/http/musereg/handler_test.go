@@ -21,6 +21,45 @@ import (
 	"github.com/chenyme/grok2api/backend/internal/transport/http/middleware"
 )
 
+func TestICloudAliasRoutes(t *testing.T) {
+	db, err := relational.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "pool.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.InitializeSchema(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	inbox := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/auth/token" {
+			_, _ = w.Write([]byte(`{"accessToken":"tok","expiresIn":900}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"aliases":[{"email":"one@icloud.com","active":true}]}`))
+	}))
+	defer inbox.Close()
+	configured := museregapp.Config{OmniMailBaseURL: inbox.URL, OmniMailEmail: "a@example.com", OmniMailPassword: "pw", ICloudAccountID: "one"}
+	for _, tc := range []struct {
+		cfg          museregapp.Config
+		method, path string
+		status       int
+		want         string
+	}{
+		{museregapp.Config{}, "POST", "/sync", 400, "omniMailNotConfigured"},
+		{configured, "POST", "/sync", 200, `"added":1`},
+		{configured, "GET", "", 200, `"available":1`},
+	} {
+		router := gin.New()
+		router.Use(func(c *gin.Context) { c.Set(middleware.AdminKey, admin.Admin{ID: 1}) })
+		NewHandler(museregapp.NewService(nil, relational.NewEmailPoolRepository(db), nil, nil, nil, nil, tc.cfg)).Register(router.Group(""))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(tc.method, "/muse/email-pool/icloud"+tc.path, nil))
+		if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.want) {
+			t.Fatalf("%s %s: %d %s", tc.method, tc.path, rec.Code, rec.Body)
+		}
+	}
+}
+
 func TestPoolPaginationAndPicker(t *testing.T) {
 	ctx := t.Context()
 	db, err := relational.OpenSQLite(ctx, filepath.Join(t.TempDir(), "pool.db"))

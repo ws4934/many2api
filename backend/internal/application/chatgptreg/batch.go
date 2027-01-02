@@ -211,6 +211,13 @@ func (s *Service) Run(ctx context.Context) {
 	if s.taskWriterRunning.CompareAndSwap(false, true) {
 		go s.runTaskWriter(ctx)
 	}
+	if s.pool != nil {
+		if count, err := s.pool.ReconcileICloudAliases(ctx); err != nil {
+			s.logger.Error("chatgpt_registration_alias_reconciliation_failed", "error", err)
+		} else if count > 0 {
+			s.logger.Info("chatgpt_registration_aliases_marked_used", "count", count)
+		}
+	}
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {

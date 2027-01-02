@@ -30,6 +30,20 @@ type Inventory struct {
 	Stored int64
 }
 
+// AliasCounts summarizes the local copy of the OmniMail iCloud aliases.
+// Review is the part of Used whose registration outcome is unknown.
+type AliasCounts struct {
+	Available int64 `json:"available"`
+	Used      int64 `json:"used"`
+	Review    int64 `json:"review"`
+}
+
+type AliasSync struct {
+	AliasCounts
+	Added   int64 `json:"added"`
+	Removed int64 `json:"removed"`
+}
+
 // Entry is one email address remembered by the registration pool. iCloud
 // privacy aliases are created by OmniMail; domain mailboxes are created by
 // this service and tracked locally until used.
