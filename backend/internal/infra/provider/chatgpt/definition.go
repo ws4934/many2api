@@ -17,7 +17,7 @@ const (
 )
 
 // DefaultImageModel is the Responses image tool fallback when none is configured.
-const DefaultImageModel = "gpt-image-2.5"
+const DefaultImageModel = "gpt-image-2.6"
 
 // Definition declares ChatGPT Web: Responses is the canonical conversation
 // protocol, usage is estimated locally, images run synchronously or as

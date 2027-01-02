@@ -66,7 +66,7 @@ import {
 } from "@/features/creative-console/creative-console-history";
 import { resolveVoice } from "@/features/creative-console/creative-console-voice";
 import { getSettings } from "@/features/settings/settings-api";
-import { imageFormats, imageGenerationParams, imageGenerationPolicy, imageReferencePolicy, parseImageReferenceURLs, usesImageJobs } from "@/features/creative-console/creative-console-image";
+import { basicImageQualities, imageFormats, imageGenerationParams, imageGenerationPolicy, imageReferencePolicy, parseImageReferenceURLs, usesImageJobs } from "@/features/creative-console/creative-console-image";
 import { museVideoDurations, museVideoRatios, onlyMuseVideo, parseVideoReferenceURL, snapshotVideoFrame, videoFrameIssue, videoInputPolicy, videoReferenceLabel, type VideoFrameInput, type VideoKeyframeInput, type VideoReferenceImage } from "@/features/creative-console/creative-console-video";
 import { VideoFrameControls } from "@/features/creative-console/creative-console-video-frames";
 import { getClientKeySecret, listClientKeys, type ClientKeyDTO } from "@/features/client-keys/client-keys-api";
@@ -124,7 +124,6 @@ type ChatSession = {
 
 const videoAspectRatios = ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"] as const;
 const basicImageSizes = ["auto", "1024x1024", "1536x1024", "1024x1536"] as const;
-const basicImageQualities = ["auto", "low", "medium", "high"] as const;
 const videoResolutions = ["480p", "720p", "1080p"] as const;
 const videoDurations = ["6", "10", "15"] as const;
 const videoExtendDurations = ["2", "4", "6", "8", "10"] as const;
@@ -957,10 +956,12 @@ function ImagePanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
   const routes = editing ? editRoutes : generationRoutes;
   const policy = imageGenerationPolicy(routes);
   const formats = imageFormats(routes, editing);
+  const basicQualities = basicImageQualities(routes);
+  const effectiveBasicQuality = basicQualities.includes(basicQuality) ? basicQuality : "auto";
   const format = formats.includes(outputFormat) ? outputFormat : formats[0];
   const imageCount = Math.min(limit, Math.max(1, Math.floor(Number(count) || 1)));
   const { basicProtocol } = policy;
-  const effectiveParams = imageGenerationParams(policy, { count: imageCount, outputFormat: format, frameCount: Number(frames), frameDurationMS: Number(delay), aspectRatio, resolution, quality: basicProtocol ? basicQuality : quality, size });
+  const effectiveParams = imageGenerationParams(policy, { count: imageCount, outputFormat: format, frameCount: Number(frames), frameDurationMS: Number(delay), aspectRatio, resolution, quality: basicProtocol ? effectiveBasicQuality : quality, size });
   const [submittingRecordId, setSubmittingRecordId] = useState<string>();
   const recordsRef = useRef(records);
   const mounted = useRef(true);
@@ -1159,7 +1160,7 @@ function ImagePanel({ apiKey, accountId, model, modelOptions, onModelChange, sto
               ) : null}
               {/* Keys keep React from reusing a Radix Select across protocols, which leaves its value blank. */}
               {basicProtocol ? <><CompactSelect key="size" value={size} options={basicImageSizes} onChange={setSize} ariaLabel={t("creativeConsole.size")} icon={<TvMinimal />} />
-              <CompactSelect key="basic-quality" value={basicQuality} options={basicImageQualities} onChange={setBasicQuality} ariaLabel={t("creativeConsole.quality")} icon={<ImageUpscale />} /></> : <>
+              <CompactSelect key="basic-quality" value={effectiveBasicQuality} options={basicQualities} onChange={setBasicQuality} ariaLabel={t("creativeConsole.quality")} icon={<ImageUpscale />} /></> : <>
                 {effectiveParams.aspectRatio ? <CompactSelect key="aspect-ratio" value={effectiveParams.aspectRatio} options={policy.aspectRatios} onChange={setAspectRatio} ariaLabel={t("creativeConsole.aspectRatio")} icon={<TvMinimal />} /> : null}
                 {effectiveParams.resolution ? <CompactSelect key="resolution" value={effectiveParams.resolution} options={policy.resolutions} onChange={setResolution} ariaLabel={t("creativeConsole.resolution")} icon={<ImageUpscale />} /> : null}
                 {effectiveParams.quality ? <CompactSelect key="quality" value={effectiveParams.quality} options={policy.qualities} onChange={setQuality} ariaLabel={t("creativeConsole.quality")} /> : null}

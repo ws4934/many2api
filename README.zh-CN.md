@@ -324,7 +324,7 @@ ChatGPT 通过网页端协议接入，用量为本地估算。管理端「ChatGP
 | :-- | :-- | :-- | :-- |
 | 账号 `/backend-api/models` 返回的对话模型（例如 `auto`、`gpt-6`、`gpt-5-3-mini`） | 对话 | 当前账号实际返回 | Chat Completions、Responses、Messages；函数工具用提示词模拟，联网搜索由 ChatGPT 服务端完成 |
 | `gpt-image-2` | 图像、图像编辑 | 账号有开启生图工具的 `gpt-5-3` | Images Generations、Images Edits、Responses `image_generation`（可异步） |
-| `gpt-image-2.5`、`gpt-image-2.5-flare`、`gpt-image-2.5-sunburst` | 图像、图像编辑 | 账号有开启生图工具的 `gpt-6` 或 `auto` | 同上；网页端无法指定引擎，三个名称出图相同 |
+| `gpt-image-2.6`、`gpt-image-2.6-flare`、`gpt-image-2.6-sunburst` | 图像、图像编辑 | 账号有开启生图工具的 `gpt-6` 或 `auto` | 同上；网页端无法指定引擎，三个名称出图相同 |
 | `chatgpt-tts` | 语音 | 所有账号 | TTS：`mp3`、`aac`、`opus`，账号音色，支持中文 |
 | `chatgpt-transcribe` | 语音 | 所有账号 | STT：只返回文字，不占对话额度 |
 
@@ -339,10 +339,10 @@ Adobe 是纯媒体 Provider：图片生成与编辑（Nano Banana、GPT Image）
 | 模型 | 类型 | 网关接口能力 |
 | :-- | :-- | :-- |
 | `muse-spark` | 对话 | Chat Completions、Responses、Messages；返回 Markdown；最后一条用户消息支持任意文件附件；忽略客户端工具 |
-| `muse-image-2.0`、`muse-image` | 图片生成、编辑 | 图片与 `files`（HTTPS `file_url` 或 Base64 `file_data`）合计最多 10 个，可在提示词里用 `@Image1`、`@Image2` 等指定图片 |
-| `muse-video-2.0`、`muse-video` | 视频生成、编辑、续拍 | 4–30 秒（默认 6 秒），720p，支持 21:9 等六种画幅。首帧、图片、视频、音频与 `files`（HTTPS `file_url`）共计最多 10 个附件 |
+| `muse-image-2.0` | 图片生成、编辑 | 图片与 `files`（HTTPS `file_url` 或 Base64 `file_data`）合计最多 10 个，可在提示词里用 `@Image1`、`@Image2` 等指定图片 |
+| `muse-video-2.0` | 视频生成、编辑、续拍 | 4–30 秒（默认 6 秒），720p，支持 21:9 等六种画幅。首帧、图片、视频、音频与 `files`（HTTPS `file_url`）共计最多 10 个附件 |
 
-新旧 ID 共用 Muse 网页通道，模型由网页自动选择。`muse-image-2` 和 `muse-video-2` 分别指向对应的 2.0 路由。
+`muse-image-2` 和 `muse-video-2` 分别指向对应的 2.0 路由。
 
 纯协议提交视频遇到 502、503 或 504 时，网关先查询原会话。仅当提交明确返回 502 `startup_not_ready`、且原会话查询也明确返回 404 `not_found` 时，才会在原账号上复用同一会话和附件重试，最多 4 次。收到“正在制作”一类回复后仍会等待附件。
 

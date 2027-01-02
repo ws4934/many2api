@@ -44,15 +44,25 @@ export function imageGenerationPolicy(routes: readonly ImageRoute[]): ImageGener
   };
 }
 
+const codexGPTImage26 = /^(?:chatgpt\/)?codex-gpt-image-2\.6-(flare|sunburst)$/;
+
 // Only offer a format if every matching route implements it. Codex GIF
 // requires the native 2.6 engine; SVG is a text-only Web operation.
 export function imageFormats(routes: readonly ImageRoute[], editing: boolean): string[] {
   if (!routes.length || !routes.every((route) => route.provider === "chatgpt")) return [];
   const formats = ["png", "jpeg", "webp"];
   const models = routes.map((route) => route.upstreamModel.replace(/^chatgpt\//, ""));
-  if (models.every((id) => !id.startsWith("codex-") || /^codex-gpt-image-2\.6-(flare|sunburst)$/.test(id))) formats.push("gif");
+  if (models.every((id) => !id.startsWith("codex-") || codexGPTImage26.test(id))) formats.push("gif");
   if (!editing && models.every((id) => id.startsWith("gpt-image-"))) formats.push("svg");
   return formats;
+}
+
+const basicQualities = ["auto", "low", "medium", "high"];
+
+// Only the native 2.6 engines draw above high.
+export function basicImageQualities(routes: readonly ImageRoute[]): readonly string[] {
+  const native = routes.length > 0 && routes.every((route) => route.provider === "chatgpt" && codexGPTImage26.test(route.upstreamModel));
+  return native ? [...basicQualities, "xhigh", "max"] : basicQualities;
 }
 
 export function imageReferencePolicy(editRoutes: readonly ImageRoute[]) {

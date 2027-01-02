@@ -224,7 +224,7 @@ func swaggerRollbackUpdate() {}
 
 // swaggerModels godoc
 // @Summary 获取可用模型
-// @Description ChatGPT 账号的模型：文本模型来自账号模型同步（如 auto、gpt-6、gpt-6-mini、gpt-5-3-mini）；图片模型 gpt-image-2、gpt-image-2.5、gpt-image-2.5-flare、gpt-image-2.5-sunburst；语音模型 chatgpt-tts、chatgpt-transcribe。
+// @Description ChatGPT 账号的模型：文本模型来自账号模型同步（如 auto、gpt-6、gpt-6-mini、gpt-5-3-mini）；图片模型 gpt-image-2、gpt-image-2.6、gpt-image-2.6-flare、gpt-image-2.6-sunburst；语音模型 chatgpt-tts、chatgpt-transcribe。
 // @Tags Models
 // @Security BearerAuth
 // @Produce json

@@ -67,10 +67,10 @@ func (e museTestLimit) HTTPStatusCode() int      { return 429 }
 func (e museTestLimit) SafeToResubmit() bool     { return e.safe }
 func (e museTestLimit) VideoQuotaReason() string { return account.MuseVideoWeekLimit }
 func (e museTestLimit) ExhaustedVideoModels() []string {
-	return []string{account.MuseVideo, account.MuseVideo2}
+	return []string{account.MuseVideo2}
 }
 func (e museTestLimit) ExhaustedImageModels() []string {
-	return []string{account.MuseImage, account.MuseImage2}
+	return []string{account.MuseImage2}
 }
 
 type museMediaStub struct {

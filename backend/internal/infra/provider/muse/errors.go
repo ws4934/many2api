@@ -64,7 +64,7 @@ func (e *imageQuotaError) SafeToResubmit() bool         { return e.safe }
 func (*imageQuotaError) Error() string                  { return "Muse 图片生成额度已用完，请稍后重试" }
 func (e *imageQuotaError) PublicErrorMessage() string   { return e.Error() }
 func (*imageQuotaError) HTTPStatusCode() int            { return http.StatusTooManyRequests }
-func (*imageQuotaError) ExhaustedImageModels() []string { return []string{modelImage, modelImage2} }
+func (*imageQuotaError) ExhaustedImageModels() []string { return []string{modelImage2} }
 
 func (e *videoQuotaError) Error() string {
 	if e.weekly {
@@ -74,7 +74,7 @@ func (e *videoQuotaError) Error() string {
 }
 func (e *videoQuotaError) PublicErrorMessage() string   { return e.Error() }
 func (*videoQuotaError) HTTPStatusCode() int            { return http.StatusTooManyRequests }
-func (*videoQuotaError) ExhaustedVideoModels() []string { return []string{modelVideo, modelVideo2} }
+func (*videoQuotaError) ExhaustedVideoModels() []string { return []string{modelVideo2} }
 
 // classify maps an engine or session error to a museError; unknown errors stay
 // as they are (transport-like: the gateway penalizes the account and fails over).

@@ -55,7 +55,7 @@ func TestGIFRequestContract(t *testing.T) {
 	a := &Adapter{}
 	n, delay, zero := 3, 230, 0
 	base := provider.ImageRequestOptions{UpstreamModel: "codex-gpt-image-2.6-flare", OutputFormat: "gif", FrameCount: &n, FrameDurationMS: &delay, Complexity: "high"}
-	for _, model := range []string{"gpt-image-2", "gpt-image-2.5", "gpt-image-2.6", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "codex-gpt-image-2.6-flare", "codex-gpt-image-2.6-sunburst"} {
+	for _, model := range []string{"gpt-image-2", "gpt-image-2.6", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "codex-gpt-image-2.6-flare", "codex-gpt-image-2.6-sunburst"} {
 		o := base
 		o.UpstreamModel = model
 		if err := a.ValidateImageRequest(o); err != nil {
@@ -63,7 +63,7 @@ func TestGIFRequestContract(t *testing.T) {
 		}
 	}
 	for name, change := range map[string]func(*provider.ImageRequestOptions){
-		"old model":    func(o *provider.ImageRequestOptions) { o.UpstreamModel = "codex-gpt-image-2.5" },
+		"old model":    func(o *provider.ImageRequestOptions) { o.UpstreamModel = "codex-gpt-image-2" },
 		"stream":       func(o *provider.ImageRequestOptions) { o.Streaming = true },
 		"partial":      func(o *provider.ImageRequestOptions) { o.PartialImages = 1 },
 		"mask":         func(o *provider.ImageRequestOptions) { o.Edit = true; o.InputImages = 1; o.HasMask = true },
@@ -88,7 +88,7 @@ func TestGIFRequestContract(t *testing.T) {
 func TestWebGIFHintsAreNotNativeAPILimits(t *testing.T) {
 	a := &Adapter{}
 	frames, delay := 30, 10
-	for _, model := range []string{"gpt-image-2.5", "gpt-image-2.6"} {
+	for _, model := range []string{"gpt-image-2", "gpt-image-2.6"} {
 		job := imageJob{model: model, outputFormat: "gif", size: "16:9", frameCount: &frames, frameDurationMS: &delay}
 		// Routing validates before adaptation; a ratio must reach that adapter.
 		if err := a.ValidateImageRequest(job.options()); err != nil {

@@ -130,6 +130,11 @@ func (j imageJob) adapted() imageJob {
 		j.quality = "high"
 	case "standard":
 		j.quality = "medium"
+	case "xhigh", "max":
+		// Only the native 2.6 engines draw above high.
+		if engine, _ := codexImageEngine(j.model); !strings.HasPrefix(engine, "gpt-image-2.6") {
+			j.quality = "high"
+		}
 	default:
 		// A tier such as 2k sent as quality, as some clients do.
 		if j.resolution == "" && provider.ImageTierPixels(j.quality) > 0 {
@@ -796,7 +801,7 @@ func outputImageTokens(w, h int, size, quality string) int64 {
 	switch quality {
 	case "low":
 		return (p*17 + 63) / 64
-	case "high":
+	case "high", "xhigh", "max": // no published factor above high
 		return (p*65 + 15) / 16
 	}
 	return (p*33 + 31) / 32

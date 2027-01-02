@@ -9,9 +9,7 @@ const (
 	MuseWeek           = 7 * 24 * time.Hour
 	MuseWeekly         = "weekly_usage"
 	MuseExtra          = "muse_extra_tokens"
-	MuseImage          = "muse-image"
 	MuseImage2         = "muse-image-2.0"
-	MuseVideo          = "muse-video"
 	MuseVideo2         = "muse-video-2.0"
 )
 
@@ -34,9 +32,9 @@ type MuseMediaUsage struct {
 
 func (u MuseMediaUsage) Count(model string) int64 {
 	switch model {
-	case MuseImage, MuseImage2:
+	case MuseImage2:
 		return u.Images24h
-	case MuseVideo, MuseVideo2:
+	case MuseVideo2:
 		return u.Videos7d
 	}
 	return 0

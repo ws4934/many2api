@@ -279,7 +279,7 @@ func TestRegistryLeavesFirstFrameWithReferencesToTheProvider(t *testing.T) {
 		{account.ProviderConsole, "grok-imagine-video", 0},
 		{account.ProviderAdobe, "kling/kling_v3_omni", 1},
 		{account.ProviderAdobe, "veo/3.1-generate", 0},
-		{account.ProviderMuse, "muse-video", 1},
+		{account.ProviderMuse, "muse-video-2.0", 1},
 	} {
 		options.UpstreamModel = test.upstream
 		got, err := registry.NormalizeVideoRequest(test.value, options)
@@ -302,7 +302,7 @@ func TestRegistryPreservesImageInputCeilings(t *testing.T) {
 		model    string
 		count    int
 	}{
-		{account.ProviderMuse, "muse-image", 10},
+		{account.ProviderMuse, "muse-image-2.0", 10},
 		{account.ProviderChatGPT, "gpt-image-1.5", 8},
 		{account.ProviderWeb, "grok-imagine-image", 8},
 		{account.ProviderConsole, "grok-imagine-image-2.0", 3},

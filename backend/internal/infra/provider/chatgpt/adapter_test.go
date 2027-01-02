@@ -615,7 +615,7 @@ func TestAccountIdentityModelsAndQuotaWindows(t *testing.T) {
 	if err != nil || strings.Join(models, ",") != "gpt-5,gpt-5-thinking" {
 		t.Fatalf("models = %v, %v", models, err)
 	}
-	if got := a.NormalizeAccountModelCapabilities(models, nil, credential); strings.Join(got[len(models):], ",") != "chatgpt-tts,chatgpt-transcribe,gpt-image-2,gpt-image-2.5,gpt-image-2.5-flare,gpt-image-2.5-sunburst,gpt-image-2.6,gpt-image-2.6-flare,gpt-image-2.6-sunburst" {
+	if got := a.NormalizeAccountModelCapabilities(models, nil, credential); strings.Join(got[len(models):], ",") != "chatgpt-tts,chatgpt-transcribe,gpt-image-2,gpt-image-2.6,gpt-image-2.6-flare,gpt-image-2.6-sunburst" {
 		t.Fatalf("image routes not added: %v", got)
 	}
 	if got := a.NormalizeAccountModelCapabilities([]string{"gpt-4o"}, nil, credential); strings.Join(got, ",") != "gpt-4o,chatgpt-tts,chatgpt-transcribe" {
@@ -859,7 +859,7 @@ func TestImageRoutesFollowTheImageToolOfEachAccount(t *testing.T) {
 	// A free catalog: every model has the image tool, but there is no gpt-5-3.
 	a.rememberImageCatalog(1, map[string]bool{"auto": true, "gpt-6": true, "gpt-5-3-mini": true})
 	got := a.NormalizeAccountModelCapabilities([]string{"auto", "gpt-6", "gpt-5-3-mini"}, nil, account.Credential{ID: 1})
-	if strings.Join(got, ",") != "auto,gpt-6,gpt-5-3-mini,chatgpt-tts,chatgpt-transcribe,gpt-image-2.5,gpt-image-2.5-flare,gpt-image-2.5-sunburst,gpt-image-2.6,gpt-image-2.6-flare,gpt-image-2.6-sunburst" {
+	if strings.Join(got, ",") != "auto,gpt-6,gpt-5-3-mini,chatgpt-tts,chatgpt-transcribe,gpt-image-2.6,gpt-image-2.6-flare,gpt-image-2.6-sunburst" {
 		t.Fatalf("free catalog image routes = %v", got)
 	}
 	// gpt-5-3 without the image tool does not open gpt-image-2.
@@ -868,20 +868,20 @@ func TestImageRoutesFollowTheImageToolOfEachAccount(t *testing.T) {
 		t.Fatalf("gpt-image-2 opened without the image tool: %v", got)
 	}
 	a.rememberImageCatalog(3, map[string]bool{"gpt-5-3": true})
-	if got := a.NormalizeAccountModelCapabilities([]string{"gpt-5-3"}, nil, account.Credential{ID: 3}); !slices.Contains(got, "gpt-image-2") || slices.Contains(got, "gpt-image-2.5") {
+	if got := a.NormalizeAccountModelCapabilities([]string{"gpt-5-3"}, nil, account.Credential{ID: 3}); !slices.Contains(got, "gpt-image-2") || slices.Contains(got, "gpt-image-2.6") {
 		t.Fatalf("gpt-5-3 catalog image routes = %v", got)
 	}
 	// gpt-6 is preferred; auto is the fallback when gpt-6 cannot draw.
-	if pickImageModel(a.imageCandidates("gpt-image-2.5"), map[string]bool{"gpt-6": true, "auto": true}) != "gpt-6" ||
-		pickImageModel(a.imageCandidates("gpt-image-2.5"), map[string]bool{"gpt-6": false, "auto": true}) != "auto" ||
+	if pickImageModel(a.imageCandidates("gpt-image-2.6"), map[string]bool{"gpt-6": true, "auto": true}) != "gpt-6" ||
+		pickImageModel(a.imageCandidates("gpt-image-2.6"), map[string]bool{"gpt-6": false, "auto": true}) != "auto" ||
 		a.imageCandidates("gpt-6") != nil {
 		t.Fatal("conversation model preference")
 	}
 	a.UpdateConfig(Config{ImageConversationModel: "gpt-5-6"})
-	if got := a.imageCandidates("gpt-image-2.5"); len(got) != 1 || got[0] != "gpt-5-6" || a.QuotaMode("gpt-image-2.5-flare") != quotaModeImage {
+	if got := a.imageCandidates("gpt-image-2.6"); len(got) != 1 || got[0] != "gpt-5-6" || a.QuotaMode("gpt-image-2.6-flare") != quotaModeImage {
 		t.Fatalf("configured override = %v", got)
 	}
-	if len(Routes()) != 28 {
+	if len(Routes()) != 16 {
 		t.Fatalf("routes = %d", len(Routes()))
 	}
 }
@@ -903,7 +903,7 @@ func TestImageModelResolvesFromTheLiveCatalog(t *testing.T) {
 	credential := testCredential(t, a, credentials{AccessToken: "AT"})
 	credential.ID = 9
 	for range 2 {
-		model, err := a.resolveImageModel(context.Background(), credential, "gpt-image-2.5")
+		model, err := a.resolveImageModel(context.Background(), credential, "gpt-image-2.6")
 		if err != nil || model != "auto" {
 			t.Fatalf("model = %q, err = %v", model, err)
 		}

@@ -137,7 +137,7 @@ func TestMuseV2CatalogAndAliases(t *testing.T) {
 	}
 	s := NewService(models, accounts, nil, nil)
 	for alias, canonical := range map[string]string{
-		"muse-image": "muse-image", "muse-video": "muse-video", "muse-image-2": "muse-image-2.0",
+		"muse-image-2": "muse-image-2.0",
 		"muse-video-2": "muse-video-2.0", "muse-image2": "muse-image-2.0", "muse/muse-video2": "muse-video-2.0", "Muse-Video-2.0": "muse-video-2.0",
 	} {
 		routes, err := s.GetByPublicIDCandidates(ctx, alias)
@@ -152,6 +152,11 @@ func TestMuseV2CatalogAndAliases(t *testing.T) {
 			if route.UpstreamModel != canonical || route.Provider != account.ProviderMuse {
 				t.Fatalf("%s: %+v %v", alias, route, err)
 			}
+		}
+	}
+	for _, retired := range []string{"muse-image", "muse-video"} {
+		if routes, err := s.GetByPublicIDCandidates(ctx, retired); err == nil && len(routes) > 0 {
+			t.Fatalf("retired model %s still resolves: %+v", retired, routes)
 		}
 	}
 }

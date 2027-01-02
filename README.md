@@ -362,7 +362,7 @@ ChatGPT is reached through the ChatGPT Web protocol, and its usage is estimated 
 | :-- | :-- | :-- | :-- |
 | Chat models returned by the account's `/backend-api/models` (e.g. `auto`, `gpt-6`, `gpt-5-3-mini`) | Chat | Returned for the account | Chat Completions, Responses, Messages; function tools are emulated through the prompt, web search runs on ChatGPT's side |
 | `gpt-image-2` | Image, image edit | The account has `gpt-5-3` with the image tool enabled | Images Generations, Images Edits, Responses `image_generation` (optionally async) |
-| `gpt-image-2.5`, `gpt-image-2.5-flare`, `gpt-image-2.5-sunburst` | Image, image edit | The account has `gpt-6` or `auto` with the image tool enabled | Same as above; ChatGPT Web cannot pick an engine, so the three names draw the same |
+| `gpt-image-2.6`, `gpt-image-2.6-flare`, `gpt-image-2.6-sunburst` | Image, image edit | The account has `gpt-6` or `auto` with the image tool enabled | Same as above; ChatGPT Web cannot pick an engine, so the three names draw the same |
 | `chatgpt-tts` | Voice | Every account | TTS: `mp3`, `aac`, `opus`, the account's voices, Chinese supported |
 | `chatgpt-transcribe` | Voice | Every account | STT: text only, no conversation quota |
 
@@ -377,10 +377,10 @@ Adobe is a media-only Provider: image generation and editing (Nano Banana, GPT I
 | Model | Type | Gateway endpoint capabilities |
 | :-- | :-- | :-- |
 | `muse-spark` | Chat | Chat Completions, Responses, Messages; Markdown replies; arbitrary files in the last user message are attached; client tools are ignored |
-| `muse-image-2.0`, `muse-image` | Image generation and editing | Up to 10 inputs, including optional `files` (HTTPS `file_url` or Base64 `file_data`). Use `@Image1`, `@Image2`, etc. in the prompt. |
-| `muse-video-2.0`, `muse-video` | Video generation, editing and extension | 4–30 seconds (default 6), 720p, six ratios including 21:9. Up to 10 attachments including the first frame, images, clips, audio and other `files` (HTTPS `file_url`). |
+| `muse-image-2.0` | Image generation and editing | Up to 10 inputs, including optional `files` (HTTPS `file_url` or Base64 `file_data`). Use `@Image1`, `@Image2`, etc. in the prompt. |
+| `muse-video-2.0` | Video generation, editing and extension | 4–30 seconds (default 6), 720p, six ratios including 21:9. Up to 10 attachments including the first frame, images, clips, audio and other `files` (HTTPS `file_url`). |
 
-Both generations of IDs use the same web agent. The shorthand IDs `muse-image-2` and `muse-video-2` resolve to the corresponding 2.0 routes.
+The shorthand IDs `muse-image-2` and `muse-video-2` resolve to the corresponding 2.0 routes.
 
 If a video submission returns 502, 503 or 504 in protocol mode, the gateway checks the original thread. It retries submission only if the daemon explicitly returns 502 `startup_not_ready` and the thread lookup confirms 404 `not_found`. Up to four retries reuse the same account, thread and uploads. A progress message does not end the wait for the video.
 

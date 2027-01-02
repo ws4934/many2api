@@ -22,6 +22,10 @@ type ModelRepository interface {
 	GetByProviderUpstream(ctx context.Context, provider account.Provider, upstreamModel string) (model.Route, error)
 	UpsertDiscovered(ctx context.Context, provider account.Provider, upstreamModels []string) error
 	UpsertRoutes(ctx context.Context, values []model.Route) error
+	// DeleteRetiredRoutes drops managed routes that left the catalog. It only
+	// looks at the capabilities the catalog itself defines, so models found by
+	// account discovery are kept.
+	DeleteRetiredRoutes(ctx context.Context, provider account.Provider, catalog []model.Route) error
 	ReplaceProviderRoutes(ctx context.Context, provider account.Provider, values []model.Route) error
 	ReplaceAccountCapabilities(ctx context.Context, accountID uint64, upstreamModels []string, syncedAt time.Time) error
 	MarkAccountCapabilitySyncFailed(ctx context.Context, accountID uint64, attemptedAt time.Time, message string) error

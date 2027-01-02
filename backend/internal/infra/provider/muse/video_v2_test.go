@@ -13,7 +13,7 @@ import (
 
 func TestV2CatalogAndShape(t *testing.T) {
 	routes := Routes()
-	for _, id := range []string{"muse-image", "muse-image-2.0", "muse-video", "muse-video-2.0"} {
+	for _, id := range []string{"muse-image-2.0", "muse-video-2.0"} {
 		seen := map[model.Capability]bool{}
 		for _, r := range routes {
 			if r.UpstreamModel == id && r.PublicID == "muse/"+id && r.Enabled {
@@ -36,7 +36,7 @@ func TestV2CatalogAndShape(t *testing.T) {
 	}{
 		{"2560x1080", "21:9", 45, 30}, {"16:9", "16:9", 0, 6}, {"1080x1920", "9:16", 2, 4}, {"3:2", "4:3", 25, 25}, {"900x1200", "3:4", 4, 4}, {"900x900", "1:1", 30, 30},
 	} {
-		for _, id := range []string{modelVideo, modelVideo2} {
+		for _, id := range []string{modelVideo2} {
 			for _, op := range []provider.VideoOperation{provider.VideoOperationGenerate, provider.VideoOperationEdit, provider.VideoOperationExtend} {
 				got, err := registry.NormalizeVideoRequest(a.Provider(), provider.VideoRequestOptions{Operation: op, UpstreamModel: id, AspectRatio: tc.size, Duration: tc.dur})
 				if err != nil || got.Duration != tc.want || got.AspectRatio != tc.ratio || got.Resolution != "720p" {
@@ -98,7 +98,7 @@ func TestVideoDailyQuotaDoesNotBlockWeeklyUsage(t *testing.T) {
 		}
 		err := classify(w.failure(t.Context(), st, now.Add(mediaQuietPeriod), job, true))
 		var limited *videoQuotaError
-		if !errors.As(err, &limited) || provider.ErrorHTTPStatusOrZero(err) != 429 || len(limited.ExhaustedVideoModels()) != 2 {
+		if !errors.As(err, &limited) || provider.ErrorHTTPStatusOrZero(err) != 429 || len(limited.ExhaustedVideoModels()) != 1 {
 			t.Fatalf("%s: %v", text, err)
 		}
 	}

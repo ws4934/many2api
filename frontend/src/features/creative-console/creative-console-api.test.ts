@@ -157,16 +157,16 @@ describe("image generation body", () => {
       assert.deepEqual(body.input, [{ role: "user", content: [{ type: "input_text", text: "edit" }, { type: "input_image", image_url: "https://example.com/source.png" }] }]);
       return Response.json({ id: "resp_img_edit" });
     });
-    assert.equal(await submitImageJob({ apiKey: "qa", requestId: "job-1", model: "gpt-image-2.5", prompt: "edit", params: { count: 1 }, imageURLs: ["https://example.com/source.png"] }), "resp_img_edit");
+    assert.equal(await submitImageJob({ apiKey: "qa", requestId: "job-1", model: "gpt-image-2.6", prompt: "edit", params: { count: 1 }, imageURLs: ["https://example.com/source.png"] }), "resp_img_edit");
   });
   it("sends size and quality on basic routes, defaulting both to auto", () => {
     assert.deepEqual(
-      imageGenerationBody({ basicProtocol: true, model: "gpt-image-2.5", prompt: "cat", params: { count: 2, size: "1536x1024", quality: "high", aspectRatio: "16:9" } }),
-      { model: "gpt-image-2.5", prompt: "cat", n: 2, size: "1536x1024", quality: "high", output_format: "png", response_format: "url" },
+      imageGenerationBody({ basicProtocol: true, model: "gpt-image-2.6", prompt: "cat", params: { count: 2, size: "1536x1024", quality: "high", aspectRatio: "16:9" } }),
+      { model: "gpt-image-2.6", prompt: "cat", n: 2, size: "1536x1024", quality: "high", output_format: "png", response_format: "url" },
     );
     assert.deepEqual(
-      imageGenerationBody({ basicProtocol: true, model: "gpt-image-2.5", prompt: "cat", params: { count: 1 } }),
-      { model: "gpt-image-2.5", prompt: "cat", n: 1, size: "auto", quality: "auto", output_format: "png", response_format: "url" },
+      imageGenerationBody({ basicProtocol: true, model: "gpt-image-2.6", prompt: "cat", params: { count: 1 } }),
+      { model: "gpt-image-2.6", prompt: "cat", n: 1, size: "auto", quality: "auto", output_format: "png", response_format: "url" },
     );
   });
 

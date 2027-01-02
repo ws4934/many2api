@@ -44,7 +44,7 @@ describe("image history", () => {
     const storage = memoryStorage();
     storage.setItem(historyStorageKey("image", "k"), JSON.stringify([
       { id: "old", createdAt: 1, prompt: "dog", model: "grok-imagine-image", params: { count: 1, aspectRatio: "16:9", resolution: "2k" }, status: "failed", images: [], error: { message: "上游服务暂不可用", code: "upstream_unavailable", requestId: "req_1" } },
-      { id: "new", createdAt: 2, prompt: "cat", model: "gpt-image-2.5", basicProtocol: true, params: { count: 2, size: "1024x1024", quality: "high" }, status: "generating", images: [] },
+      { id: "new", createdAt: 2, prompt: "cat", model: "gpt-image-2.6", basicProtocol: true, params: { count: 2, size: "1024x1024", quality: "high" }, status: "generating", images: [] },
       { id: "zero", createdAt: 3, prompt: "x", model: "m", params: { count: 0 }, status: "completed", images: [] },
       { id: "status", createdAt: 3, prompt: "x", model: "m", params: { count: 1 }, status: "queued", images: [] },
       { id: "time", prompt: "x", model: "m", params: { count: 1 }, status: "completed", images: [] },
@@ -68,7 +68,7 @@ describe("image history", () => {
   it("keeps polling generations that run as durable jobs", () => {
     const storage = memoryStorage();
     storage.setItem(historyStorageKey("image", "k"), JSON.stringify([
-      { id: "job", createdAt: 1, prompt: "fox", model: "gpt-image-2.5", basicProtocol: true, params: { count: 2 }, status: "generating", images: [], jobIds: ["resp_img_a", "", 7, "resp_img_b"] },
+      { id: "job", createdAt: 1, prompt: "fox", model: "gpt-image-2.6", basicProtocol: true, params: { count: 2 }, status: "generating", images: [], jobIds: ["resp_img_a", "", 7, "resp_img_b"] },
     ]));
     const [record] = loadImageHistory("k", storage);
     assert.equal(record?.status, "generating");

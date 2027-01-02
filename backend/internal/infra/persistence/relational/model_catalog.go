@@ -98,7 +98,7 @@ func discoveredRouteDefaults(provider account.Provider, upstreamModel string) (s
 		return upstreamModel, model.CapabilityResponses
 	case account.ProviderChatGPT:
 		// The image routes come from the ChatGPT catalog; discovery only sees
-		// their upstream IDs (gpt-image-2, gpt-image-2.5*, codex-gpt-image-*)
+		// their upstream IDs (gpt-image-2, gpt-image-2.6*, codex-gpt-image-*)
 		// through the account capability overlay and must never turn them into
 		// chat routes.
 		switch {
@@ -227,6 +227,29 @@ func inferLegacyCatalogNames(tx *gorm.DB, rows []modelRouteModel, catalog []mode
 		}
 	}
 	return nil
+}
+
+func (r *ModelRepository) DeleteRetiredRoutes(ctx context.Context, provider account.Provider, catalog []model.Route) error {
+	current := make(map[model.Capability][]string)
+	for _, value := range catalog {
+		current[value.Capability] = append(current[value.Capability], value.UpstreamModel)
+	}
+	var deleted int64
+	err := r.db.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for capability, upstream := range current {
+			result := tx.Where("provider = ? AND origin <> ? AND capability = ? AND upstream_model NOT IN ?", provider, model.OriginManual, capability, upstream).
+				Delete(&modelRouteModel{})
+			if result.Error != nil {
+				return result.Error
+			}
+			deleted += result.RowsAffected
+		}
+		return nil
+	})
+	if err == nil && deleted > 0 {
+		r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: repository.InvalidationRouteChanged, Provider: provider})
+	}
+	return err
 }
 
 func (r *ModelRepository) ReplaceProviderRoutes(ctx context.Context, provider account.Provider, values []model.Route) error {

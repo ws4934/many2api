@@ -120,10 +120,10 @@ Provider 的能力由 `Definition` 声明，再由可选接口实现：对话、
    - **sub2api / CPA**：直接上传 sub2api 导出的账号文件（只取其中的 OpenAI OAuth 账号，其他平台跳过），或 CLIProxyAPI 的 `codex-*.json` 凭据文件（可多选）。这些 token 由 Codex CLI 的 OAuth 客户端签发，账号同样走 ChatGPT 网页接口。refresh token 只交回签发它的客户端续期：客户端以 access token 的 `client_id`（或 ID token 的 `aud`）为准，文件里写的标记与之不符时以 token 为准；读不到时按这两个工具的默认值视为 Codex 客户端。CPA 文件夹里其他服务（Claude、Gemini、Kimi 等）的文件和没有 token 的记录会被跳过。
    - **同一份凭据不要两处同时使用**：refresh token 每次续期都会换新、旧的立即失效。在本服务续期后，留在 sub2api 或 CPA 里的那份就不能再续期了，反之亦然。
 2. **设置**（设置 → ChatGPT）：
-   - **图片会话模型**：留空即可。留空时按账号自动选择 ChatGPT 会话模型：`gpt-image-2` 用 `gpt-5-3`；`gpt-image-2.5` 系列优先用 `gpt-6`，不可用时用 `auto`。只有在 `/backend-api/models` 里开启了生图工具（`image_gen_tool_enabled`）的模型才会被选用。填写后 Web 位图生成改用该模型。静态 SVG 走文字模型，Codex 走原生 Images API。
+   - **图片会话模型**：留空即可。留空时按账号自动选择 ChatGPT 会话模型：`gpt-image-2` 用 `gpt-5-3`；`gpt-image-2.6` 系列优先用 `gpt-6`，不可用时用 `auto`。只有在 `/backend-api/models` 里开启了生图工具（`image_gen_tool_enabled`）的模型才会被选用。填写后 Web 位图生成改用该模型。静态 SVG 走文字模型，Codex 走原生 Images API。
    - **输出上限**：默认 16,384。
    - **单图 Token**：默认 256。
-   - **默认图片模型**：Responses 图片工具没写模型时使用，留空为 `gpt-image-2.5`。
+   - **默认图片模型**：Responses 图片工具没写模型时使用，留空为 `gpt-image-2.6`。
    - **Cloudflare Clearance**：默认关闭。
 3. **模型**：账号同步后，聊天路由来自 ChatGPT 的 `/backend-api/models`。Web 图片路由由网关注册，`gpt-image-2` 需要有图片工具的 `gpt-5-3`，2.5 和 2.6 系列优先使用 `gpt-6`，其次使用 `auto`。Web 的 Flare 和 Sunburst 为兼容别名，不能指定上游引擎。各模型的输入限制、GIF 和原生 Codex 支持见[模型能力表](./MODEL_CAPABILITIES.md)。
 4. **价格**（模型页 → 设置价格）：ChatGPT 没有官方价。未设置价格时按 0 计费，模型页会标"未定价"。
@@ -229,14 +229,14 @@ agent 客户端每一步都带上完整历史。网关不再每次都把整份�
 - **参数**：支持 `background`（含 `transparent`）和 `output_format`（`jpg` 按 `jpeg`）。透明背景与 jpeg 同时给出时输出 jpeg、放弃透明。
 - **透明背景**：网页端没有背景字段，网关在提示词里要求透明，出图后逐像素检查。图里没有透明像素（常见于满画面的场景）时返回 502 `media_postprocessing_failed`，消息写明原因；这张图已在 ChatGPT 生成，次数照样消耗。场景图请用 `background: "auto"`。
 - **参数适配**：为其他接口写的参数不报错：`aspect_ratio` 配合 `resolution` 换成 `size`（如 16:9 + 2k → `2048x1152`，只给比例时按 1k），`size` 写成比例时按 `aspect_ratio` 处理，超出 256–4096 的尺寸按比例缩放到范围内；`quality` 的 `hd` / `standard` 对应 `high` / `medium`，`1k` / `2k` 等档位按分辨率处理；认不出的值忽略。`n` 超出 1–10 时取最近的值（流式固定为 1），`partial_images` 限在 0–3、只在流式时生效；编辑的输入图超过 8 张、蒙版超过 1 张时保留前面的；`storage_options` 等用不到的字段忽略。仍会拒绝的只有做不到的请求（没有输入图的编辑、Provider 不支持的蒙版或流式、`response_format` 写错），被拒绝的路由会换同名的其他 Provider 路由。
-- **同名模型**：Adobe 也有 `gpt-image-2`、`gpt-image-2.5-flare`、`gpt-image-2.5-sunburst`；两边都有账号时同名请求可能落到任一方，用 `chatgpt/` 前缀可以固定走 ChatGPT。
+- **同名模型**：Adobe 也有 `gpt-image-2`；两边都有账号时同名请求可能落到任一方，用 `chatgpt/` 前缀可以固定走 ChatGPT。
 - **尺寸**：网页端不理会请求里的尺寸字段。网关把尺寸和横竖比例写进提示词，所以画面形状会按请求生成。像素面积固定在约 157 万，例如请求 `1024x1024` 会返回约 `1254x1254`。网关不在本地缩放。
 - **多张（`n` 为 2–10）**：同一会话请求多张独立图片，按生成顺序合并、去重并保存。上游可能少出图，按实际交付数量结算，不会为已接受的批次补发请求。静态 SVG 逐张处理，Images API 流式请求仅一张。
 - **可恢复批次**：`POST /v1/responses` 中的 `image_generation` 工具可传 `n`。批次共用任务 ID，逐张记录归档进度；恢复时继续下载，不重复提交。标准响应逐张返回 `image_generation_call`；轻量状态查询返回 `asset_ids` 和兼容字段 `asset_id`。
 
 ### Codex 生图
 
-- **模型**：`codex-gpt-image-2`、`codex-gpt-image-2.5`、`codex-gpt-image-2.5-flare`、`codex-gpt-image-2.5-sunburst`、`codex-gpt-image-2.6-flare`、`codex-gpt-image-2.6-sunburst`，各有生图和编辑两条。请求走 Codex 后端的 Images API（`chatgpt.com/backend-api/codex/images/generations`、`/images/edits`），上游模型名是去掉 `codex-` 前缀后的名字，计费也按它。
+- **模型**：`codex-gpt-image-2`、`codex-gpt-image-2.6-flare`、`codex-gpt-image-2.6-sunburst`，各有生图和编辑两条。请求走 Codex 后端的 Images API（`chatgpt.com/backend-api/codex/images/generations`、`/images/edits`），上游模型名是去掉 `codex-` 前缀后的名字，计费也按它。
 - **账号**：只调度到 Plus、Pro、Team、Business、Enterprise、Edu 套餐的账号，Free 账号会被上游拒绝（403）。优先使用 access token 绑定的工作区，缺失时读取匹配的 ID token 或已确认的工作区。导入多工作区账号时按工作区 ID 匹配账号目录，不用个人默认套餐覆盖 Team，也不会因同一用户拥有其他付费工作区就给个人账号分配付费路由。升级后同步账号额度和模型以刷新调度信息。凭据类型不限，浏览器 OAuth 登录的 Platform 账号也可以。
 - **额度**：不占网页的"生图"次数，按 Codex 的 5 小时和每周用量计算（百分比），不把一张图片折算成一个百分点。账号页显示为一格"Codex"，悬停可看两个窗口；两者中剩余较少的那个决定账号能否接 Codex 生图请求，用满后等到重置。
   - Codex 用量读取失败（网络、5xx、429）时，本次额度同步整体失败、保留原有窗口，稍后重试；Codex 拒绝该账号（其他 4xx）或返回的套餐已不是付费版时，账号不再接 Codex 生图请求，直到下次同步。
@@ -445,10 +445,10 @@ Compose 已将后端和 `muse-browser` 加入专用的 `muse` 网络，服务名
 | 模型 | 类型 | 说明 |
 |---|---|---|
 | `muse-spark` | 对话 | 纯协议读取历史中的回复，浏览器模式将网页转回 Markdown（代码块、粗体、表格、列表） |
-| `muse-image-2.0`、`muse-image` | 图像生成 + 编辑 | 可附加文件。浏览器模式下聊天里只显示缩略图时，优先从该结果的查看器取原图；取不到则返回预览图并记录警告 |
-| `muse-video-2.0`、`muse-video` | 视频生成、编辑、续拍 | 发送提示词后记下对话路径，重启后重新打开该对话等结果，不重复发送。浏览器模式下聊天里只有封面时，打开对应的视频查看器取回成片 |
+| `muse-image-2.0` | 图像生成 + 编辑 | 可附加文件。浏览器模式下聊天里只显示缩略图时，优先从该结果的查看器取原图；取不到则返回预览图并记录警告 |
+| `muse-video-2.0` | 视频生成、编辑、续拍 | 发送提示词后记下对话路径，重启后重新打开该对话等结果，不重复发送。浏览器模式下聊天里只有封面时，打开对应的视频查看器取回成片 |
 
-新旧 ID 都使用当前选择的 Muse 模式，不能通过旧 ID 锁定旧版模型。网关启动时同步新路由；可分别启用和定价，未设价按 0 计费。`muse-image-2`、`muse-image2` 与 `muse-video-2`、`muse-video2` 是对应 2.0 路由的请求别名，已有自定义名称优先。
+网关启动时同步路由；可分别启用和定价，未设价按 0 计费。`muse-image-2`、`muse-image2` 与 `muse-video-2`、`muse-video2` 是对应 2.0 路由的请求别名，已有自定义名称优先。
 
 浏览器模式下，图片和视频遇到明确的媒体服务过载时，图片接口返回 503，视频任务失败时返回 `service_unavailable`。如果上游明确说明没有产出，回复稳定 15 秒后会继续观察 20 秒，期间附件到达就直接取回。只有剩余生成时间至少 3 分钟才在同一账号重试一次；视频还须已记录本次对话。恢复任务、提交结果不确定、政策拒绝和额度不足都不会触发这次重试。
 

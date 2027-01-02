@@ -60,9 +60,9 @@ func (r *AccountRepository) MuseMediaUsage(ctx context.Context, ids []uint64, no
 		stats := out[row.AccountID]
 		var slot **account.ModelQuotaBlock
 		switch row.UpstreamModel {
-		case account.MuseImage, account.MuseImage2:
+		case account.MuseImage2:
 			slot = &stats.ImageCooldown
-		case account.MuseVideo, account.MuseVideo2:
+		case account.MuseVideo2:
 			slot = &stats.VideoCooldown
 		default:
 			continue
@@ -80,7 +80,7 @@ func (r *AccountRepository) museRoutingCounts(ctx context.Context, source accoun
 		return nil, nil
 	}
 	switch model {
-	case account.MuseVideo, account.MuseVideo2, account.MuseImage, account.MuseImage2:
+	case account.MuseVideo2, account.MuseImage2:
 		// An account that keeps failing must not look like the least used one.
 		return r.museCounts(ctx, nil, time.Now().UTC(), true)
 	}
@@ -88,9 +88,9 @@ func (r *AccountRepository) museRoutingCounts(ctx context.Context, source accoun
 }
 
 // Resolve the next probe from this account's actual deliveries, not a
-// presumed universal daily cap. Update both generations in one transaction.
+// presumed universal daily cap. Update the block in one transaction.
 func (r *AccountRepository) BlockMuseMedia(ctx context.Context, id uint64, reason string, now time.Time) (time.Time, error) {
-	models := []string{account.MuseImage, account.MuseImage2}
+	models := []string{account.MuseImage2}
 	ops := []audit.Operation{audit.OperationImage, audit.OperationImageEdit}
 	window := 24 * time.Hour
 	switch reason {
@@ -98,7 +98,7 @@ func (r *AccountRepository) BlockMuseMedia(ctx context.Context, id uint64, reaso
 		if reason == account.MuseVideoWeekLimit {
 			window = account.MuseWeek
 		}
-		models = []string{account.MuseVideo, account.MuseVideo2}
+		models = []string{account.MuseVideo2}
 		ops = []audit.Operation{audit.OperationVideo}
 	case account.MuseImageLimit:
 	default:

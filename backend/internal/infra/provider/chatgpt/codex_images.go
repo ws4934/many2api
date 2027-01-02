@@ -17,7 +17,7 @@ import (
 // Codex image routes draw through the Codex backend's Images API
 // (chatgpt.com/backend-api/codex/images), which paid plans may use with any
 // ChatGPT login. Each route names the Images API model after its prefix.
-var codexImageModels = []string{"codex-gpt-image-2", "codex-gpt-image-2.5", "codex-gpt-image-2.5-flare", "codex-gpt-image-2.5-sunburst", "codex-gpt-image-2.6-flare", "codex-gpt-image-2.6-sunburst"}
+var codexImageModels = []string{"codex-gpt-image-2", "codex-gpt-image-2.6-flare", "codex-gpt-image-2.6-sunburst"}
 
 const codexImagePrefix = "codex-"
 

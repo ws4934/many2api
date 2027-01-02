@@ -343,6 +343,9 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (_ *Applic
 	if err := modelRepo.UpsertRoutes(ctx, chatgpt.Routes()); err != nil {
 		return nil, fmt.Errorf("初始化 ChatGPT 图片模型: %w", err)
 	}
+	if err := modelRepo.DeleteRetiredRoutes(ctx, account.ProviderChatGPT, chatgpt.Routes()); err != nil {
+		return nil, fmt.Errorf("清理已移除的 ChatGPT 模型: %w", err)
+	}
 	// Adobe 的路由跟随手写目录（adobe.Routes）：表外模型的路由删除。对账失败（例如
 	// 管理员占用了某个模型名）不影响启动，只记日志。
 	if err := modelRepo.ReplaceProviderRoutes(ctx, account.ProviderAdobe, adobe.Routes()); err != nil {

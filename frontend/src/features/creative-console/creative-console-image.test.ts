@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { imageFormats, imageGenerationParams, imageGenerationPolicy, imageReferencePolicy, parseImageReferenceURLs, usesImageJobs } from "./creative-console-image.ts";
+import { basicImageQualities, imageFormats, imageGenerationParams, imageGenerationPolicy, imageReferencePolicy, parseImageReferenceURLs, usesImageJobs } from "./creative-console-image.ts";
 
 describe("creative image controls and effective request parameters", () => {
   const web20 = { provider: "grok_web", upstreamModel: "grok-imagine-image-2.0" };
@@ -50,14 +50,23 @@ describe("creative image controls and effective request parameters", () => {
     assert.deepEqual(imageGenerationParams(policy, requested), { count: 2, aspectRatio: "16:9" });
   });
 
+  it("offers xhigh and max only when every target is a native 2.6 engine", () => {
+    const codex = { provider: "chatgpt", upstreamModel: "chatgpt/codex-gpt-image-2.6-flare" };
+    const web = { provider: "chatgpt", upstreamModel: "gpt-image-2.6-flare" };
+    assert.deepEqual(basicImageQualities([codex]), ["auto", "low", "medium", "high", "xhigh", "max"]);
+    for (const routes of [[], [web], [codex, web], [{ ...codex, upstreamModel: "codex-gpt-image-2" }]]) {
+      assert.deepEqual(basicImageQualities(routes), ["auto", "low", "medium", "high"]);
+    }
+  });
+
   it("retains the basic API size/quality contract", () => {
-    const policy = imageGenerationPolicy([{ provider: "chatgpt", upstreamModel: "gpt-image-2.5" }]);
+    const policy = imageGenerationPolicy([{ provider: "chatgpt", upstreamModel: "gpt-image-2.6" }]);
     assert.deepEqual(imageGenerationParams(policy, { ...requested, size: "1536x1024", quality: "high" }), { count: 2, size: "1536x1024", quality: "high" });
     assert.deepEqual(imageGenerationParams(policy, { count: 1 }), { count: 1, size: "auto", quality: "auto" });
   });
 
   it("does not promise pixel size or quality across mixed Grok/basic targets", () => {
-    const basic = { provider: "chatgpt", upstreamModel: "gpt-image-2.5" };
+    const basic = { provider: "chatgpt", upstreamModel: "gpt-image-2.6" };
     const policy = imageGenerationPolicy([basic, web20]);
     assert.deepEqual(policy, imageGenerationPolicy([web20, basic]));
     assert.deepEqual(imageGenerationParams(policy, { ...requested, size: "1536x1024" }), { count: 2 });
@@ -107,7 +116,7 @@ describe("image route protocol", () => {
 
 describe("image output controls", () => {
   it("restricts vector and animation controls to supported targets", () => {
-    const web = { provider: "chatgpt", upstreamModel: "chatgpt/gpt-image-2.5" };
+    const web = { provider: "chatgpt", upstreamModel: "chatgpt/gpt-image-2.6" };
     const native = { ...web, upstreamModel: "chatgpt/codex-gpt-image-2.6-flare" };
     assert.deepEqual(imageFormats([web], false), ["png", "jpeg", "webp", "gif", "svg"]);
     assert.deepEqual(imageFormats([web], true), ["png", "jpeg", "webp", "gif"]);

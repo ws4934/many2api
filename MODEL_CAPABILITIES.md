@@ -136,16 +136,10 @@ Build 从上游 `/v1/models` 同步模型。以下条目是代码的已知模型
 | 模型 | 实际通路／引擎 | 编辑输入图上限 | API 目标输出 `n` | 蒙版／可恢复任务 | 账号条件 |
 |---|---|---:|---|---|---|
 | `gpt-image-2` | Web 对话模型 `gpt-5-3` 的图片工具 | 8 | 1–10；同一会话请求多图 | 支持蒙版；可恢复任务 | 账号目录中该对话模型启用生图工具 |
-| `gpt-image-2.5` | Web `gpt-6`，其次 `auto` | 8 | 同上 | 同上 | 账号有可用的图片工具 |
-| `gpt-image-2.5-flare` | 与 Web `gpt-image-2.5` 同一通路 | 8 | 同上 | 同上 | 兼容别名，不能强制 Flare 引擎 |
-| `gpt-image-2.5-sunburst` | 与 Web `gpt-image-2.5` 同一通路 | 8 | 同上 | 同上 | 兼容别名，不能强制 Sunburst 引擎 |
 | `gpt-image-2.6` | Web `gpt-6`，其次 `auto` | 8 | 1–10；同一会话请求多图 | 静态图支持蒙版；可恢复任务 | 账号有可用的图片工具；GIF 见下文 |
 | `gpt-image-2.6-flare` | 与 Web `gpt-image-2.6` 同一通路 | 8 | 同上 | 同上 | 兼容别名，不能强制 Flare 引擎 |
 | `gpt-image-2.6-sunburst` | 与 Web `gpt-image-2.6` 同一通路 | 8 | 同上 | 同上 | 兼容别名，不能强制 Sunburst 引擎 |
 | `codex-gpt-image-2` | Codex Images API：`gpt-image-2` | 8 | 1–10；原生批量优先 | 支持蒙版；无可恢复上游任务 | 付费套餐 |
-| `codex-gpt-image-2.5` | Codex Images API：`gpt-image-2.5` | 8 | 同上 | 同上 | 付费套餐 |
-| `codex-gpt-image-2.5-flare` | Codex Images API：`gpt-image-2.5-flare` | 8 | 同上 | 同上 | 付费套餐 |
-| `codex-gpt-image-2.5-sunburst` | Codex Images API：`gpt-image-2.5-sunburst` | 8 | 同上 | 同上 | 付费套餐 |
 | `codex-gpt-image-2.6-flare` | Codex Images API：`gpt-image-2.6-flare` | 8 | 1–10；原生批量优先 | 静态图支持蒙版；无可恢复上游任务 | 付费套餐；GIF 还需上游开放权限 |
 | `codex-gpt-image-2.6-sunburst` | Codex Images API：`gpt-image-2.6-sunburst` | 8 | 同上 | 同上 | 同上 |
 
@@ -156,7 +150,7 @@ Build 从上游 `/v1/models` 同步模型。以下条目是代码的已知模型
 - 超过 8 张保留前 8 张；**有蒙版时只能有 1 张输入图**。蒙版不是第 2 张参考图。
 - 静态图支持网关 SSE，但当前实现不提供真正的中间预览图，`partial_images` 不代表能获得逐步画面。
 - 静态图 `size` 的参数适配范围为每边 256–4096；也可由 `aspect_ratio` 和分辨率档位转换。Web 通路把形状／尺寸写入提示词，不能保证像素严格一致；Codex 通路发送 Images API 参数。
-- 静态图质量支持 auto／low／medium／high；输出格式 PNG／JPEG／WebP；支持透明背景请求，但 JPEG 不能保存透明通道。透明结果还会经过本地检查／处理。
+- 静态图质量支持 auto／low／medium／high；Codex 2.6 另支持 xhigh／max，其余图片模型收到这两档按 high 处理；输出格式 PNG／JPEG／WebP；支持透明背景请求，但 JPEG 不能保存透明通道。透明结果还会经过本地检查／处理。
 - Codex 付费套餐名单：Plus、Pro、Team、Business、Enterprise、Edu。Codex 路由都不接可恢复的异步图片任务。
 - `provider.chatgpt.imageConversationModel` 配置可覆盖 Web 图片路由选用的对话模型。
 
@@ -168,7 +162,7 @@ Build 从上游 `/v1/models` 同步模型。以下条目是代码的已知模型
 
 - Images 生成、编辑接口接受 `output_format: "gif"`；Web 还支持 Responses `image_generation` 工具及后台图片任务。Codex 继续使用 Images API，不接可恢复任务。
 - Codex 2.6 的 `frame_count` 为 2–16，`frame_duration_ms` 至少 20 ms；省略时使用上游默认值（9 帧、200 ms/帧）。Web 将明确提供的帧数、间隔作为提示，不套用这些数值限制，实际结果由图片工具决定。
-- Web 不按 2／2.5／2.6 兼容别名限制 GIF 请求；是否能生成取决于账号实际使用的图片工具。Codex 的 GIF 模型限制保持为原生 2.6 Flare／Sunburst。
+- Web 不按 2／2.6 兼容别名限制 GIF 请求；是否能生成取决于账号实际使用的图片工具。Codex 的 GIF 模型限制保持为原生 2.6 Flare／Sunburst。
 - `complexity` 接受 low／medium／high：Codex 直接透传，Web 作为规划复杂度提示，不改变 `quality`。
 - GIF 不支持 `stream: true`、非零 `partial_images`、蒙版、`output_compression` 或透明背景请求。Codex GIF 尺寸为 auto 或每边为 16 倍数的正整数；Web 沿用尺寸／比例适配后写入提示词，例如 `16:9`。
 - 原始 GIF 字节直接归档并以 `image/gif` 返回，保留所有帧、延迟、循环与 disposal 信息；不会放大、重新编码成静态图，也不会把返回的 PNG 冒充 GIF。
@@ -217,7 +211,7 @@ Build 从上游 `/v1/models` 同步模型。以下条目是代码的已知模型
 
 | 模型 | 能力 | 编辑输入图上限 | API 目标输出 `n` | 比例／尺寸 | 流式／蒙版 |
 |---|---|---:|---|---|---|
-| `muse-image-2.0`、`muse-image` | 生成＋编辑 | 10 | 1–10；每次请求 1 张，网关拆分 | 通过提示词表达比例、size、resolution；不承诺固定像素 | 均不支持 |
+| `muse-image-2.0` | 生成＋编辑 | 10 | 1–10；每次请求 1 张，网关拆分 | 通过提示词表达比例、size、resolution；不承诺固定像素 | 均不支持 |
 
 纯图片输入超过 10 张保留前 10 张。图片生成和编辑可通过 JSON `files` 附加任意文件（`file_url` 或 `file_data`），与图片合计超过 10 个时报错。历史运行记录有约 1600 像素宽的 WebP 成品，不能据此把任意 `size` 参数当成硬尺寸保证。
 
@@ -235,7 +229,7 @@ Build 从上游 `/v1/models` 同步模型。以下条目是代码的已知模型
 | Web：`grok-imagine-video` | 1–15；默认 8；有参考图最多 10 | 480p／720p；默认 720p | 首帧 1；无尾帧、关键帧 | 参考图 ≤7，可与首帧同用，图片合计最多 8；不收参考视频 | 均不支持 |
 | Console：`grok-imagine-video` | 文生／首帧模式 1–15；参考图模式 1–10；默认 8 | 480p／720p；默认 720p | 首帧 1；无尾帧、关键帧 | 参考图 ≤7；不能与首帧同用；不收参考视频 | 编辑支持；延长 2–10，默认 6 |
 | Console：`grok-imagine-video-1.5` | 1–15；默认 8 | 480p／720p；纯文本或仅首帧可 1080p | 首帧 1、尾帧 1、内部关键帧 ≤4 | 参考图 ≤14，可叠加首尾帧／关键帧，图片合计最多 20；不收参考视频 | 均不支持 |
-| Muse：`muse-video-2.0`、`muse-video` | 请求对齐到 4–30；默认 6；实际由 agent 决定 | 按 720p 处理 | 显式首帧 1；无尾帧、关键帧 | 首帧、参考图、视频、音频与文件合计 ≤10 | 编辑、延长均支持 |
+| Muse：`muse-video-2.0` | 请求对齐到 4–30；默认 6；实际由 agent 决定 | 按 720p 处理 | 显式首帧 1；无尾帧、关键帧 | 首帧、参考图、视频、音频与文件合计 ≤10 | 编辑、延长均支持 |
 
 共同与例外规则：
 

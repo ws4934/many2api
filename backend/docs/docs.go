@@ -590,7 +590,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "ChatGPT 账号的模型：文本模型来自账号模型同步（如 auto、gpt-6、gpt-6-mini、gpt-5-3-mini）；图片模型 gpt-image-2、gpt-image-2.5、gpt-image-2.5-flare、gpt-image-2.5-sunburst；语音模型 chatgpt-tts、chatgpt-transcribe。",
+                "description": "ChatGPT 账号的模型：文本模型来自账号模型同步（如 auto、gpt-6、gpt-6-mini、gpt-5-3-mini）；图片模型 gpt-image-2、gpt-image-2.6、gpt-image-2.6-flare、gpt-image-2.6-sunburst；语音模型 chatgpt-tts、chatgpt-transcribe。",
                 "produces": [
                     "application/json"
                 ],

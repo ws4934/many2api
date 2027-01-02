@@ -44,7 +44,7 @@ func TestCodexImageGenerationAndEdit(t *testing.T) {
 	credential.TeamID = "workspace-1"
 	ctx := context.Background()
 
-	response, err := a.GenerateImage(ctx, provider.ImageGenerationRequest{Credential: credential, Model: "codex-gpt-image-2.5", Prompt: "a fox", Size: "1024x1024", Quality: "high", Background: "opaque"})
+	response, err := a.GenerateImage(ctx, provider.ImageGenerationRequest{Credential: credential, Model: "codex-gpt-image-2.6-flare", Prompt: "a fox", Size: "1024x1024", Quality: "max", Background: "opaque"})
 	if err != nil || response.StatusCode != http.StatusOK || response.QuotaUnits != 1 || assets.saved != 1 {
 		t.Fatalf("generation = %+v, %v", response, err)
 	}
@@ -53,7 +53,7 @@ func TestCodexImageGenerationAndEdit(t *testing.T) {
 	}
 	r, body := requests[0], bodies[0]
 	if r.URL.Path != "/backend-api/codex/images/generations" || r.Header.Get("Authorization") != "Bearer AT" || r.Header.Get("Chatgpt-Account-Id") != "workspace-1" || r.Header.Get("Originator") != codexOriginator ||
-		body["model"] != "gpt-image-2.5" || body["prompt"] != "a fox" || body["size"] != "1024x1024" || body["quality"] != "high" || body["background"] != "opaque" || body["n"] != float64(1) {
+		body["model"] != "gpt-image-2.6-flare" || body["prompt"] != "a fox" || body["size"] != "1024x1024" || body["quality"] != "max" || body["background"] != "opaque" || body["n"] != float64(1) {
 		t.Fatalf("generation request %s %v %v", r.URL.Path, r.Header, body)
 	}
 
@@ -106,14 +106,28 @@ func TestCodexQuotaWindows(t *testing.T) {
 	}
 }
 
+func TestImageQualityFollowsTheEngine(t *testing.T) {
+	for _, tc := range []struct{ model, quality, want string }{
+		{"codex-gpt-image-2.6-flare", "xhigh", "xhigh"},
+		{"codex-gpt-image-2.6-sunburst", " MAX ", "max"},
+		{"codex-gpt-image-2", "max", "high"},
+		{"gpt-image-2.6-sunburst", "xhigh", "high"},
+		{"codex-gpt-image-2.6-flare", "high", "high"},
+	} {
+		if got := (imageJob{model: tc.model, quality: tc.quality}).adapted().quality; got != tc.want {
+			t.Errorf("%s %q = %q, want %q", tc.model, tc.quality, got, tc.want)
+		}
+	}
+}
+
 func TestCodexImageRoutes(t *testing.T) {
 	a := NewAdapter(Config{}, nil, nil, nil)
 	free := a.NormalizeAccountModelCapabilities([]string{"auto"}, nil, account.Credential{ID: 1, Plan: "free"})
 	plus := a.NormalizeAccountModelCapabilities([]string{"auto"}, nil, account.Credential{ID: 2, Plan: "plus"})
-	if slices.ContainsFunc(free, func(m string) bool { return strings.HasPrefix(m, codexImagePrefix) }) || !slices.Contains(plus, "codex-gpt-image-2.5-flare") {
+	if slices.ContainsFunc(free, func(m string) bool { return strings.HasPrefix(m, codexImagePrefix) }) || !slices.Contains(plus, "codex-gpt-image-2.6-flare") {
 		t.Fatalf("free = %v, plus = %v", free, plus)
 	}
-	if a.QuotaMode("codex-gpt-image-2") != quotaModeCodex || a.PricingModel("codex-gpt-image-2.5") != "gpt-image-2.5" || a.PricingModel("gpt-image-2") != "gpt-image-2" {
+	if a.QuotaMode("codex-gpt-image-2") != quotaModeCodex || a.PricingModel("codex-gpt-image-2.6-flare") != "gpt-image-2.6-flare" || a.PricingModel("gpt-image-2") != "gpt-image-2" {
 		t.Fatal("Codex image quota mode or pricing model")
 	}
 	if _, err := a.SubmitImage(context.Background(), provider.ImageJobRequest{Model: "codex-gpt-image-2", Prompt: "x"}, func(provider.ImageCheckpoint) error { return nil }); err == nil {

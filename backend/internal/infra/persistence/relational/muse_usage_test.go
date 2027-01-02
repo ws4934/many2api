@@ -57,11 +57,11 @@ func TestMuseRoutingBalancesAndScopedCooldown(t *testing.T) {
 		t.Fatalf("stats %+v, %v", u, err)
 	}
 	var blocks []accountModelQuotaBlockModel
-	if err := db.db.Where("account_id = ?", c.ID).Find(&blocks).Error; err != nil || len(blocks) != 2 {
+	if err := db.db.Where("account_id = ?", c.ID).Find(&blocks).Error; err != nil || len(blocks) != 1 {
 		t.Fatalf("blocks: %+v %v", blocks, err)
 	}
 	for _, b := range blocks {
-		if b.UpstreamModel != account.MuseVideo && b.UpstreamModel != account.MuseVideo2 {
+		if b.UpstreamModel != account.MuseVideo2 {
 			t.Fatal(b)
 		}
 	}

@@ -434,7 +434,7 @@ func TestDrawImage(t *testing.T) {
 		return mediaFile{Data: []byte("RIFF....WEBP"), MIME: "image/webp"}, nil
 	}}
 	adapter, credential, _ := newTestAdapter(t, fake)
-	response, err := adapter.GenerateImage(context.Background(), provider.ImageGenerationRequest{Credential: credential, Model: modelImage, Prompt: "a boat", Size: "1792x1008", ResponseFormat: "url"})
+	response, err := adapter.GenerateImage(context.Background(), provider.ImageGenerationRequest{Credential: credential, Model: modelImage2, Prompt: "a boat", Size: "1792x1008", ResponseFormat: "url"})
 	if err != nil {
 		t.Fatal(err)
 	}
