@@ -220,7 +220,7 @@ func TestOmniMailICloudPicksUnusedAlias(t *testing.T) {
 	}
 }
 
-func TestICloudUsesLocalInventoryAndRetriesTimeout(t *testing.T) {
+func TestICloudUsesLocalInventoryAndWaitsForSlowList(t *testing.T) {
 	var lists, accounts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -229,20 +229,15 @@ func TestICloudUsesLocalInventoryAndRetriesTimeout(t *testing.T) {
 		case "/api/icloud/accounts":
 			accounts.Add(1)
 		case "/api/icloud/aliases":
-			if lists.Add(1) == 1 {
-				select {
-				case <-r.Context().Done():
-				case <-time.After(3 * time.Second):
-				}
-				return
-			}
+			lists.Add(1)
+			time.Sleep(900 * time.Millisecond) // beyond the normal client timeout below
 			_, _ = w.Write([]byte(`{"aliases":[{"email":"one@icloud.com","active":true},{"email":"two@icloud.com","active":true}]}`))
 		}
 	}))
 	defer server.Close()
 	pool := newPoolStub()
 	seen := map[string]bool{}
-	for i, wantLists := range []int32{2, 2} {
+	for i, wantLists := range []int32{1, 1} {
 		provider := NewOmniMailProvider(Config{OmniMailBaseURL: server.URL, OmniMailEmail: "a@example.com", OmniMailPassword: "pw", ICloudForward: "f@example.com", ICloudAccountID: "fixed", Pool: pool}, emailpool.KindICloud)
 		client, err := tlsclient.NewHttpClient(tlsclient.NewNoopLogger(), tlsclient.WithTimeoutMilliseconds(300))
 		if err != nil {

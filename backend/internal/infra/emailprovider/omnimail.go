@@ -38,30 +38,39 @@ type OmniMailProvider struct {
 	accountID   string
 	pool        AliasPool
 	client      tlsclient.HttpClient
+	dial        func(context.Context, string, string) (net.Conn, error)
 	mu          sync.Mutex
 	accessToken string
 	expiresAt   time.Time
 }
 
-func NewOmniMailProvider(cfg Config, mode string) *OmniMailProvider {
+// OmniMail reads aliases live from Apple: two calls, each up to two 15s attempts.
+const aliasListTimeoutSeconds = 75
+
+func newOmniMailClient(dial func(context.Context, string, string) (net.Conn, error), timeoutSeconds int) tlsclient.HttpClient {
 	opts := []tlsclient.HttpClientOption{
-		tlsclient.WithTimeoutSeconds(30),
+		tlsclient.WithTimeoutSeconds(timeoutSeconds),
 		// A 307/308 could forward the login body to a different origin.
 		tlsclient.WithNotFollowRedirects(),
 		tlsclient.WithClientProfile(profiles.Chrome_133),
 	}
-	if cfg.DialContext != nil {
-		opts = append(opts, tlsclient.WithDialContext(cfg.DialContext))
+	if dial != nil {
+		opts = append(opts, tlsclient.WithDialContext(dial))
 	}
 	client, err := tlsclient.NewHttpClient(tlsclient.NewNoopLogger(), opts...)
 	if err != nil {
-		client = nil
+		return nil
 	}
+	return client
+}
+
+func NewOmniMailProvider(cfg Config, mode string) *OmniMailProvider {
 	forward := strings.TrimSpace(cfg.ICloudForward)
 	return &OmniMailProvider{strict: cfg.MuseOTP,
 		baseURL: strings.TrimRight(strings.TrimSpace(cfg.OmniMailBaseURL), "/"), loginEmail: cfg.OmniMailEmail,
 		password: cfg.OmniMailPassword, mode: mode, domain: strings.TrimSpace(cfg.OmniMailDomain),
-		forward: forward, accountID: strings.TrimSpace(cfg.ICloudAccountID), pool: cfg.Pool, client: client,
+		forward: forward, accountID: strings.TrimSpace(cfg.ICloudAccountID), pool: cfg.Pool,
+		client: newOmniMailClient(cfg.DialContext, 30), dial: cfg.DialContext,
 	}
 }
 
@@ -325,14 +334,20 @@ func (o *OmniMailProvider) activeAliases(ctx context.Context) ([]string, error) 
 	return out, nil
 }
 
-// SyncAliases copies the OmniMail alias list into the pool. The upstream list
-// can be slow, so one timeout is retried.
+// SyncAliases copies the OmniMail alias list into the pool. It uses its own
+// client so that only this call may outlast the normal request timeout.
 func (o *OmniMailProvider) SyncAliases(ctx context.Context) (emailpool.AliasSync, error) {
-	emails, err := o.activeAliases(ctx)
-	var timeout net.Error
-	if errors.As(err, &timeout) && timeout.Timeout() && ctx.Err() == nil {
-		emails, err = o.activeAliases(ctx)
+	if err := o.ensureLogin(ctx); err != nil {
+		return emailpool.AliasSync{}, err
 	}
+	o.mu.Lock()
+	slow := &OmniMailProvider{
+		baseURL: o.baseURL, loginEmail: o.loginEmail, password: o.password, accountID: o.accountID,
+		accessToken: o.accessToken, expiresAt: o.expiresAt, client: newOmniMailClient(o.dial, aliasListTimeoutSeconds),
+	}
+	o.mu.Unlock()
+	defer slow.Close()
+	emails, err := slow.activeAliases(ctx)
 	if err != nil {
 		return emailpool.AliasSync{}, err
 	}
